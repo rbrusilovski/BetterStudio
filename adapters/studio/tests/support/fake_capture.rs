@@ -27,6 +27,7 @@
 //!   `menu_hidden`): `no_mark` (it can't be drawn), `mark_goes` (something else takes it away),
 //!   `mark_unseen` (it is there, but Studio doesn't draw it).
 //! - A playtest's own interface: `menu` and `menu_hidden` cover the view, `cover_unknown` can't be read.
+//!   `menu_opens` and `menu_closes` as the picture is taken.
 //!   Studio's count of what it draws shows the mark, but for `mark_unseen`, `rise_lost` and `fall_lost`.
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
@@ -273,7 +274,14 @@ impl Fake {
                 "fall_lost"
             };
             out["counted"] = json!(!self.capture("mark_unseen") && !self.capture(lost));
-            let menu = self.capture("menu") || self.capture("menu_hidden");
+            let half = if step == "look" {
+                "menu_closes"
+            } else {
+                "menu_opens"
+            };
+            let menu = ["menu", "menu_hidden", half]
+                .iter()
+                .any(|what| self.capture(what));
             out["covered"] = json!(if menu { 1.0 } else { 0.0 });
         } else if client && params["mark"].is_string() {
             out["counted"] = json!(false);

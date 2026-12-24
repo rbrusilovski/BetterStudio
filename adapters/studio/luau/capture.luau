@@ -260,29 +260,86 @@ local MOST_MORE = 100
 local ACROSS, DOWN = 40, 24
 local MOST_DRAWN = 20000
 
--- Whether `object` itself draws nothing. What isn't known counts as drawn.
-local function drawsNothing(object)
+-- What changes how its parent looks or lies, and draws nothing outside it. Layouts and constraints
+-- too.
+local HARMLESS = { "UICorner", "UIDragDetector", "UIFlexItem", "UIGradient", "UIPadding" }
+-- The most that a UIScale may enlarge outlines and shadows, whose sizes don't say it.
+local MOST_SCALE = 4
+
+-- At least as far as `distance` reaches, where its scale is of an object whose longer side is `side`.
+local function far(distance, side)
+	return 2 * math.abs(distance.Scale) * side + MOST_SCALE * math.abs(distance.Offset)
+end
+
+-- How far `effect`, something in an object whose longer side is `side`, draws out of it. Nil if it
+-- draws nothing. Fails for what isn't known, as everything here does: then nobody can say.
+local function effectReach(effect, side)
+	if effect:IsA("UIStroke") then
+		if not effect.Enabled or effect.Transparency >= 1 then
+			return nil
+		end
+		local fixed = effect.StrokeSizingMode == Enum.StrokeSizingMode.FixedSize
+		local thick = effect.Thickness * (if fixed then MOST_SCALE else 2 * side)
+		return thick + far(effect.BorderOffset, side)
+	elseif effect:IsA("UIShadow") then
+		if not effect.Enabled or effect.Transparency >= 1 then
+			return nil
+		end
+		local reach = far(effect.BlurRadius, side)
+		for _, distance in { effect.Offset, effect.Spread } do
+			reach += math.max(far(distance.X, side), far(distance.Y, side))
+		end
+		return reach
+	elseif effect:IsA("UIScale") then
+		assert(effect.Scale <= MOST_SCALE, "too large")
+	elseif effect:IsA("Path2D") then
+		assert(not effect.Visible, "a path can go anywhere")
+	elseif effect:IsA("UIBase") then
+		local known = effect:IsA("UILayout") or effect:IsA("UIConstraint")
+		assert(known or table.find(HARMLESS, effect.ClassName), "not known")
+	end
+	return nil
+end
+
+-- How far `object` draws out of itself, or nil if it draws nothing.
+local function reachOf(object)
+	local size = object.AbsoluteSize
+	local reach = nil
 	if object.BackgroundTransparency < 1 then
-		return false
+		reach = object.BorderSizePixel
 	end
-	if object:IsA("TextLabel") or object:IsA("TextButton") then
-		return object.Text == ""
+	if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+		if object:IsA("TextBox") or object.Text ~= "" then
+			local text = object.TextBounds
+			reach = math.max(reach or 0, text.X - size.X, text.Y - size.Y)
+		end
+	elseif not (object:IsA("Frame") or object:IsA("ScrollingFrame")) then
+		reach = reach or 0
 	end
-	return object:IsA("Frame") or object:IsA("ScrollingFrame")
+	-- Text can be larger than a small object, and its outline goes by the text.
+	local side = math.max(size.X, size.Y, 100)
+	for _, child in object:GetChildren() do
+		if not child:IsA("GuiObject") then
+			local further = effectReach(child, side)
+			reach = if further then math.max(reach or 0, 0) + further else reach
+		end
+	end
+	return reach
 end
 
 local function coveredShare(view)
 	local inset = game:GetService("GuiService"):GetGuiInset()
 	local cells, covered, seen = {}, 0, 0
-	local function cover(object)
+	local function cover(object, reach)
 		local at, size = object.AbsolutePosition, object.AbsoluteSize
 		local x, y, width, height = at.X + inset.X, at.Y + inset.Y, size.X, size.Y
 		if object.AbsoluteRotation ~= 0 then
 			-- The square it can't reach out of, however it is turned.
-			local reach = math.sqrt(width ^ 2 + height ^ 2)
-			x, y = x + (width - reach) / 2, y + (height - reach) / 2
-			width, height = reach, reach
+			local across = math.sqrt(width ^ 2 + height ^ 2)
+			x, y = x + (width - across) / 2, y + (height - across) / 2
+			width, height = across, across
 		end
+		x, y, width, height = x - reach, y - reach, width + 2 * reach, height + 2 * reach
 		-- Each cell that it touches.
 		local left = math.max(math.floor(x / view.X * ACROSS), 0)
 		local right = math.min(math.ceil((x + width) / view.X * ACROSS), ACROSS) - 1
@@ -305,12 +362,19 @@ local function coveredShare(view)
 				assert(seen <= MOST_DRAWN, "too much to read")
 				if not child.Visible then
 					continue
-				elseif not drawsNothing(child) then
-					cover(child)
 				end
-			elseif child:IsA("LayerCollector") and not (child:IsA("ScreenGui") and child.Enabled) then
-				-- Switched off, or drawn in the 3D world.
-				continue
+				local reach = reachOf(child)
+				if reach then
+					cover(child, reach)
+				end
+			elseif child:IsA("LayerCollector") then
+				if not child.Enabled then
+					continue
+				end
+				-- A BillboardGui or SurfaceGui: nobody knows whether Studio draws those on a hidden view.
+				assert(child:IsA("ScreenGui") or #child:GetChildren() == 0, "in the 3D world")
+			elseif not parent:IsA("GuiObject") then
+				effectReach(child, 0)
 			end
 			walk(child)
 		end

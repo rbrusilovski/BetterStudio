@@ -240,6 +240,14 @@ async fn in_a_playtest_a_missing_mark_never_vouches_for_a_menu() {
         ("menu,capture=rise_lost", Some("menu_covers_view")),
         ("menu,capture=fall_lost", Some("menu_covers_view")),
         ("real,capture=cover_unknown", Some("menu_covers_view")),
+        (
+            "real,capture=rise_lost,capture=menu_opens",
+            Some("menu_covers_view"),
+        ),
+        (
+            "real,capture=rise_lost,capture=menu_closes",
+            Some("menu_covers_view"),
+        ),
         ("menu_hidden", Some("view_hidden")),
         ("hidden,capture=mark_unseen", Some("blank_picture")),
         ("night,capture=rise_lost", Some("blank_picture")),
@@ -251,6 +259,14 @@ async fn in_a_playtest_a_missing_mark_never_vouches_for_a_menu() {
         a.shutdown().await;
         let found = shot.check(STUDIO);
         assert_eq!(found.as_ref().err().map(reason), why, "{scenario}");
+        if let Err(err) = &found {
+            let said = &err.details.as_ref().unwrap()["playtest"];
+            assert_eq!(said["mark_counted"], shot.counted, "{scenario}");
+            assert_eq!(said["interface_covers"], serde_json::json!(shot.covered));
+            // What to look at, wherever the lost count is why.
+            let hint = err.message.contains("Roblox's own buttons");
+            assert_eq!(hint, !shot.counted, "{scenario}: {}", err.message);
+        }
         if let Ok(seen) = found {
             assert!(seen.by_mark.is_err());
             for (covered, accepted) in [(0.39, true), (0.4, false), (f64::NAN, false)] {

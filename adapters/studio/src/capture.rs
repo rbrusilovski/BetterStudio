@@ -278,7 +278,11 @@ impl Captured {
     pub fn check(&self, studio_id: &str) -> Result<Seen, OperationError> {
         let failed = |reason| {
             let error = errors::capture_failed(studio_id, reason, None);
-            errors::with_viewport(error, self.viewport.width, self.viewport.height)
+            let error = errors::with_viewport(error, self.viewport.width, self.viewport.height);
+            match self.mode {
+                Mode::Edit => error,
+                Mode::Play => errors::with_playtest(error, self.counted, self.covered),
+            }
         };
         let opened = picture::open(&self.picture).map_err(|why| OperationError {
             message: format!("Studio's picture {why}."),
@@ -302,8 +306,8 @@ impl Captured {
             Ok(()) if !reads => Err("the picture is much smaller than the view"),
             Ok(()) if !MARK_SETTLES => Err("nobody has tried it on Windows yet"),
             Ok(()) if self.mode == Mode::Play && !self.counted => Err(
-                "nothing shows that Studio drew it: Roblox's own interface may be switched off \
-                 (Cmd+Shift+G, or Ctrl+Shift+G on Windows), or the game's own changes too fast to tell",
+                "nothing shows that Studio drew it: Roblox's own interface may be switched off, or \
+                 the game's own changes too fast to tell",
             ),
             Ok(()) => Ok(()),
         };

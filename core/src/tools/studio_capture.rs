@@ -74,7 +74,7 @@ impl Tool for StudioCapture {
                           second or two and is put back. In a playtest a camera is refused before \
                           anything moves; leave it out for the player's view. Right before each \
                           picture BetterStudio draws two small coloured marks on the view, and takes \
-                          them away right after: the person sees them flash for under a second. Studio \
+                          them away right after: the person sees them flash for about a second. Studio \
                           leaves them out of a picture of a shown view and draws them on a hidden \
                           one, so a hidden view is refused, and a black night is given with a warning. \
                           Any other picture that is one flat colour, or most of which is exactly \

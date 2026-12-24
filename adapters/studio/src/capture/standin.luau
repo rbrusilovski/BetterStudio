@@ -54,7 +54,7 @@ function CFrame.lookAt(from, to, up)
 		right.X, top.X, back.X, right.Y, top.Y, back.Y, right.Z, top.Z, back.Z)
 end
 
-Enum = { CameraType = {} }
+Enum = { CameraType = {}, StrokeSizingMode = { FixedSize = "FixedSize" } }
 for _, name in { "Fixed", "Custom", "Scriptable" } do
 	Enum.CameraType[name] = { Name = name }
 end
@@ -227,11 +227,17 @@ Color3 = {
 	end,
 }
 local GUI_OBJECTS =
-	{ "Frame", "ScrollingFrame", "TextLabel", "TextButton", "ImageLabel", "ImageButton", "ViewportFrame" }
+	{ "Frame", "ScrollingFrame", "TextLabel", "TextButton", "TextBox", "ImageLabel", "ViewportFrame" }
+local PARENT_CLASSES = {
+	LayerCollector = { "ScreenGui", "SurfaceGui", "BillboardGui" },
+	UILayout = { "UIListLayout" },
+	UIConstraint = { "UISizeConstraint" },
+	UIBase = { "UIStroke", "UIShadow", "UIScale", "UICorner", "UIListLayout", "UISizeConstraint", "UINew" },
+}
 function InstanceType:IsA(class)
 	return self.ClassName == class
 		or class == "GuiObject" and table.find(GUI_OBJECTS, self.ClassName) ~= nil
-		or class == "LayerCollector" and table.find({ "ScreenGui", "SurfaceGui" }, self.ClassName) ~= nil
+		or PARENT_CLASSES[class] ~= nil and table.find(PARENT_CLASSES[class], self.ClassName) ~= nil
 end
 CoreGui = Instance.new("CoreGui")
 PlayerGui = Instance.new("PlayerGui")
@@ -240,6 +246,8 @@ function shows(parent, class, x, y, width, height, also)
 	local new = Instance.new(class)
 	new.Visible = true
 	new.BackgroundTransparency = 0
+	new.BorderSizePixel = 0
+	new.TextBounds = { X = 0, Y = 0 }
 	new.AbsoluteRotation = 0
 	new.Text = ""
 	new.AbsolutePosition = { X = x, Y = y - 58 }
@@ -249,6 +257,18 @@ function shows(parent, class, x, y, width, height, also)
 	end
 	new.Parent = parent
 	return new
+end
+-- Something in `parent` that isn't an object itself, such as an outline. By itself it draws.
+function has(parent, class, also)
+	local new = Instance.new(class)
+	local none, one = { Scale = 0, Offset = 0 }, { X = { Scale = 0, Offset = 0 }, Y = { Scale = 0, Offset = 0 } }
+	new.Visible, new.Transparency, new.Scale, new.Thickness = true, 0, 1, 0
+	new.StrokeSizingMode = "FixedSize"
+	new.BorderOffset, new.BlurRadius, new.Offset, new.Spread = none, none, one, one
+	for key, value in also or {} do
+		new[key] = value
+	end
+	new.Parent = parent
 end
 
 -- What Studio says it draws: `studio.drawn` for the game's own interface, and what is in CoreGui unless

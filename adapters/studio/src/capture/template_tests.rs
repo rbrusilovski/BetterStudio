@@ -557,6 +557,22 @@ fn a_mark_counts_as_drawn_only_if_studios_own_count_shows_it() {
     assert_eq!(studio.0.load(squares).eval::<usize>().unwrap(), 16);
 }
 
+/// Otherwise a game could look like the mark by drawing the same each time.
+#[test]
+fn a_mark_has_another_number_of_squares_each_time() {
+    let studio = Studio::new();
+    studio.set("studio.edit = false");
+    let numbers: std::collections::BTreeSet<usize> = (0..50)
+        .map(|_| {
+            studio.mark("a");
+            let squares = "return #CoreGui.children[1].children";
+            studio.0.load(squares).eval().unwrap()
+        })
+        .collect();
+    assert!(numbers.len() > 20, "{numbers:?}");
+    assert!(numbers.iter().all(|squares| (17..=116).contains(squares)));
+}
+
 /// Too much is safe, too little isn't: what it says is what keeps a hidden view from passing.
 #[test]
 fn how_much_a_playtests_own_interface_covers_is_counted() {
@@ -597,11 +613,6 @@ fn how_much_a_playtests_own_interface_covers_is_counted() {
             "shows(shows(gui, 'Folder', 0, 0, 0, 0), 'Frame', 0, 0, 1280, 720)",
             1.0,
         ),
-        // In the 3D world.
-        (
-            "shows(shows(PlayerGui, 'SurfaceGui', 0, 0, 0, 0), 'Frame', 0, 0, 1280, 720)",
-            0.0,
-        ),
     ] {
         assert_eq!(covered(drawn), Some(share), "{drawn}");
     }
@@ -610,6 +621,7 @@ fn how_much_a_playtests_own_interface_covers_is_counted() {
         ("Frame", "", 0.0),
         ("TextButton", "", 0.0),
         ("TextLabel", "Text = 'Shop'", 1.0),
+        ("TextBox", "", 1.0),
         // It can have its picture from more than one property.
         ("ImageLabel", "", 1.0),
         ("ViewportFrame", "", 1.0),
@@ -618,6 +630,73 @@ fn how_much_a_playtests_own_interface_covers_is_counted() {
             "shows(gui, '{class}', 0, 0, 1280, 720, {{ BackgroundTransparency = 1, {also} }})"
         );
         assert_eq!(covered(&drawn), Some(share), "{drawn}");
+    }
+    // What else draws, also out of its own object: an object of a tenth by a tenth, all see-through.
+    let small = |also: &str, inside: &str| {
+        covered(&format!(
+            "local small = shows(gui, 'TextLabel', 576, 300, 128, 90, {{ BackgroundTransparency = 1, {also} }})
+            {inside}"
+        ))
+    };
+    assert_eq!(small("", ""), Some(0.0));
+    for inside in [
+        "has(small, 'UICorner')",
+        "has(small, 'UIListLayout')",
+        "has(small, 'UISizeConstraint')",
+        "has(small, 'UIScale', { Scale = 4 })",
+        "has(small, 'UIStroke', { Thickness = 9, Enabled = false })",
+        "has(small, 'UIStroke', { Thickness = 9, Transparency = 1 })",
+        "has(small, 'UIShadow', { Enabled = false })",
+        "has(small, 'Path2D', { Visible = false })",
+        "has(small, 'LocalScript')",
+        "shows(PlayerGui, 'BillboardGui', 0, 0, 0, 0)",
+    ] {
+        assert_eq!(small("", inside), Some(0.0), "{inside}");
+    }
+    for (inside, least) in [
+        ("has(small, 'UIStroke', { Thickness = 1 })", 0.01),
+        // As far as 100 more each way, or half the object.
+        ("has(small, 'UIStroke', { Thickness = 100 })", 0.09),
+        (
+            "has(small, 'UIStroke', { Thickness = 1, StrokeSizingMode = 'ScaledSize' })",
+            0.1,
+        ),
+        (
+            "has(small, 'UIStroke', { BorderOffset = { Scale = 0, Offset = 100 } })",
+            0.09,
+        ),
+        (
+            "has(small, 'UIShadow', { BlurRadius = { Scale = 0, Offset = 100 } })",
+            0.09,
+        ),
+        (
+            "has(small, 'UIShadow', { Spread = { X = { Scale = 0, Offset = 0 }, Y = { Scale = 1, Offset = 0 } } })",
+            0.1,
+        ),
+        (
+            "has(small, 'UIShadow', { Offset = { X = { Scale = 0, Offset = -100 }, Y = { Scale = 0, Offset = 0 } } })",
+            0.03,
+        ),
+    ] {
+        let share = small("", inside).unwrap();
+        assert!(share >= least, "{inside}: {share}");
+    }
+    // Text wider than its object, and a border.
+    let text = small("Text = 'Shop', TextBounds = { X = 1400, Y = 20 }", "");
+    assert_eq!(text, Some(1.0));
+    let border = "shows(gui, 'Frame', 600, 300, 9, 9, { BorderSizePixel = 1280 })";
+    assert_eq!(covered(border), Some(1.0));
+    // Nobody can say how far these reach, or whether Studio draws them there.
+    for unknown in [
+        "has(small, 'Path2D')",
+        "has(gui, 'Path2D')",
+        "has(small, 'UINew')",
+        "has(small, 'UIScale', { Scale = 5 })",
+        "has(gui, 'UIScale', { Scale = 5 })",
+        "shows(shows(PlayerGui, 'SurfaceGui', 0, 0, 0, 0), 'Frame', 0, 0, 9, 9)",
+        "shows(shows(PlayerGui, 'BillboardGui', 0, 0, 0, 0), 'Frame', 0, 0, 9, 9)",
+    ] {
+        assert_eq!(small("", unknown), None, "{unknown}");
     }
     // Turned, it may reach further. What touches a part of the view counts for all of that part.
     let turned = "shows(gui, 'Frame', 240, 260, 800, 200, { AbsoluteRotation = 45 })";
