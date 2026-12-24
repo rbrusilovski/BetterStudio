@@ -265,6 +265,7 @@ impl Store<'_> {
             match when.strip_prefix(": ") {
                 None => when.is_empty() && only_ids,
                 Some(when) => {
+                    let when = when.trim();
                     let mut released = self.shelf.of(&id);
                     when == ASK_LIST || released.any(|p| p.manifest().use_when.trim() == when)
                 }

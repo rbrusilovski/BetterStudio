@@ -203,6 +203,20 @@ fn words_between_the_markers_that_arent_ours_stay() {
     }
 }
 
+/// The checker allows spaces around it, and the list has the text as the author wrote it.
+#[test]
+fn spaces_around_a_use_when_dont_block_the_list() {
+    let mut alpha = make("alpha", "1.0.0");
+    alpha.use_when = "  Spaced words. ".into();
+    let world = world(&[&alpha]);
+    world.install("alpha").unwrap();
+    world.store().write_index().unwrap();
+    assert!(text(&world).contains("- `alpha`:   Spaced words. \n"));
+    world.remove("alpha").unwrap();
+    world.store().refresh_index(None).unwrap().unwrap();
+    assert!(!text(&world).contains("Spaced"), "{}", text(&world));
+}
+
 /// A project that never had the list hears nothing about a file that we couldn't work with.
 #[test]
 fn a_file_without_the_list_needs_no_word() {
