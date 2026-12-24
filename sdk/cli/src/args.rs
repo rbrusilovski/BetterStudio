@@ -39,6 +39,9 @@ Read-only commands (they change nothing and never start the daemon):
   evidence inspect       Show one evidence record and look again at whether it still holds
   knowledge lookup <name>  Look up a Roblox API by its exact name: its signature, security,
                          what it inherits and its source
+  knowledge search <question>  Find what the accepted Roblox docs, and what BetterStudio
+                         measured in Studio, say about a plain question
+  knowledge read <page>  Read a page that a search found
   knowledge status       Show this computer's knowledge snapshot and check it for damage
   knowledge leaks        Look for text copied from the snapshot before you commit or publish
   daemon status          Show whether the daemon runs, its version and who is connected
@@ -275,6 +278,14 @@ pub enum KnowledgeCommand {
     /// reference is said not to be, and never guessed. Uses no internet. Exits 0 whenever the
     /// reference could be read, and 7 without a usable snapshot.
     Lookup(LookupArgs),
+    /// [read-only] Find passages for a plain question in this computer's snapshot and in what
+    /// BetterStudio measured in Studio, each with its source, date or Studio build. It compares
+    /// words: whether a passage answers the question is for you to judge. Says so when nothing
+    /// fits, and exits 0. Uses no internet. Exits 7 without a usable snapshot.
+    Search(SearchArgs),
+    /// [read-only] Read a page of this computer's snapshot, a part at a time. Exits 7 without a
+    /// usable snapshot.
+    Read(ReadArgs),
     /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
     /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1
     /// when there is none or it is damaged.
@@ -307,6 +318,29 @@ pub struct LookupArgs {
     pub read: Option<LookupPart>,
     /// Where in that part to begin.
     #[arg(long, value_name = "N", requires = "read")]
+    pub from: Option<u32>,
+}
+
+/// `knowledge search`'s arguments.
+#[derive(Debug, Args)]
+pub struct SearchArgs {
+    /// The question, in English. Say whether it is about the client or the server, editing or a
+    /// playtest, a plugin or a game.
+    #[arg(required = true, value_name = "QUESTION")]
+    pub question: Vec<String>,
+    /// Which passage to begin with, to see more of them.
+    #[arg(long, value_name = "N")]
+    pub from: Option<u32>,
+}
+
+/// `knowledge read`'s arguments.
+#[derive(Debug, Args)]
+pub struct ReadArgs {
+    /// The page's id, as a search shows it.
+    #[arg(value_name = "PAGE")]
+    pub page: String,
+    /// Where to begin, in characters.
+    #[arg(long, value_name = "N")]
     pub from: Option<u32>,
 }
 

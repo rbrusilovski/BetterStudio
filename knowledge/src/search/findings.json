@@ -1,0 +1,480 @@
+{
+  "findings": [
+    {
+      "id": "mcp-datamodel-type",
+      "about": "Studio MCP server: datamodel_type, needed to read an instance or a script",
+      "says": "The tool list asks for a `datamodel_type` in `inspect_instance` and `script_read`; the one of Studio 0.750.0.7502041 didn't. Name `Edit` for the place itself. When it was left out during a playtest, `inspect_instance` still answered, but from the running game.",
+      "applies_to": "Studio's built-in MCP server, reading instances, properties and scripts, in edit mode and in a playtest",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0007-studio-adapter.md"
+    },
+    {
+      "id": "mcp-empty-studio-list",
+      "about": "Studio MCP server: list_roblox_studios gives an empty list",
+      "says": "`list_roblox_studios` answers with an empty list and no error in three cases that look the same: the MCP server is switched off in Studio, no Studio is open, or Studio is restarting. A connection that was already open recovers by itself.",
+      "applies_to": "Studio's built-in MCP server, connecting to it",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-missing-path",
+      "about": "Studio MCP server: a missing instance path isn't reported as an error",
+      "says": "For a path that doesn't exist, `inspect_instance` and `search_game_tree` answer with `isError: false` and a text that starts with \"Error:\". A client that only looks at `isError` takes it for a success. `inspect_instance` simply leaves out a property that doesn't exist.",
+      "applies_to": "Studio's built-in MCP server, reading in edit mode",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-partial-luau",
+      "about": "execute_luau: an error halfway leaves the earlier changes in the place",
+      "says": "When Luau sent through `execute_luau` stops with an error, everything it changed before that stays changed. Nothing is rolled back, and the answer doesn't say what was changed. Read the place back.",
+      "applies_to": "Studio's built-in MCP server, changing a place in edit mode",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-undo-recording",
+      "about": "execute_luau: one Undo takes back a whole call",
+      "says": "Studio wraps each `execute_luau` call in an undo recording of its own, which is already open when the Luau starts. A second recording can't be started inside it, and one Undo takes back everything that call changed.",
+      "applies_to": "Studio's built-in MCP server, changing a place in edit mode, with Luau that never waits. With Luau that waits, one Undo can take back more or less than that",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-14",
+      "evidence": "docs/decisions/0007-studio-adapter.md"
+    },
+    {
+      "id": "mcp-undo-waiting",
+      "about": "execute_luau: Undo after Luau that waits, with another agent or a person editing",
+      "says": "When Luau changes the place and then waits, one Undo also takes back what another agent changed in the meantime. A person's edit during the wait splits the change, and undoing that edit takes back part of it. Change the place after the last wait, or in a second call that never waits. Even then, one Undo takes both when another agent's call is still open at the end.",
+      "applies_to": "Studio's built-in MCP server, adding models in edit mode while somebody else edits the same place",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mcp-tool-list-changes",
+      "about": "Studio MCP server: the tool list can change without a new Studio build",
+      "says": "After a restart, the same Studio build with the same server version offered 47 tools instead of 44, with other descriptions and inputs. List the tools at every connection instead of keeping them by version.",
+      "applies_to": "Studio's built-in MCP server, connecting to it",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-float-readback",
+      "about": "A number property reads back slightly different from what was written",
+      "says": "A transparency set to 0.3 reads back as 0.30000001192092896. Compare numbers with a small tolerance.",
+      "applies_to": "number properties, read in edit mode through Studio's built-in MCP server",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-unique-id",
+      "about": "The uniqueId of an instance after reopening or copying a place file",
+      "says": "The `uniqueId` that `inspect_instance` gives stays the same when a place file is closed and opened again (24 of 24). Copies of the file have the same ids, so an id names an instance within one place only.",
+      "applies_to": "local place files, read in edit mode through Studio's built-in MCP server",
+      "studio_build": "0.750.0.7502041",
+      "system": "Windows",
+      "date": "2026-12-13",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-script-read-format",
+      "about": "script_read: line numbers, unsaved text and scripts with the same name",
+      "says": "`script_read` puts a line number and an arrow in front of each line. It gives the text as it is in the open editor, half-typed lines included. An empty script gives an empty answer, and of two scripts with the same path it picks one without saying so.",
+      "applies_to": "Studio's built-in MCP server, reading scripts in edit mode",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-15",
+      "evidence": "docs/decisions/0009-script-sync.md"
+    },
+    {
+      "id": "script-sync-newlines",
+      "about": "Script Sync: line endings and the last empty line of a file",
+      "says": "Script Sync leaves Windows line endings (CRLF) in the file as they are, while the script in Studio has plain ones (LF). A script edited in Studio is saved to the file without a newline at its end. Allow for both when you compare a file with Studio.",
+      "applies_to": "Script Sync, while editing",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-16",
+      "evidence": "docs/decisions/0009-script-sync.md"
+    },
+    {
+      "id": "playtest-start-stop",
+      "about": "start_stop_play: starting and stopping a playtest, and how to tell whether one is running",
+      "says": "`start_stop_play` says \"Game Started\" even when a playtest was already running, and \"Game Stopped\" when none was. A start took about 2.3 seconds, and until it was done Studio refused every other start or stop. The list of open Studios isn't proof at once either: it said `Edit` for the first half second, then `Play`, and then for a second or more that the window doesn't answer. Look again until it stays the same.",
+      "applies_to": "playtests started through Studio's built-in MCP server",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0013-second-agent-client.md"
+    },
+    {
+      "id": "playtest-read-by-game",
+      "about": "Reading a place during a playtest can give the running game's values",
+      "says": "While a playtest ran, `inspect_instance` without a data model was answered by the running game, not by the place being edited: it gave the game's value and an id of zeros.",
+      "applies_to": "Studio's built-in MCP server, reading during a playtest",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0013-second-agent-client.md"
+    },
+    {
+      "id": "playtest-stopped-luau",
+      "about": "Stopping a playtest while Luau runs in it",
+      "says": "Luau sent into a playtest with `execute_luau` ends with \"Target is closed\" when the playtest stops. While editing, the server's data model isn't available at all.",
+      "applies_to": "playtests, through Studio's built-in MCP server",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0013-second-agent-client.md"
+    },
+    {
+      "id": "cancelled-luau-windows",
+      "about": "execute_luau: cancelled or timed out Luau still runs on Windows",
+      "says": "Cancelling an `execute_luau` call doesn't stop its Luau: it ran to its end, also when it was still waiting its turn or its server had been killed. A change that timed out can still land, so read the place back.",
+      "applies_to": "Studio's built-in MCP server on Windows. On macOS (same build, 2026-12-22) cancelled Luau stopped at its next wait",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "roadmap/plans/phase-1-several-agents/evidence/windows-2026-12-20/calls-given-up-on.md"
+    },
+    {
+      "id": "mesh-limits",
+      "about": "EditableMesh: the limit on vertices and triangles, the maximum number it can have",
+      "says": "A mesh built in code can have up to 60,000 vertices and 20,000 triangles. One more of either is refused.",
+      "applies_to": "`EditableMesh` built by Luau, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-part-time",
+      "about": "CreateMeshPartAsync: how long making a mesh part takes",
+      "says": "The time grows with the mesh and with how exact its collision is: 2,000 triangles took under 1 ms with `Box` and 0.5 s with `PreciseConvexDecomposition`. 20,000 triangles with 60,000 vertices took 2 ms and 14 s. Only `Box` never waited.",
+      "applies_to": "mesh parts made from an `EditableMesh`, while editing, on one fast Mac (Apple M5)",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-save-lost",
+      "about": "A mesh built in code is lost when the place is saved and reopened",
+      "says": "After save, close and reopen, a part made from an `EditableMesh` keeps its name, position, size and collision, but its mesh and textures are gone. Studio draws it as a block, and `MeshContent.SourceType` is `None`.",
+      "applies_to": "meshes and images built by Luau while editing and never uploaded, saved to a local place file",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-playtest",
+      "about": "Which meshes and textures built while editing reach a playtest",
+      "says": "A part linked to a live `EditableMesh` arrives in a playtest as a small block with the right collision. Shape and color arrive when both are held as content from `CreateDataModelContentAsync`, with the color in `MeshPart.TextureContent`. Normal, roughness and metalness maps don't arrive, and a `SurfaceAppearance` hides the color.",
+      "applies_to": "meshes built by Luau while editing, then a playtest started",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "surface-appearance-content",
+      "about": "SurfaceAppearance: which images its maps take",
+      "says": "`CreateSurfaceAppearanceAsync` took live `EditableImage` maps and refused content made with `CreateDataModelContentAsync`. `MeshPart.TextureContent` did take that content, for color only.",
+      "applies_to": "images built by Luau and never uploaded, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-client-count",
+      "about": "How many EditableMesh objects a client can hold",
+      "says": "In a playtest the client could hold 8 `EditableMesh` objects at once, however small. After that `CreateEditableMesh` gave nil. While editing, Studio still held 500 when the count was stopped.",
+      "applies_to": "meshes of the kind that can grow, on the client in a playtest",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-empty-copy",
+      "about": "CreateEditableMeshAsync gives an empty mesh for a large part",
+      "says": "Copying the mesh of a part with more than 30,000 vertices gave an empty mesh and no error, when the part was linked to an `EditableMesh`. With content from `CreateDataModelContentAsync` the copy was right at every size.",
+      "applies_to": "parts made from an `EditableMesh`, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-collision-readback",
+      "about": "MeshPart: Box collision reads back as Hull",
+      "says": "A mesh whose middle isn't at its own origin, made with `Box` collision, collides as a box but reads back as `Hull`. Changing `CollisionFidelity` on a finished part had no effect. Check collision with rays.",
+      "applies_to": "mesh parts built by Luau, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "position-precision",
+      "about": "How exact a position is far from the origin",
+      "says": "Positions were off by at most 0.0005 studs at 16,000 studs from the origin, 0.001 at 20,000 and 0.002 at 50,000. For 0.001 studs, stay within about 32,000. Part sizes hold from 0.001 to 2,048 studs.",
+      "applies_to": "parts and mesh parts, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "redo-emptied",
+      "about": "execute_luau empties Studio's redo history",
+      "says": "After an undo, any later `execute_luau` call empties Redo, even one that only reads.",
+      "applies_to": "Studio's built-in MCP server, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    }
+  ],
+  "disagreements": [
+    {
+      "about": "Whether `inspect_instance` and `script_read` of Studio's MCP server need a `datamodel_type`",
+      "positions": [
+        {
+          "finding": "mcp-datamodel-type"
+        },
+        {
+          "page": "creator-docs:content/en-us/studio/mcp.md",
+          "heading": "How the Studio MCP server works",
+          "sha256": "f1146e864b8be3182b34d0545518123fe8fd6ec83cab08f3a558803aee6a5ad8",
+          "says": "The list of tools says that `multi_edit` and `execute_luau` need a `datamodel_type`. For `inspect_instance` and `script_read` it doesn't mention one.",
+          "applies_to": "Studio's built-in MCP server. The page doesn't say for which Studio build"
+        }
+      ]
+    },
+    {
+      "about": "Whether the time to make a mesh part depends on the mesh: how long, how slow",
+      "positions": [
+        {
+          "finding": "mesh-part-time"
+        },
+        {
+          "page": "roblox-brain:skills/gameplay/roblox-building/SKILL.md",
+          "heading": "Limits",
+          "sha256": "2643287da89996e2311c503ed14ca7fb11e395cac20d6f655e6c8b530104b7dd",
+          "says": "A call takes about 44 ms whatever the mesh's size.",
+          "applies_to": "Making mesh parts in code. The page gives no computer, build or kind of collision",
+          "names": "CreateMeshPartAsync"
+        }
+      ]
+    },
+    {
+      "about": "How many vertices a mesh can have: the limit, the maximum number",
+      "positions": [
+        {
+          "finding": "mesh-limits"
+        },
+        {
+          "page": "creator-docs:content/en-us/onboarding/artists.md",
+          "heading": "Meshes",
+          "sha256": "2675e8df9c0467cda40bbb2067b5d865f2bb40445a1fccf75457e3d5e33faa7b",
+          "says": "A mesh can have up to 20,000 triangles, which the page puts at about 65,535 vertices.",
+          "applies_to": "Meshes imported from a file, which Studio makes smaller when they are over the limit"
+        },
+        {
+          "page": "creator-docs:content/en-us/resources/the-mystery-of-duvall-drive/construct-the-house.md",
+          "heading": "Photogrammetry",
+          "names": "10,000",
+          "sha256": "12d204a5b0b56e788c2837eba812450e3ae0405acc1b749dee8131e41f3aa648",
+          "says": "Creators are limited to 10,000 vertices.",
+          "applies_to": "Meshes made for one of Roblox's showcase games. The page doesn't say what sets the limit"
+        }
+      ]
+    },
+    {
+      "about": "The largest size of a texture image: the limit on its resolution in pixels",
+      "positions": [
+        {
+          "page": "creator-docs:content/en-us/art/modeling/texture-specifications.md",
+          "heading": "",
+          "sha256": "3ec624de003199633e917202f949627a0359d04aa290274f0813bef5403226da",
+          "says": "Textures can have up to 4096×4096 pixels.",
+          "applies_to": "Textures in general, as the page begins"
+        },
+        {
+          "page": "creator-docs:content/en-us/art/modeling/texture-specifications.md",
+          "heading": "UV mapping",
+          "names": "Maximum Texture Resolution",
+          "sha256": "cee060302fdc9388c9ef4ad94b58046b2750d2f93e820f25f8e1ee6dd52b7eb4",
+          "says": "Texture maps can have up to 1024×1024 pixels.",
+          "applies_to": "The same page, on textures of a mesh"
+        },
+        {
+          "page": "creator-docs:content/en-us/tutorials/curriculums/environmental-art/develop-polished-assets.md",
+          "heading": "Tileable textures",
+          "sha256": "6894e042efa1ba9b1cdfae9cc265e125917badb021c9f67614471d9e95e4e12f",
+          "says": "Textures can be as large as 1024×1024 pixels.",
+          "applies_to": "Tileable textures, in a tutorial"
+        },
+        {
+          "page": "creator-docs:content/en-us/avatar/rigid-accessories/specifications.md",
+          "heading": "Textures",
+          "sha256": "6a940e328ee8e984e1149c0fabaeefa1084c1df7d920e143af7cd7a800695040",
+          "says": "Textures can't exceed 2048×2048 pixels.",
+          "applies_to": "Accessories sold on the Marketplace"
+        }
+      ]
+    },
+    {
+      "about": "How many audio files or sounds you can upload or import in a month: the limit, the maximum number",
+      "positions": [
+        {
+          "page": "creator-docs:content/en-us/audio/assets.md",
+          "heading": "Import audio",
+          "sha256": "0ad299e6a180f53c15fa05e221560c46e05ce06a1a8d99da1a57594107586551",
+          "says": "2,000 in 30 days for creators with a verified ID, 100 for others.",
+          "applies_to": "Importing audio through the Asset Manager, the Creator Dashboard or Open Cloud: the section covers all three and gives them one limit"
+        },
+        {
+          "page": "creator-docs:content/en-us/cloud/guides/usage-assets.md",
+          "heading": "Supported asset types and limits",
+          "names": "audio/assets.md",
+          "sha256": "554c65dffe1c7dc3d8216ef60954bd1e0267985ea7b64116624bfc2e05418f5a",
+          "says": "100 a month for creators with a verified ID, 10 for others.",
+          "applies_to": "Uploading audio through Open Cloud's Assets API, which the other page covers too"
+        }
+      ]
+    },
+    {
+      "about": "How many currencies economy events can track: the limit, the maximum number",
+      "positions": [
+        {
+          "page": "creator-docs:content/en-us/production/analytics/economy-events.md",
+          "heading": "Use economy to grow your game",
+          "sha256": "685f3f0af5e1045b56ce7a837da1097b1225a5721f9395ec4602778ad4112bdd",
+          "says": "Up to five currencies.",
+          "applies_to": "Economy events, which `AnalyticsService:LogEconomyEvent` sends, in the Economy dashboard"
+        },
+        {
+          "page": "creator-docs:content/en-us/production/analytics/event-types.md",
+          "heading": "Event tracking limitations",
+          "names": "Resource types",
+          "sha256": "529bd1dfb7eac0f0a81a3aaf9a1c9e0a704f901d3ed0c3bfa2c3beb8592df3f8",
+          "says": "Up to 10 types of resources, with coins and gold as examples.",
+          "applies_to": "Economy events, in the table of limits"
+        }
+      ]
+    },
+    {
+      "about": "When the publishing fee of a game is refunded",
+      "positions": [
+        {
+          "page": "creator-docs:content/en-us/production/publishing/publish-games-and-places.md",
+          "heading": "Publishing fee",
+          "sha256": "b7e4078f26cd5d5313d37d9683515088818d34dce5cb80fae7acc84f908a0721",
+          "says": "After 60 days in which the game had 25 highly engaged players and Roblox didn't moderate it.",
+          "applies_to": "The fee of 1,000 Robux for releasing a game to all ages"
+        },
+        {
+          "page": "creator-docs:content/en-us/production/publishing/kids-and-select.md",
+          "heading": "Frequently asked questions",
+          "names": "publishing fee",
+          "sha256": "172f983ddd98594c1be777e78bacd18ec53f267fede48ac2678b8b6f548facc1",
+          "says": "By itself, 90 days after the game becomes eligible for Kids or Select accounts, or 90 days after paying if it never does.",
+          "applies_to": "The same fee, unless the game was removed for good"
+        }
+      ]
+    },
+    {
+      "about": "What happens when module scripts require each other: a circular or cyclic dependency",
+      "positions": [
+        {
+          "page": "creator-docs:content/en-us/scripting/module.md",
+          "heading": "Anatomy of a module script",
+          "sha256": "ef2c2c754b406c3123d94b4a614e0c2cdcb146c3477c1503ba5eab0c87a684fd",
+          "says": "It gives the error \"Requested module was required recursively\".",
+          "applies_to": "Module scripts, in the guide"
+        },
+        {
+          "page": "creator-docs:content/en-us/reference/engine/classes/ModuleScript.yaml",
+          "heading": "ModuleScript",
+          "sha256": "d49487e07c1db59153166b6e48e3ec59a2b1d20b6f549654d21a9b7ded3056b4",
+          "says": "The thread hangs for good, without an error.",
+          "applies_to": "Module scripts, in the reference"
+        }
+      ]
+    },
+    {
+      "about": "Whether Undo brings back what `execute_luau` changed or deleted",
+      "positions": [
+        {
+          "finding": "mcp-undo-recording"
+        },
+        {
+          "page": "roblox-brain:skills/tools/roblox-studio-mcp/SKILL.md",
+          "heading": "Traps",
+          "names": "ChangeHistoryService",
+          "sha256": "45061cde15df913f02bac49955f511bc2cbc36cad10b29933846475940fb6baf",
+          "says": "What was destroyed stays gone: an Undo that comes from the MCP server (`ChangeHistoryService:Undo()`) won't bring it back.",
+          "applies_to": "Instances removed with `Destroy`, seen in the writer's projects. The page gives no build. We tried Undo on changed properties and added models, not on destroyed instances"
+        }
+      ]
+    },
+    {
+      "about": "How many thumbnails or images an ad campaign can have: the limit, the maximum number",
+      "positions": [
+        {
+          "page": "creator-docs:content/en-us/production/promotion/ads-manager.md",
+          "heading": "Ad campaign components",
+          "sha256": "72895710cf30e94be81225a9488797588aaa4923fc9af6936da803ddf8d89ba8",
+          "says": "Up to 25 thumbnails.",
+          "applies_to": "A campaign in Ads Manager"
+        },
+        {
+          "page": "roblox-brain:skills/design/roblox-growth/SKILL.md",
+          "heading": "Limits",
+          "names": "Ad creatives",
+          "sha256": "d1c641dd20dc1bcdfa4242ec7689d7e012a981ec3e89be6461b173658ba0807f",
+          "says": "Up to 10 images.",
+          "applies_to": "A campaign in Ads Manager"
+        }
+      ]
+    },
+    {
+      "about": "How many avatar items the catalog table of the analytics dashboard shows",
+      "positions": [
+        {
+          "page": "creator-docs:content/en-us/production/analytics/index.md",
+          "heading": "Track avatar sales and revenue",
+          "names": "catalog",
+          "sha256": "7ce37437e2d31dfb595bb4a845962f4e851adc4cd69d86804ea64496910920fb",
+          "says": "Up to 200 items.",
+          "applies_to": "The dashboard for avatar items"
+        },
+        {
+          "page": "creator-docs:content/en-us/production/monetization/avatar-items.md",
+          "heading": "Avatar items analytics",
+          "names": "catalog",
+          "sha256": "b6c406218e4fb7e0d5da6dabe869b3436d98b08afad2a733d173f373b21f1cd2",
+          "says": "Up to 400 items.",
+          "applies_to": "The dashboard for avatar items"
+        }
+      ]
+    }
+  ]
+}
