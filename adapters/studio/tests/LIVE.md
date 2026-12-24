@@ -301,10 +301,11 @@ Install this version first, from the repo root, or an older one answers:
    2026-12-23. Write down too whether the name can be replaced by hand: on the Mac, a program sent the keys.
    On Windows, also write down whether "File Path" in the panel can be read while the window is open.
 9. With this file's window still open, run the tool again. It must say `nothing_arrived`: a preview is no
-   import. Keep the answer. Then close the import window with its button "Close", which is beside
-   "Import", and clear the panel as the steps say: closing the window leaves the file there. Nothing was
-   uploaded. If the file stays in the panel, don't press "Start Import": close Studio without saving, and
-   look at the panel again before part B. It must be empty.
+   import. Keep the answer. Then close the import window, **not with "Import"**: that uploads, and it is
+   right beside the button "Close". On the Mac, the red button at the window's top left worked. Clear the
+   panel as the steps say: closing the window leaves the file there. Nothing was uploaded. If the file
+   stays in the panel, don't press "Start Import": close Studio without saving, and look at the panel again
+   before part B. It must be empty.
 
 10. Take the yes of A8 back: `betterstudio asset approve-upload multi_material_prop.glb --take-back`. Run the
     tool again. It must say `approval_required` and that the yes has ended, and give no steps. Then run

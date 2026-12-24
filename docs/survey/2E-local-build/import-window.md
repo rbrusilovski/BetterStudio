@@ -9,7 +9,7 @@ Seen in two runs on 2026-12-23 and one on 2026-12-24 in Studio 0.751.0.7511598, 
 - **The name** was `Scene` for our file and `BlueBarn` for a file whose scene has that name. Studio took the model name from the steps without a warning. Clearing the old name with the delete key worked. Command+A and a triple click didn't select it, and Tab typed a tab into it. The keys were sent by a program. While the name is empty, Import is grey.
 - **Three settings start with another value than a prop needs:** Name, Upload to Roblox (on) and Anchored (off). The other 19 were right from the start, and Creator said "Me".
 - **The names of the settings** are those in [`steps.rs`](../../../core/src/ops/by_hand/steps.rs). Roblox's documentation wrote some of them a little differently on 2026-12-18.
-- **The buttons** at the bottom are "Close" and "Import", side by side. There is none named "Cancel".
+- **The buttons** at the bottom are "Close" and "Import", side by side, and Import uploads. So the window was closed with the red button at its top left. Whether "Close" does the same wasn't tried.
 - **"Studio Default"** at the top becomes "Studio Default*" once a setting is changed.
 - **Import as Package** goes away once Upload to Roblox is off, and everything below it moves up. So the next click can hit the wrong setting.
 - **Folded shut at first:** Rig General, File Transform, File Geometry, Object Geometry, and lines in the list of meshes.
@@ -29,4 +29,4 @@ Seen in two runs on 2026-12-23 and one on 2026-12-24 in Studio 0.751.0.7511598, 
 
 - **"MCP Permissions"**, a tab in the Assistant's settings, can't be used in a local place.
 - **Mesh addresses.** The meshes of a character added with the button "Character" on the Avatar tab have addresses like `https://assetdelivery.roblox.com/v1/asset/?id=7430070991`, not `rbxassetid://…`. Which kind an import gets isn't known. Studio's Properties window calls the address `MeshContent`. A search for `MeshId` there finds nothing.
-- Adding that character made Studio write that an asset "is not allowed to be forked". That is the mesh of its head, Roblox's own, and no upload.
+- With that character in the place, Studio writes that an asset "is not allowed to be forked", after each check by BetterStudio and not when the character is added. The likely cause is that the check counts triangles, but that wasn't tried alone. It is the mesh of the head, Roblox's own, and no upload.
