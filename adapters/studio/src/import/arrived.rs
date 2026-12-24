@@ -3,9 +3,9 @@
 //!
 //! What arrived has to pass two checks. The person imports a copy of the file whose name ends in a tag
 //! made for that one import, and Studio names the model after the file: so a model whose name ends in
-//! it, and that is in no other model, is this import and not one that only looks like it. And the asset IDs in the place are noted before the
-//! person gets the steps, and only a part whose mesh has another one counts afterwards. So nothing that
-//! was there before, and no local build, can be taken for it.
+//! it, and that is in no other model, is this import and not one that only looks like it. And the asset
+//! IDs in the place are noted before the person gets the steps, and only a part whose mesh has another
+//! one counts afterwards. So nothing that was there before, and no local build, can be taken for it.
 //!
 //! Studio's importer arranges things its own way: it makes one part for each material, adds models
 //! around them, and changes names. So parts are matched by their size and triangles, and by name only
