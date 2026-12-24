@@ -54,7 +54,7 @@ function CFrame.lookAt(from, to, up)
 		right.X, top.X, back.X, right.Y, top.Y, back.Y, right.Z, top.Z, back.Z)
 end
 
-Enum = { CameraType = {} }
+Enum = { CameraType = {}, StrokeSizingMode = { FixedSize = "FixedSize" } }
 for _, name in { "Fixed", "Custom", "Scriptable" } do
 	Enum.CameraType[name] = { Name = name }
 end
@@ -155,7 +155,142 @@ version = function()
 end
 shared = {}
 
+-- Instances, as far as the mark needs them. CoreGui refuses what a script does while `studio.locked`.
+local InstanceType = {}
+local function made()
+	return setmetatable({}, {
+		__index = function(self, key)
+			return InstanceType[key] or rawget(self, "_" .. key)
+		end,
+		__newindex = function(self, key, value)
+			if key == "Parent" then
+				assert(not (studio.locked and value and value.ClassName == "CoreGui"), "CoreGui is locked")
+				local old = rawget(self, "_Parent")
+				if old then
+					table.remove(old.children, table.find(old.children, self))
+				end
+				if value then
+					table.insert(value.children, self)
+				end
+			end
+			rawset(self, "_" .. key, value)
+		end,
+	})
+end
+Instance = {}
+function Instance.new(class)
+	local new = made()
+	new.ClassName = class
+	new.Enabled = true
+	rawset(new, "children", {})
+	rawset(new, "attributes", {})
+	return new
+end
+function InstanceType:FindFirstChild(name)
+	for _, child in self.children do
+		if child.Name == name then
+			return child
+		end
+	end
+	return nil
+end
+function InstanceType:GetChildren()
+	return table.clone(self.children)
+end
+function InstanceType:SetAttribute(name, value)
+	self.attributes[name] = value
+end
+function InstanceType:GetAttribute(name)
+	return self.attributes[name]
+end
+function InstanceType:Clone()
+	local new = Instance.new(self.ClassName)
+	for _, key in { "Size", "Position", "BackgroundColor3", "BorderSizePixel" } do
+		new[key] = self["_" .. key] or self[key]
+	end
+	return new
+end
+function InstanceType:Destroy()
+	self.Parent = nil
+end
+UDim2 = {
+	new = function(xScale, x, yScale, y)
+		return { xScale, x, yScale, y }
+	end,
+	fromOffset = function(x, y)
+		return { 0, x, 0, y }
+	end,
+}
+Color3 = {
+	fromRGB = function(r, g, b)
+		return { r, g, b }
+	end,
+}
+local GUI_OBJECTS =
+	{ "Frame", "ScrollingFrame", "TextLabel", "TextButton", "TextBox", "ImageLabel", "ViewportFrame" }
+local PARENT_CLASSES = {
+	LayerCollector = { "ScreenGui", "SurfaceGui", "BillboardGui" },
+	UILayout = { "UIListLayout" },
+	UIConstraint = { "UISizeConstraint" },
+	UIBase = { "UIStroke", "UIShadow", "UIScale", "UICorner", "UIListLayout", "UISizeConstraint", "UINew" },
+}
+function InstanceType:IsA(class)
+	return self.ClassName == class
+		or class == "GuiObject" and table.find(GUI_OBJECTS, self.ClassName) ~= nil
+		or PARENT_CLASSES[class] ~= nil and table.find(PARENT_CLASSES[class], self.ClassName) ~= nil
+end
+CoreGui = Instance.new("CoreGui")
+PlayerGui = Instance.new("PlayerGui")
+-- Puts something of `class` in `parent`, where it is on the view of 1280 by 720.
+function shows(parent, class, x, y, width, height, also)
+	local new = Instance.new(class)
+	new.Visible = true
+	new.BackgroundTransparency = 0
+	new.BorderSizePixel = 0
+	new.TextBounds = { X = 0, Y = 0 }
+	new.AbsoluteRotation = 0
+	new.Text = ""
+	new.AbsolutePosition = { X = x, Y = y - 58 }
+	new.AbsoluteSize = { X = width, Y = height }
+	for key, value in also or {} do
+		new[key] = value
+	end
+	new.Parent = parent
+	return new
+end
+-- Something in `parent` that isn't an object itself, such as an outline. By itself it draws.
+function has(parent, class, also)
+	local new = Instance.new(class)
+	local none, one = { Scale = 0, Offset = 0 }, { X = { Scale = 0, Offset = 0 }, Y = { Scale = 0, Offset = 0 } }
+	new.Visible, new.Transparency, new.Scale, new.Thickness = true, 0, 1, 0
+	new.StrokeSizingMode = "FixedSize"
+	new.BorderOffset, new.BlurRadius, new.Offset, new.Spread = none, none, one, one
+	for key, value in also or {} do
+		new[key] = value
+	end
+	new.Parent = parent
+end
+
+-- What Studio says it draws: `studio.drawn` for the game's own interface, and what is in CoreGui unless
+-- `studio.coreOff`. `studio.lags` is how many reads it is behind.
+local said = {}
+local Stats = setmetatable({}, {
+	__index = function(_, key)
+		assert(key == "UI2DTriangleCount" and not studio.uncounted, "that can't be read")
+		local count = if type(studio.drawn) == "function" then studio.drawn() else studio.drawn or 0
+		if not studio.coreOff then
+			for _, gui in CoreGui.children do
+				count += 2 * #gui.children
+			end
+		end
+		table.insert(said, count)
+		return said[math.max(#said - (studio.lags or 0), 1)]
+	end,
+})
+
 local services = {
+	Stats = Stats,
+	CoreGui = CoreGui,
 	HttpService = {
 		JSONDecode = function(_, text)
 			return json_decode(text)
@@ -164,6 +299,12 @@ local services = {
 			return json_encode(value)
 		end,
 	},
+	GuiService = {
+		GetGuiInset = function()
+			return { X = 0, Y = 58 }
+		end,
+	},
+	Players = { LocalPlayer = { PlayerGui = PlayerGui } },
 	RunService = {
 		IsEdit = function()
 			return studio.edit

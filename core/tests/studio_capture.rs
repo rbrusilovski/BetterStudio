@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use betterstudio_adapter_studio::capture::MARK_SETTLES;
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_protocol::{AccessLevel, ErrorCode, OperationResult, Status};
 use betterstudio_sdk::client::Client;
@@ -127,6 +128,14 @@ fn failure(result: &OperationResult) -> (ErrorCode, String) {
     (error.code, reason.to_string())
 }
 
+/// The warnings, without the one that every picture gets where the mark isn't proven.
+fn warnings(result: &OperationResult) -> Vec<&str> {
+    let all = result.warnings.iter().map(|w| w.message.as_str());
+    let (alone, other): (Vec<_>, Vec<_>) = all.partition(|w| w.contains("by the picture alone"));
+    assert_eq!(alone.is_empty(), MARK_SETTLES, "{result:?}");
+    other
+}
+
 fn fixture(name: &str) -> Vec<u8> {
     let pictures = "../adapters/studio/tests/fixtures/pictures";
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(pictures);
@@ -138,7 +147,7 @@ async fn the_answer_names_everything_and_the_saved_picture_is_studios() {
     let world = World::new("normal").await;
     let result = world.capture(here()).await;
     let got = answer(&result);
-    assert!(result.warnings.is_empty(), "{result:?}");
+    assert!(warnings(&result).is_empty(), "{result:?}");
     assert_eq!(got["studio_id"], STUDIO);
     assert_eq!(got["studio_build"], "0.751.0.7511598");
     assert_eq!(got["place"], json!({ "name": "fixture-run-a.rbxlx" }));
@@ -152,7 +161,7 @@ async fn the_answer_names_everything_and_the_saved_picture_is_studios() {
     let picture = &got["picture"];
     assert_eq!(
         (&picture["width"], &picture["height"]),
-        (&json!(320), &json!(180))
+        (&json!(640), &json!(360))
     );
     assert_eq!(picture["format"], "jpeg");
     let path = picture["file"]["path"].as_str().unwrap();
@@ -189,7 +198,7 @@ async fn a_playtest_and_a_png_are_named_as_what_they_are() {
     let path = got["picture"]["file"]["path"].as_str().unwrap();
     assert!(path.ends_with(".png"), "{path}");
     // The view is square and the picture isn't.
-    assert_eq!(result.warnings.len(), 1, "{result:?}");
+    assert_eq!(warnings(&result).len(), 1, "{result:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -201,12 +210,36 @@ async fn a_picture_from_real_studio_is_a_finished_capture() {
     assert_eq!(bytes, fixture("real.jpg"));
 }
 
+/// Where the mark is proven, a true picture of the night is one, and the answer says how plain it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_true_night_is_a_finished_capture_with_a_warning() {
+    let world = World::new("capture=night").await;
+    let result = world.capture(here()).await;
+    if MARK_SETTLES {
+        assert_eq!(world.saved(), 1, "{result:?}");
+        assert!(warnings(&result)[0].contains("dark place"), "{result:?}");
+    } else {
+        assert_eq!(failure(&result).1, "blank_picture");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_that_the_mark_cant_settle_says_so() {
+    let world = World::new("capture=real,capture=no_mark").await;
+    let result = world.capture(here()).await;
+    assert_eq!(world.saved(), 1, "{result:?}");
+    let warned = &result.warnings[0].message;
+    assert!(warned.contains("by the picture alone"), "{warned}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_picture_that_shows_nothing_is_never_a_finished_capture() {
     for (what, why) in [
-        ("blank", "blank_picture"),
-        ("hidden", "blank_picture"),
-        ("hidden_notice", "blank_picture"),
+        ("blank,capture=no_mark", "blank_picture"),
+        ("hidden,capture=no_mark", "blank_picture"),
+        ("hidden", "view_hidden"),
+        ("hidden_notice", "view_hidden"),
+        ("menu_hidden", "view_hidden"),
         ("truncated", "unreadable_picture"),
         ("garbage", "unreadable_picture"),
         ("bad_base64", "unreadable_picture"),
@@ -356,6 +389,6 @@ async fn a_killed_daemons_camera_is_put_back_by_the_next_ones_capture() {
         answer(&result)["camera"]["position"],
         json!([0.0, 90.0, 0.0])
     );
-    assert_eq!(result.warnings.len(), 1, "it says so: {result:?}");
+    assert_eq!(warnings(&result).len(), 1, "it says so: {result:?}");
     assert!(world.camera_is_back(), "{:?}", world.log.lines());
 }
