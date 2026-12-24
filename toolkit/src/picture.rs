@@ -24,6 +24,11 @@ const SAME: u8 = 8;
 /// A picture is blank when fewer than one pixel in this many has another colour. In a picture of
 /// 1000 by 700 pixels that is a spot of 26 by 26.
 const SHOWS: u64 = 1000;
+/// A picture is also blank when more than one in this many of its pixels, so more than half, are
+/// exactly one colour. An empty view is, also when a notice is drawn on it, and light and shade keep
+/// a lit scene from it. But a true picture can be like that too: a loading screen, a plain menu, a
+/// dark room. Nothing in the picture tells those apart, so they are blank as well.
+const MOSTLY: u64 = 2;
 
 /// A picture that opens and shows something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,14 +46,21 @@ pub struct Picture {
 pub enum Unusable {
     /// It doesn't open, or isn't whole. Completes the sentence "the picture …".
     Unreadable(String),
-    /// It opens, but is one flat colour.
+    /// It opens, but is one flat colour, or most of it is exactly one.
     Blank,
 }
 
-/// Opens `bytes` and looks at every pixel. A picture cut short or with a part missing is unreadable,
-/// even where a lenient viewer would show the rest of it. Damage that still unpacks into a picture of
-/// the right size can't be told from a real one.
-pub fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
+/// Opens `bytes` and looks at the pixels that `judged` picks, given where one is (from the top left)
+/// and the picture's size: leave out what may be drawn over a view that shows nothing. Whether most of
+/// it is exactly one colour is judged on the whole picture.
+///
+/// A picture cut short or with a part missing is unreadable, even where a lenient viewer would show
+/// the rest of it. Damage that still unpacks into a picture of the right size can't be told from a
+/// real one.
+pub fn check(
+    bytes: &[u8],
+    judged: impl Fn((u32, u32), (u32, u32)) -> bool,
+) -> Result<Picture, Unusable> {
     let (format, picture) = match image::guess_format(bytes) {
         Ok(ImageFormat::Jpeg) => ("jpeg", open_jpeg(bytes)),
         Ok(ImageFormat::Png) => ("png", open_png(bytes)),
@@ -56,7 +68,7 @@ pub fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
     };
     let picture = picture.map_err(Unusable::Unreadable)?;
     let (width, height) = picture.dimensions();
-    if is_blank(&picture) {
+    if is_blank(&picture, judged) {
         return Err(Unusable::Blank);
     }
     Ok(Picture {
@@ -147,23 +159,46 @@ fn after_segment(segment: &[u8]) -> Option<&[u8]> {
     segment.get(usize::from(length)..)
 }
 
-fn is_blank(picture: &DynamicImage) -> bool {
-    // Read in place: a copy would double the memory. Nobody sees the colour of a pixel that is fully
-    // see-through.
-    let pixels = || {
-        picture.pixels().map(|(_, _, pixel)| match pixel.0 {
-            [_, _, _, 0] => [0; 4],
-            seen => seen,
-        })
+fn is_blank(picture: &DynamicImage, judged: impl Fn((u32, u32), (u32, u32)) -> bool) -> bool {
+    let size = picture.dimensions();
+    let shows_little = {
+        let pixels = || pixels(picture).filter(|(at, _)| judged(*at, size));
+        let (usual, total) = usual(pixels());
+        let other = pixels()
+            .filter(|(_, pixel)| (0..3).any(|c| pixel[c].abs_diff(usual[c]) > SAME))
+            .count() as u64;
+        other * SHOWS < total.max(1)
     };
+    // All of the picture counts here: what is drawn over the view is never exactly the flat colour.
+    let is_mostly_one_colour = || {
+        let (usual, total) = usual(pixels(picture));
+        let flat = pixels(picture)
+            .filter(|(_, pixel)| pixel[..3] == usual)
+            .count() as u64;
+        flat * MOSTLY > total
+    };
+    shows_little || is_mostly_one_colour()
+}
+
+/// Where each pixel is and its colour, read in place: a copy would double the memory. Nobody sees the
+/// colour of a pixel that is fully see-through.
+fn pixels(picture: &DynamicImage) -> impl Iterator<Item = ((u32, u32), [u8; 4])> + '_ {
+    picture.pixels().map(|(x, y, pixel)| match pixel.0 {
+        [_, _, _, 0] => ((x, y), [0; 4]),
+        seen => ((x, y), seen),
+    })
+}
+
+/// The middle red, green and blue, and how many pixels there are. Where more than half of them are
+/// one colour, this is it.
+fn usual(pixels: impl Iterator<Item = ((u32, u32), [u8; 4])>) -> ([u8; 3], u64) {
     let mut counts = [[0u64; 256]; 3];
-    for pixel in pixels() {
+    for (_, pixel) in pixels {
         for (channel, counts) in counts.iter_mut().enumerate() {
             counts[usize::from(pixel[channel])] += 1;
         }
     }
-    let (width, height) = picture.dimensions();
-    let total = u64::from(width) * u64::from(height);
+    let total: u64 = counts[0].iter().sum();
     let usual = counts.map(|counts| {
         let mut seen = 0;
         let middle = counts.iter().position(|count| {
@@ -172,10 +207,7 @@ fn is_blank(picture: &DynamicImage) -> bool {
         });
         middle.unwrap_or(0) as u8
     });
-    let other = pixels()
-        .filter(|pixel| (0..3).any(|c| pixel[c].abs_diff(usual[c]) > SAME))
-        .count() as u64;
-    other * SHOWS < total.max(1)
+    (usual, total)
 }
 
 #[cfg(test)]
@@ -183,10 +215,20 @@ mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
 
-    /// A `width` by `height` grey picture with a white square of `spot` pixels a side.
+    fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
+        super::check(bytes, |_, _| true)
+    }
+
+    /// A `width` by `height` grey picture, a little shaded as what a 3D view draws is, with a white
+    /// square of `spot` pixels a side.
     fn made(width: u32, height: u32, spot: u32, format: ImageFormat) -> Vec<u8> {
         let picture = RgbaImage::from_fn(width, height, |x, y| {
-            let light = if x < spot && y < spot { 255 } else { 90 };
+            let shade = 88 + (x / 8 + y / 8) % 3 * 2;
+            let light = if x < spot && y < spot {
+                255
+            } else {
+                shade as u8
+            };
             Rgba([light, light, light, 255])
         });
         written(picture.into(), format)
@@ -227,6 +269,38 @@ mod tests {
         let hidden = RgbaImage::from_fn(50, 50, |x, y| Rgba([x as u8 * 5, y as u8 * 5, 0, 0]));
         let hidden = written(hidden.into(), ImageFormat::Png);
         assert_eq!(check(&hidden), Err(Unusable::Blank));
+    }
+
+    #[test]
+    fn what_isnt_judged_doesnt_make_a_picture_show_something() {
+        for (format, _) in BOTH {
+            let spot = made(400, 400, 40, format);
+            let without_the_spot =
+                super::check(&spot, |(x, y), (width, _)| x >= width / 2 || y >= 60);
+            assert_eq!(without_the_spot, Err(Unusable::Blank));
+            assert!(super::check(&spot, |(x, _), _| x < 200).is_ok());
+            assert_eq!(super::check(&spot, |_, _| false), Err(Unusable::Blank));
+        }
+    }
+
+    /// However much is drawn over it, as long as more than half of the flat colour is left. That is a
+    /// hidden view with a notice, but also a true picture of a plain menu or a loading screen: a known
+    /// cost.
+    #[test]
+    fn mostly_one_exact_colour_is_blank_whatever_is_drawn_on_it() {
+        let drawn_on = |rows: u32| {
+            RgbaImage::from_fn(200, 200, |x, y| match y < rows {
+                true => Rgba([x as u8, 255 - y as u8, 40, 255]),
+                false => Rgba([25, 26, 31, 255]),
+            })
+        };
+        for (format, _) in BOTH {
+            for rows in [0, 8, 40, 88] {
+                let picture = written(drawn_on(rows).into(), format);
+                assert_eq!(check(&picture), Err(Unusable::Blank), "{rows}");
+            }
+            assert!(check(&written(drawn_on(112).into(), format)).is_ok());
+        }
     }
 
     #[test]

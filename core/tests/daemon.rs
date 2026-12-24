@@ -619,6 +619,8 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "skills.install",
                 "skills.list",
                 "skills.remove",
+                "skills.rollback",
+                "skills.update",
                 "studio.probe",
                 "studio.read",
                 "studio.run_tests",

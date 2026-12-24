@@ -50,15 +50,18 @@ fn installing_records_the_exact_version_and_checksum() {
 fn a_named_version_is_installed_and_another_one_is_an_update() {
     let world = world(&[&make("alpha", "1.0.0"), &make("alpha", "2.0.0")]);
     let install = |v| world.store().install(&id("alpha"), Some(version(v)), false);
-    assert_eq!(
-        reason(&install("3.0.0").unwrap_err()),
-        "version_not_released"
-    );
+    let not_released = || reason(&install("3.0.0").unwrap_err()).to_owned();
+    assert_eq!(not_released(), "version_not_released");
     install("1.0.0").unwrap();
+    assert_eq!(not_released(), "version_not_released");
     let err = install("2.0.0").unwrap_err();
     assert_eq!(reason(&err), "already_installed");
     // It may be one that can't be brought back, so removing it is nobody's advice.
-    assert!(err.message.contains("is an update, which this"), "{err:?}");
+    assert!(
+        err.message
+            .ends_with("`betterstudio skills update alpha@2.0.0`"),
+        "{err:?}"
+    );
     assert!(!err.message.to_lowercase().contains("remove"), "{err:?}");
     // Without a version it means the one the project has, never the newest.
     assert_eq!(

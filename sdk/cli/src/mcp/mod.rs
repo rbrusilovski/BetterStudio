@@ -97,7 +97,7 @@ pub fn instructions(read_only: bool) -> String {
          the open Studio place, or build a model file in it), `script_change` (write a script file and wait for the project's \
          sync tool to carry it into Studio), `test_run` (run a fixture place's own unit tests in a \
          short playtest), `skills` (the skills this project uses; read-only), `skills_change` \
-         (install or remove one), `knowledge` (look up a Roblox API by its exact name, or ask what the Roblox docs say; read-only), `tools` (when listed: BetterStudio's own tools for inspecting models, rigs \
+         (install, update, roll back or remove them), `knowledge` (look up a Roblox API by its exact name, or ask what the Roblox docs say; read-only), `tools` (when listed: BetterStudio's own tools for inspecting models, rigs \
          and scenes; read-only) and `describe_operation` (one operation's exact input and output \
          schemas). Each family tool takes `operation` and that operation's `input`; each \
          description gives its operations' side effects, duration, cost, the access they need \

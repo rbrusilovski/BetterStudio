@@ -102,6 +102,8 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Skills(SkillsCommand::List(args)) => skills::list(out, args).await,
         Command::Skills(SkillsCommand::Inspect(args)) => skills::inspect(out, args).await,
         Command::Skills(SkillsCommand::Install(args)) => skills::install(out, args).await,
+        Command::Skills(SkillsCommand::Update(args)) => skills::update(out, args).await,
+        Command::Skills(SkillsCommand::Rollback(args)) => skills::rollback(out, args).await,
         Command::Skills(SkillsCommand::Remove(args)) => skills::remove(out, args).await,
         Command::Mcp(_) => unreachable!("handled before the runtime starts"),
     }

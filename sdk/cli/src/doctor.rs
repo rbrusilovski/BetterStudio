@@ -471,6 +471,18 @@ fn studio_checks(
             ),
             json!(c),
         ),
+        Ok(Some(c)) if view.instances.error.is_some() => with(
+            check(
+                "studio_choice",
+                CheckState::NotReady,
+                format!(
+                    "whether the remembered Studio {} is open was not checked: the open Studios \
+                     couldn't be listed",
+                    c.studio_id
+                ),
+            ),
+            json!(c),
+        ),
         Ok(Some(c)) => with(
             check(
                 "studio_choice",
@@ -530,7 +542,13 @@ fn studio_checks(
             ),
         ),
     });
-    checks.push(if studios.is_empty() {
+    checks.push(if let Some(error) = &view.instances.error {
+        check(
+            "studio_instances",
+            CheckState::NotReady,
+            format!("not checked: {}", error.message),
+        )
+    } else if studios.is_empty() {
         check(
             "studio_instances",
             CheckState::NotReady,

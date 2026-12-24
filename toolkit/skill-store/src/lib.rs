@@ -1,4 +1,4 @@
-//! Installs skills into a project (roadmap 2B, [decision 0019](../../../docs/decisions/0019-skill-package-and-lock.md)).
+//! Installs skills into a project, updates them and rolls them back (roadmap 2B, [decision 0019](../../../docs/decisions/0019-skill-package-and-lock.md)).
 //!
 //! The project's lock file, `betterstudio.lock.json`, names each skill's exact version and
 //! checksum. This crate changes that file, keeps a copy of each package in `.betterstudio/skills/`,
@@ -12,6 +12,9 @@
 //!
 //! **A change is safe to stop anywhere.** Copies are written first, under names nothing reads, and
 //! the lock file is replaced last, in one step. What a stopped change leaves is a copy nobody names.
+//!
+//! **A project's own changes to a skill** are in a file of the project that this crate only reads.
+//! A change that they don't fit is refused.
 //!
 //! Until a package is trusted, none of its text gets out of this crate: only its ID, version and
 //! checksum (0019 rule 6), and the paths of files that changed, as `betterstudio-skill-package`
@@ -29,6 +32,7 @@ mod computer;
 mod copies;
 mod files;
 mod fit;
+mod moves;
 mod plan;
 mod problem;
 mod shelf;
