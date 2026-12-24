@@ -809,6 +809,15 @@ impl FakeLog {
             .collect()
     }
 
+    /// Lets the next answer that waits for a `cue` go out.
+    pub fn cue(&self) {
+        use std::io::Write;
+        let cue = format!("{}.cue", self.path().display());
+        let mut cues = std::fs::OpenOptions::new();
+        let mut cues = cues.create(true).append(true).open(cue).unwrap();
+        cues.write_all(b"!").unwrap();
+    }
+
     pub fn count(&self, line: &str) -> usize {
         self.lines().iter().filter(|l| *l == line).count()
     }

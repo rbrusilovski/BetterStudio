@@ -541,7 +541,11 @@ pub async fn stop(out: Output) -> u8 {
         report.daemon_version = Some(version);
         out.json(&report);
     } else {
-        out.line("Stopped the BetterStudio daemon.");
+        out.line(
+            "The BetterStudio daemon is stopping: it takes no new work, and ends once what is \
+             under way has finished or been cut short. That can take about 10 seconds, or longer \
+             during a test run.",
+        );
     }
     exit::SUCCESS
 }

@@ -196,6 +196,174 @@ fn doctor_during_a_playtest_says_to_stop_it() {
     daemon.stop();
 }
 
+/// A frozen Studio is still listed. Nothing that needs it is ready, and its place isn't called a
+/// real game: nobody can say what it has open.
+#[test]
+fn doctor_with_a_studio_that_doesnt_answer_calls_nothing_there_ready() {
+    for scenario in ["normal,playtest=silent", "normal,playtest=frozen"] {
+        let env = Env::with_scenario(scenario);
+        let daemon = Foreground::start(&env);
+        let project = connected_project();
+        let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+        assert_eq!(run.code, 8, "{run:?}");
+        let report = run.json();
+        let listed = check(&report, "studio_instances");
+        assert_eq!(listed["details"][0]["state"], "not_answering", "{listed}");
+        for name in ["studio_choice", "studio_instances", "operations"] {
+            let found = check(&report, name);
+            assert_eq!(found["state"], "not_ready", "{found}");
+            let said = found["reason"].as_str().unwrap();
+            assert!(said.contains("doesn't answer"), "{said}");
+            assert!(!said.contains("fixture place"), "{said}");
+        }
+        for name in [
+            "studio.read",
+            "studio.set_properties",
+            "studio.run_tests",
+            "studio.capture",
+            "rig.inspect",
+            "asset.import",
+            "sync.check",
+        ] {
+            let found = operation(&report, name);
+            assert_eq!(found["status"], "unavailable", "{found}");
+            assert_eq!(found["reason"], "busy", "{found}");
+        }
+        assert_eq!(operation(&report, "project.info")["status"], "ready");
+        every_problem_names_a_next_step(&report);
+        assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+        daemon.stop();
+    }
+}
+
+/// Every call goes to the Studio the project chose, so that is the one that must answer.
+#[test]
+fn doctor_with_two_studios_speaks_for_the_chosen_one() {
+    let (first, second) = (STUDIO, "<studio-id-2>");
+    let (ready, no_copy) = (("ready", None), ("unavailable", Some("not_a_fixture")));
+    let busy = ("unavailable", Some("busy"));
+    let no_place = ("unavailable", Some("no_studio"));
+    for (scenario, chosen, code, needs_studio, tests) in [
+        (
+            "normal,two_studios,playtest=other_silent",
+            first,
+            0,
+            ready,
+            ready,
+        ),
+        (
+            "normal,two_studios,playtest=other_silent",
+            second,
+            8,
+            busy,
+            busy,
+        ),
+        (
+            "not_fixture,two_studios,playtest=other_silent",
+            first,
+            0,
+            ready,
+            no_copy,
+        ),
+        (
+            "not_fixture,two_studios,playtest=other_loading",
+            first,
+            0,
+            ready,
+            no_copy,
+        ),
+        (
+            "not_fixture,two_studios,playtest=other_loading",
+            second,
+            8,
+            no_place,
+            no_place,
+        ),
+    ] {
+        let env = Env::with_scenario(scenario);
+        let daemon = Foreground::start(&env);
+        let project = project(AccessLevel::ReadWrite);
+        remember(project.path(), chosen);
+        let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+        let case = format!("{scenario}, {chosen} chosen: {run:?}");
+        assert_eq!(run.code, code, "{case}");
+        let report = run.json();
+        let is = |name: &str| {
+            let found = operation(&report, name);
+            let status = found["status"].as_str().unwrap().to_string();
+            (status, found["reason"].as_str().map(str::to_string))
+        };
+        let expected = |(status, reason): (&str, Option<&str>)| {
+            (status.to_string(), reason.map(str::to_string))
+        };
+        for name in ["studio.read", "studio.capture", "sync.check"] {
+            assert_eq!(is(name), expected(needs_studio), "{name}, {case}");
+        }
+        assert_eq!(is("studio.run_tests"), expected(tests), "{case}");
+        let said = check(&report, "operations")["reason"].as_str().unwrap();
+        assert_eq!(
+            said.contains("every operation is ready"),
+            code == 0,
+            "{case}"
+        );
+        if code == 0 {
+            assert!(!run.stdout.contains("frozen"), "{case}");
+        }
+        let listed = check(&report, "studio_instances")["reason"]
+            .as_str()
+            .unwrap();
+        let silent = listed.contains("1 of them not answering");
+        assert_eq!(silent, scenario.contains("other_silent"), "{case}");
+        every_problem_names_a_next_step(&report);
+        daemon.stop();
+    }
+}
+
+/// With no Studio chosen, or one that isn't open any more, the only one there is still doesn't answer.
+/// An operation whose tool is missing is off for that reason, which waiting doesn't change.
+#[test]
+fn doctor_without_a_usable_choice_still_calls_nothing_in_a_silent_studio_ready() {
+    let env = Env::with_scenario("tool_missing,playtest=frozen");
+    let daemon = Foreground::start(&env);
+    for remembered in [None, Some("<studio-id-9>"), Some(STUDIO)] {
+        let project = project(AccessLevel::ReadWrite);
+        if let Some(id) = remembered {
+            remember(project.path(), id);
+        }
+        let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+        assert_eq!(run.code, 8, "{run:?}");
+        let report = run.json();
+        for (name, reason) in [
+            ("studio.read", "busy"),
+            ("sync.check", "busy"),
+            ("studio.set_properties", "contract"),
+        ] {
+            let found = operation(&report, name);
+            assert_eq!(found["status"], "unavailable", "{remembered:?}: {found}");
+            assert_eq!(found["reason"], reason, "{remembered:?}: {found}");
+        }
+    }
+    daemon.stop();
+}
+
+/// Studio leaves out whether the place is on Roblox: shown, and nothing a person could do about.
+#[test]
+fn doctor_says_when_studio_doesnt_say_whether_a_copy_is_open() {
+    let env = Env::with_scenario("normal,playtest=unsaid");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    assert_eq!(
+        operation(&report, "studio.run_tests")["reason"],
+        "not_known"
+    );
+    let said = check(&report, "operations")["reason"].as_str().unwrap();
+    assert!(said.contains("Studio doesn't say"), "{said}");
+    daemon.stop();
+}
+
 #[test]
 fn doctor_a_remembered_studio_that_is_not_open_says_to_connect_again() {
     let env = Env::new();
