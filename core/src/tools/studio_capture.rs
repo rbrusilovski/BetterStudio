@@ -76,7 +76,7 @@ impl Tool for StudioCapture {
                           picture BetterStudio draws two small coloured marks on the view, and takes \
                           them away right after: the person sees them flash for under a second. Studio \
                           leaves them out of a picture of a shown view and draws them on a hidden \
-                          one, so a hidden view is refused, and a dark place is given with a warning. \
+                          one, so a hidden view is refused, and a black night is given with a warning. \
                           Where a mark can't settle it (on Windows, where this is unproven, in a \
                           very narrow view, or if it couldn't be drawn), it fails if the picture is \
                           one flat colour or most of it is exactly one, which can refuse a true \
@@ -138,16 +138,16 @@ impl Tool for StudioCapture {
         }
         let studio_id = input.studio_id;
         let seen = captured.check(&studio_id)?;
-        if !seen.by_mark {
-            run.warn(
-                "Whether the 3D view was in front was judged by the picture alone, because \
-                 BetterStudio's mark can't settle it here. Look at the picture with care.",
-            );
+        if let Err(why) = seen.by_mark {
+            run.warn(&format!(
+                "Whether the 3D view was in front was judged by the picture alone. BetterStudio's \
+                 mark can't settle it, because {why}. Look at the picture with care."
+            ));
         }
         if seen.plain {
             run.warn(
-                "The picture is one colour or nearly so. The 3D view was in front, so it can be a \
-                 dark place, an empty sky or a loading screen.",
+                "More than half of the picture is black. The 3D view was in front, as far as \
+                 BetterStudio's mark can tell, so it can be a dark place or a night sky.",
             );
         }
         let shape = |width: f64, height: f64| width / height;

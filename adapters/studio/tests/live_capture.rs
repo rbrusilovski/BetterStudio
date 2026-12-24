@@ -121,7 +121,7 @@ impl Live {
                 said["camera_after"] = json!(shot.camera_after);
                 said["viewport"] = json!(shot.viewport);
                 said["frames"] = json!(shot.frames);
-                said["mark"] = json!(shot.mark);
+                said["mark"] = json!([shot.mark, shot.no_mark]);
                 said["taken_at"] = json!(shot.taken_at);
                 said["warnings"] = json!(shot.warnings);
             }

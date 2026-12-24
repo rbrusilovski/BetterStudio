@@ -72,9 +72,10 @@ pub const NEAREST: f64 = 0.01;
 const CUBE: f64 = 360.0;
 
 /// The mark that a capture draws on the view: two rows of four squares, 24 of the view's own units
-/// wide, once at the bottom left and once at the top right. Only its rows are looked for, so a mark
-/// that is partly covered is still found. A game that shows these colours in this order has its
-/// pictures refused; no game can make a hidden view look shown with them.
+/// wide, once at the bottom left and once at the top left. Only its rows are looked for, so a mark
+/// that is partly covered is still found, whatever is beside it. A game that shows these colours in
+/// this order has its pictures refused. To make a hidden view look shown, something must cover or
+/// recolour every row of both.
 const MARK: [[[u8; 3]; 4]; 2] = [
     [[255, 0, 255], [0, 255, 0], [255, 255, 0], [0, 0, 255]],
     [[0, 255, 255], [255, 0, 0], [255, 255, 255], [255, 128, 0]],
@@ -216,8 +217,10 @@ pub struct Captured {
     /// The picture's bytes, as Studio sent them.
     pub picture: Vec<u8>,
     /// Whether the mark was on the view when the picture was taken, or why nobody can say. The reason
-    /// can hold Studio's own words: data.
-    pub mark: Result<(), String>,
+    /// completes the sentence "BetterStudio's mark can't settle it, because …".
+    pub mark: Result<(), &'static str>,
+    /// Studio's own words for why the mark couldn't be drawn: data.
+    pub no_mark: Option<String>,
     /// What the agent should know besides.
     pub warnings: Vec<String>,
 }
@@ -227,18 +230,22 @@ pub struct Captured {
 pub struct Seen {
     /// The picture.
     pub picture: Picture,
-    /// It is one colour or nearly so. It is only given because the mark says that the view was shown.
+    /// More than half of it is exactly one colour, or nearly all of it is one flat colour, and that is
+    /// black. It is only given because the mark says that the view was shown.
     pub plain: bool,
-    /// The mark says that the view was shown. If not, that was judged by the picture alone.
-    pub by_mark: bool,
+    /// The mark says that the view was shown. If not, that was judged by the picture alone, and this
+    /// completes the sentence "BetterStudio's mark can't settle it, because …".
+    pub by_mark: Result<(), &'static str>,
 }
 
 impl Captured {
     /// Opens the picture, and fails if the 3D view was hidden, or if nobody can say that it wasn't.
     ///
     /// If the mark is in the picture, the view was hidden, whatever else is drawn on it. If the mark
-    /// was on the view and isn't in the picture, the view was shown, however dark or plain it is
-    /// ([`MARK_SETTLES`]). Otherwise the picture must show something by itself, as follows.
+    /// was on the view and isn't in the picture, the view was shown, however dark it is
+    /// ([`MARK_SETTLES`]). Otherwise the picture must show something by itself, as follows. So must a
+    /// plain one that isn't black: nobody can see whether Studio really drew the mark, and a hidden
+    /// view is plain grey or white (25, 26, 31 in every one of the trial), while a true night is black.
     ///
     /// With a script tab in front, real Studio gave a white one with only its view cube, which passed
     /// as the view. So the top right corner doesn't count: a quarter of the picture, or more where the
@@ -271,8 +278,13 @@ impl Captured {
         let plain = opened.is_blank(judged);
         // Of a picture that is too small, only a mark that was found says something.
         let reads = MARK_SIDE * f64::from(opened.info.width) / self.viewport.width >= MARK_READS;
-        let by_mark = MARK_SETTLES && self.mark.is_ok() && reads;
-        if plain && !by_mark {
+        let by_mark = match self.mark {
+            Err(why) => Err(why),
+            Ok(()) if !reads => Err("the picture is much smaller than the view"),
+            Ok(()) if !MARK_SETTLES => Err("nobody has tried it on Windows yet"),
+            Ok(()) => Ok(()),
+        };
+        if plain && !(by_mark.is_ok() && opened.is_black()) {
             return Err(failed("blank_picture"));
         }
         Ok(Seen {
@@ -854,17 +866,20 @@ fn taken(
                 .to_string(),
         );
     }
-    let mark = match &shot.look.no_mark {
-        Some(why) => Err(why.clone()),
-        None if shot.viewport.iter().any(|side| *side < MARK_FITS) => {
-            Err("the 3D view is too small for it".to_string())
-        }
-        None if done.marked != Some(true) => Err("it was gone after the picture".to_string()),
-        None => Ok(()),
+    let no_mark = shot.look.no_mark;
+    let mark = if no_mark.is_some() {
+        Err("Studio didn't let it be drawn")
+    } else if shot.viewport.iter().any(|side| *side < MARK_FITS) {
+        Err("the 3D view is under 200 wide or high; make it bigger")
+    } else if done.marked != Some(true) {
+        Err("it was gone after the picture, or nobody can say; try again")
+    } else {
+        Ok(())
     };
     Ok(Captured {
         picture,
         mark,
+        no_mark,
         place: Place {
             name,
             place_id: (place_id > 0).then_some(place_id),
@@ -1037,6 +1052,9 @@ mod tests {
         let (before, rest) = CAPTURE_LUAU.split_once("\nlocal MARK = ").unwrap();
         let (mark, after) = rest.split_once("\nif params.step == \"done\"").unwrap();
         assert_eq!(mark.matches(".Parent = ").count(), 2);
+        assert_eq!(mark.matches(".Parent").count(), 2);
+        assert!(CAPTURE_LUAU.contains("\nlocal MARK = \"BetterStudioCaptureMark\"\n"));
+        assert_eq!(CAPTURE_LUAU.matches("MARK = ").count(), 1);
         assert!(mark.contains("square.Parent = mark"));
         assert!(mark.contains("mark.Parent = CoreGui\n"));
         assert_eq!(mark.matches(":Destroy").count(), 2);

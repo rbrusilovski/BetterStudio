@@ -85,9 +85,15 @@ impl Opened {
         is_blank(&self.pixels, judged)
     }
 
+    /// Whether it is black or as good as black, going by its usual colour: what most of it is, if most
+    /// of it is one colour.
+    pub fn is_black(&self) -> bool {
+        usual(pixels(&self.pixels)).0.iter().all(|c| *c <= SAME)
+    }
+
     /// Whether these four colours, which differ much from each other, are somewhere in it side by
     /// side, from left to right and equally wide. At any size and place, also if the picture's
-    /// colours are a little off.
+    /// colours are a little off, and whatever is beside them: also more of the same colour.
     pub fn has_row(&self, colours: &[[u8; 3]; 4]) -> bool {
         let is = |pixel: &[u8; 4], colour: &[u8; 3]| {
             (0..3).all(|c| pixel[c].abs_diff(colour[c]) <= ROW_COLOUR)
@@ -122,15 +128,19 @@ fn row_in(line: &[Option<usize>]) -> bool {
         start += run.len();
     }
     runs.windows(4).any(|four| {
-        let wide = (four[3].1 - four[0].1) / 3;
+        let [first, second, third, last] = [four[0], four[1], four[2], four[3]];
+        // The two in the middle say how wide a square is: what is beside the row can have the colour
+        // of its first or last square, which then looks wider.
+        let wide = (last.1 - second.1) / 2;
         let near = wide / 4 + 2;
         wide >= ROW_WIDTH
-            && four.iter().enumerate().all(|(i, (colour, at, long))| {
-                *colour == i
-                    && at.abs_diff(four[0].1 + i * wide) <= near
-                    // The last colour ends where the row does.
-                    && long.abs_diff(wide) <= near
-            })
+            && four.iter().enumerate().all(|(i, run)| run.0 == i)
+            && third.1.abs_diff(second.1 + wide) <= near
+            && [second, third]
+                .iter()
+                .all(|run| run.2.abs_diff(wide) <= near)
+            && second.1.abs_diff(first.1 + first.2) <= near
+            && [first, last].iter().all(|run| run.2 + near >= wide)
     })
 }
 
@@ -341,6 +351,20 @@ mod tests {
         }
     }
 
+    /// A place can draw anything there, also on purpose.
+    #[test]
+    fn what_is_beside_a_row_cant_hide_it() {
+        let [a, b, c, d] = ROW;
+        for (format, _) in BOTH {
+            for left in [a, b, c, d, [230, 30, 230], [0; 3]] {
+                for right in [a, b, c, d, [30, 30, 230], [255; 3]] {
+                    let row = [left, a, b, c, d, right];
+                    assert!(has_row(with_row(&row, 24, 24), format), "{row:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn anything_but_the_whole_row_isnt_one() {
         let [a, b, c, d] = ROW;
@@ -411,6 +435,22 @@ mod tests {
         let hidden = RgbaImage::from_fn(50, 50, |x, y| Rgba([x as u8 * 5, y as u8 * 5, 0, 0]));
         let hidden = written(hidden.into(), ImageFormat::Png);
         assert_eq!(check(&hidden), Err(Unusable::Blank));
+    }
+
+    #[test]
+    fn black_is_the_usual_colour_not_the_only_one() {
+        for (format, _) in BOTH {
+            let night = |ground: [u8; 3]| {
+                let [r, g, b] = ground;
+                let mut picture = RgbaImage::from_pixel(100, 100, Rgba([r, g, b, 255]));
+                let moon = RgbaImage::from_pixel(20, 20, Rgba([240, 240, 220, 255]));
+                image::imageops::overlay(&mut picture, &moon, 40, 40);
+                open(&written(picture.into(), format)).unwrap().is_black()
+            };
+            assert!(night([0; 3]) && night([4, 4, 7]));
+            // What real Studio's hidden views are, and a white one.
+            assert!(!night([25, 26, 31]) && !night([255; 3]));
+        }
     }
 
     #[test]

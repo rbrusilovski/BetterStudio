@@ -24,7 +24,8 @@
 //!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one),
 //!   `small_view` (360 by 300), `narrow_view` (300 by 720), `thin_view` (150 by 720), `shrinks` (small once the camera was moved).
 //! - BetterStudio's mark, which a picture has only of a hidden view (`hidden`, `hidden_notice`,
-//!   `menu_hidden`): `no_mark` (it can't be drawn), `mark_goes` (something else takes it away).
+//!   `menu_hidden`): `no_mark` (it can't be drawn), `mark_goes` (something else takes it away),
+//!   `mark_unseen` (it is there, but Studio doesn't draw it).
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
 //!
@@ -378,7 +379,7 @@ impl Fake {
         let client = self.playing;
         let home = is_at(&self.cameras.view(client)["cframe"], &json!(HOME));
         let shows = |what: &str| self.capture(what);
-        let marked = self.cameras.marks[usize::from(client)].is_some();
+        let marked = self.cameras.marks[usize::from(client)].is_some() && !shows("mark_unseen");
         let bytes = match home {
             _ if marked && (shows("hidden") || shows("hidden_notice")) => HIDDEN_MARKED,
             _ if marked && shows("menu_hidden") => MENU_MARKED,

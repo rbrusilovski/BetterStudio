@@ -187,24 +187,21 @@ async fn a_hidden_view_is_told_by_the_mark_in_its_picture() {
     }
 }
 
-/// However little it shows. Where the mark isn't proven yet, such a picture is still refused.
+/// However dark it is. Where the mark isn't proven yet, such a picture is still refused.
 #[tokio::test]
 async fn a_shown_view_is_told_by_the_marks_absence() {
-    for (scenario, plain) in [
-        ("menu", false),
-        ("real", false),
-        ("night", true),
-        ("blank", true),
-    ] {
+    for (scenario, plain) in [("menu", false), ("real", false), ("night", true)] {
         let log = LogDir::new();
         let a = adapter(&format!("capture={scenario}"), &log);
         let shot = take(&a, &here()).await.unwrap();
         a.shutdown().await;
-        assert_eq!((shot.mark.clone(), marks(&log)), (Ok(()), (1, 1)));
+        assert_eq!((shot.mark, marks(&log)), (Ok(()), (1, 1)));
         assert!(shot.warnings.is_empty(), "{:?}", shot.warnings);
         match shot.check(STUDIO) {
             Ok(seen) => assert!(
-                seen.plain == plain && seen.by_mark == MARK_SETTLES && (MARK_SETTLES || !plain),
+                seen.plain == plain
+                    && seen.by_mark.is_ok() == MARK_SETTLES
+                    && (MARK_SETTLES || !plain),
                 "{scenario}"
             ),
             Err(err) => {
@@ -215,18 +212,36 @@ async fn a_shown_view_is_told_by_the_marks_absence() {
     }
 }
 
+/// Nobody can see whether Studio really drew the mark, so a picture that looks like a hidden view, or
+/// is plain in any colour but black, isn't taken for a shown one only because the mark isn't in it.
+#[tokio::test]
+async fn a_plain_picture_is_never_accepted_on_a_missing_mark_alone_unless_black() {
+    for scenario in ["hidden", "hidden_notice", "blank"] {
+        let log = LogDir::new();
+        let a = adapter(&format!("capture={scenario},capture=mark_unseen"), &log);
+        let shot = take(&a, &here()).await.unwrap();
+        a.shutdown().await;
+        assert_eq!(shot.mark, Ok(()));
+        assert_eq!(
+            reason(&shot.check(STUDIO).unwrap_err()),
+            "blank_picture",
+            "{scenario}"
+        );
+    }
+}
+
 /// The mark can't be read in a picture much smaller than the view, so not finding it there says
 /// nothing.
 #[tokio::test]
 async fn a_picture_too_small_for_the_mark_must_show_something_itself() {
     let log = LogDir::new();
-    let a = adapter("capture=blank", &log);
+    let a = adapter("capture=night", &log);
     let mut shot = take(&a, &here()).await.unwrap();
     a.shutdown().await;
     assert_eq!(shot.check(STUDIO).is_ok(), MARK_SETTLES);
     shot.viewport = Viewport {
-        width: 2560.0,
-        height: 1440.0,
+        width: 5120.0,
+        height: 2880.0,
     };
     let err = shot.check(STUDIO).unwrap_err();
     assert_eq!(reason(&err), "blank_picture");
@@ -246,7 +261,7 @@ async fn without_a_sure_mark_the_picture_alone_decides() {
             let found = shot.check(STUDIO);
             assert_eq!(found.is_ok(), accepted, "{lost}, {scenario}: {found:?}");
             match found {
-                Ok(seen) => assert!(!seen.by_mark, "{lost}"),
+                Ok(seen) => assert!(seen.by_mark.is_err(), "{lost}"),
                 Err(err) => assert_eq!(reason(&err), "blank_picture"),
             }
         }
@@ -317,7 +332,8 @@ fn pictured(shot: &Captured, picture: DynamicImage, (width, height): (f64, f64))
     picture.write_to(&mut bytes, ImageFormat::Png).unwrap();
     Captured {
         picture: bytes.into_inner(),
-        mark: Err("so that the picture alone decides".into()),
+        mark: Err("the picture alone is to decide"),
+        no_mark: None,
         viewport: Viewport { width, height },
         ..shot.clone()
     }

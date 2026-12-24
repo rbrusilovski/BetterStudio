@@ -160,7 +160,7 @@ fn the_mark_is_drawn_whole_in_two_corners_and_taken_away() {
     let drawn: String = studio.0.load(said).eval().unwrap();
     let drawn: Vec<[i64; 5]> = serde_json::from_str(&drawn).unwrap();
     let mut expected = Vec::new();
-    for (left, top) in [(20, 720 - 20 - 48), (1280 - 20 - 96, 20)] {
+    for (left, top) in [(20, 720 - 20 - 48), (20, 20)] {
         for (row, y) in MARK.iter().zip([top, top + 24]) {
             for ([r, g, b], x) in row.iter().zip((left..).step_by(24)) {
                 expected.push([x, y, (*r).into(), (*g).into(), (*b).into()]);

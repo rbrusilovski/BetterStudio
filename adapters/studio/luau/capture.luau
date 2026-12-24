@@ -168,7 +168,8 @@ local function takeMarks()
 	end)
 end
 
--- Draws `rows` of colours twice, at the bottom left and the top right, in case something covers one.
+-- Draws `rows` of colours twice, at the bottom left and the top left, in case something covers one.
+-- Those corners are there also if Studio draws less of the view than it says.
 -- Fails if CoreGui can't be used.
 local function putMark(token, rows)
 	local mark = Instance.new("ScreenGui")
@@ -178,14 +179,15 @@ local function putMark(token, rows)
 	mark.IgnoreGuiInset = true
 	mark.Archivable = false
 	local side, margin = 24, 20
-	for _, corner in { "bottom left", "top right" } do
+	for _, corner in { "bottom left", "top left" } do
 		for down, row in rows do
 			for along, colour in row do
 				local square = Instance.new("Frame")
 				square.Size = UDim2.fromOffset(side, side)
+				local x = margin + (along - 1) * side
 				square.Position = if corner == "bottom left"
-					then UDim2.new(0, margin + (along - 1) * side, 1, -margin - (#rows - down + 1) * side)
-					else UDim2.new(1, -margin - (#row - along + 1) * side, 0, margin + (down - 1) * side)
+					then UDim2.new(0, x, 1, -margin - (#rows - down + 1) * side)
+					else UDim2.new(0, x, 0, margin + (down - 1) * side)
 				square.BorderSizePixel = 0
 				square.BackgroundColor3 = Color3.fromRGB(table.unpack(colour))
 				square.Parent = mark

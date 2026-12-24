@@ -305,7 +305,7 @@ fn no_template_can_upload_or_reach_the_web() {
         // Every service is named in plain text, and only the listed ones are.
         let services = names_after(&code, "GetService(\"");
         assert_eq!(services.len(), code.matches("GetService").count(), "{path}");
-        let captures = path.ends_with("capture.luau");
+        let captures = Path::new(&path) == crate_dir().join("luau/capture.luau");
         for service in &services {
             let marks = captures && *service == "CoreGui";
             assert!(SERVICES.contains(service) || marks, "{path} uses {service}");
