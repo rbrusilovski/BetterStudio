@@ -18,6 +18,7 @@ mod index;
 mod sides;
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterstudio_protocol::digest::sha256_hex;
@@ -66,8 +67,10 @@ const LEAST_QUOTE: usize = 150;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Question {
-    /// The question, in English, as specific as you can: say whether it is about the client or
-    /// the server, editing or a playtest, a plugin or a game. At most 1,000 characters.
+    /// The question, in English, in the words that Roblox's docs would use and as specific as you
+    /// can: it is matched by its words. Name the features and APIs, and say whether it is about
+    /// the client or the server, editing or a playtest, a plugin or a game. At most 1,000
+    /// characters.
     pub question: String,
     /// Which passage to begin with, as an answer's `more` gives it.
     #[serde(default)]
@@ -92,8 +95,8 @@ pub enum Fits {
     /// There are passages or findings that share enough words with it. Whether they answer it is
     /// for the reader to judge.
     Found,
-    /// Only a few passages do, and nothing in their titles is what was asked about: most likely
-    /// they are about something else.
+    /// Only a few passages do, or only one word was left to look for, and nothing in their titles
+    /// is what was asked about: most likely they are about something else.
     Weak,
     /// Nothing does. That is no proof that Roblox can't do it.
     NothingFound,
@@ -347,6 +350,13 @@ impl Reader {
                 ));
             }
             Some(record) => record,
+            None if query.page.ends_with(".yaml") => {
+                return Err(Refused::Query(
+                    "that isn't a page: files that end in `.yaml` are entries of the engine \
+                     reference, and `knowledge.lookup` reads those, by name"
+                        .into(),
+                ));
+            }
             None => {
                 return Err(Refused::Query(
                     "the snapshot has no page with that id: take one from the `read_on` or the \
@@ -373,6 +383,8 @@ struct Plan<'a> {
     hits: &'a [Hit],
     from: usize,
     question_sides: Vec<Side>,
+    /// How many names were looked up.
+    names: usize,
     /// The sources of `names`.
     sources: Vec<Source>,
     /// What isn't in the answer however short its quotes are, and how to get it.
@@ -423,7 +435,8 @@ impl Reference {
         let index = index.as_ref().expect("it was just made");
         let question_sides = sides::named(&question.question);
         let from = question.from.unwrap_or(0) as usize;
-        let mut asked = self.names_in(&question.question);
+        let question_says_nothing = index::says_nothing(&question.question);
+        let mut asked = self.names_in(&question.question, question_says_nothing);
         let not_looked_up = asked.split_off(asked.len().min(MOST_NAMES));
         let mut names = Vec::new();
         let mut entries = Vec::new();
@@ -449,9 +462,19 @@ impl Reference {
                 in_code(&not_looked_up)
             ));
         }
-        let mut written = tool_names(&question.question);
-        written.extend(api_names(&question.question, false));
-        let named = Named { entries, written };
+        let (functions, types) = self.functions_and_types(&question.question);
+        let last = |named: &NamedApi| {
+            let name = named.name.trim_end_matches("()");
+            let last = name.rsplit(['.', ':']).next().unwrap_or(name);
+            last.to_lowercase()
+        };
+        let members = names.iter().map(last).collect();
+        let named = Named {
+            entries,
+            functions,
+            members,
+            types,
+        };
         let other_side = |passage: &Passage| {
             let about = match passage.spot {
                 Spot::Finding(at) => sides::named(&findings.findings[at].applies_to),
@@ -479,6 +502,13 @@ impl Reference {
             }
             kept
         });
+        if found.cut {
+            left_out.push(format!(
+                "Only the first {} words that say something were looked for: ask about the rest \
+                 by itself.",
+                found.words.len()
+            ));
+        }
         if from > 0 {
             // The first part of the answer had them.
             (names, sources, left_out) = (Vec::new(), Vec::new(), Vec::new());
@@ -489,6 +519,7 @@ impl Reference {
             hits: &passages,
             from,
             question_sides,
+            names: names.len(),
             sources,
             left_out,
         };
@@ -508,6 +539,8 @@ impl Reference {
             left_out: None,
             snapshot: self.used()?,
         };
+        // The entries of the names go first, and stay.
+        let least = LEAST_PASSAGES.max(plan.names.min(MOST_PASSAGES));
         let (mut show, mut room) = (MOST_PASSAGES, USUAL_QUOTE);
         loop {
             self.fill(&mut answer, index, &plan, show, room)?;
@@ -524,17 +557,34 @@ impl Reference {
             let shown: Vec<&Passage> = shown.map(|hit| index.passage(hit.at)).collect();
             let about_it = taking_part(findings, &asked, &measured, &shown);
             answer.disagreements = self.disagreements(findings, &about_it, &mut answer.sources)?;
-            if !more_ours.is_empty() {
-                let more = more_ours.iter().take(MOST_LEFT_OUT);
-                let more: Vec<String> = more
-                    .map(|at| format!("\"{}\"", index.passage(*at).title[0]))
-                    .collect();
-                let more = format!(
+            let more = more_ours.iter().map(|at| index.passage(*at));
+            // One side of a disagreement stands in it.
+            let more = more.filter(|more| match more.spot {
+                Spot::Disagreement(at) => !about_it.contains(&at),
+                Spot::Finding(at) => !about_it.iter().any(|listed| {
+                    let mut sides = findings.disagreements[*listed].positions.iter();
+                    let id = &findings.findings[at].id;
+                    sides.any(|side| matches!(side, Listed::Ours { finding } if finding == id))
+                }),
+                _ => true,
+            });
+            let more: Vec<String> = more.map(|more| format!("\"{}\"", more.title[0])).collect();
+            if !more.is_empty() {
+                let mut say = format!(
                     "What BetterStudio measured, or knows that sources disagree on, has more with \
                      words of this question. Ask about it in these words: {}.",
-                    more.join(", ")
+                    more[..more.len().min(MOST_LEFT_OUT)].join(", ")
                 );
-                let left_out = answer.left_out.take().into_iter().chain([more]);
+                if more.len() > MOST_LEFT_OUT {
+                    let others = more.len() - MOST_LEFT_OUT;
+                    let _ = write!(
+                        say,
+                        " There {} {others} more: a question that says more exactly what you want \
+                         to know brings up what fits it.",
+                        if others == 1 { "is" } else { "are" },
+                    );
+                }
+                let left_out = answer.left_out.take().into_iter().chain([say]);
                 answer.left_out = Some(left_out.collect::<Vec<_>>().join(" "));
             }
             let from_us = answer.our_findings.len() + answer.disagreements.len();
@@ -549,7 +599,7 @@ impl Reference {
             }
             if room > LEAST_QUOTE {
                 room = room * 4 / 5;
-            } else if show > LEAST_PASSAGES || ours.len() < 2 {
+            } else if show > least || ours.len() < 2 {
                 show -= 1;
             } else if let Some(last) = ours.pop() {
                 more_ours.insert(0, last.at);
@@ -691,7 +741,7 @@ impl Reference {
             if said.len() == MOST_DEPRECATED {
                 break;
             }
-            if self.is_deprecated(&name)? {
+            if self.names.can_have(&name) && self.is_deprecated(&name)? {
                 said.push(format!(
                     "It names `{name}`, which Roblox's reference for Studio {} calls deprecated: \
                      go by the reference.",
@@ -703,7 +753,9 @@ impl Reference {
     }
 
     /// The API names in a question.
-    fn names_in(&self, question: &str) -> Vec<String> {
+    /// Everyday words such as `Studio` and `Once` only count when nothing else is in it, or
+    /// when they are written as code.
+    fn names_in(&self, question: &str, says_nothing: bool) -> Vec<String> {
         let mut names = api_names(question, false);
         for word in question.split(|c: char| !c.is_ascii_alphanumeric()) {
             names.extend(self.names.type_in_other_capitals(word));
@@ -711,7 +763,9 @@ impl Reference {
         // `Touched` alone can also be the first word of a sentence, or anybody's name. Items of
         // enums have too many ordinary names, such as `I` and `Windows`.
         let in_backticks = question.split('`').skip(1).step_by(2);
-        for word in capitalized(question).into_iter().chain(in_backticks) {
+        let capitalized = capitalized(question).into_iter();
+        let capitalized = capitalized.filter(|word| says_nothing || !index::is_ignored(word));
+        for word in capitalized.chain(in_backticks) {
             if self.names.has_more_than_items(word) {
                 names.push(word.to_string());
             }
@@ -719,6 +773,23 @@ impl Reference {
         let mut seen = HashSet::new();
         names.retain(|name| seen.insert(name.clone()));
         names
+    }
+
+    /// The names of one function or tool in a question, and the types in its `Type.Member`s.
+    fn functions_and_types(&self, question: &str) -> (Vec<String>, Vec<String>) {
+        let mut functions = tool_names(question);
+        let mut types = Vec::new();
+        for name in api_names(question, false) {
+            let mut parts: Vec<&str> = name.split(['.', ':']).collect();
+            let last = parts.pop().unwrap_or_default();
+            types.extend(parts.iter().map(|part| part.to_lowercase()));
+            // A single word such as `wait` is also said of other things, and a type is about much
+            // more than what was measured of it.
+            if has_two_words(last) && !self.names.is_type(last) {
+                functions.push(last.to_string());
+            }
+        }
+        (functions, types)
     }
 
     /// What one side says where the snapshot has it, as somebody compared it.
@@ -747,6 +818,7 @@ impl Reference {
                 positions: Vec::new(),
                 missing: None,
             };
+            let mut missing: Vec<&str> = Vec::new();
             for position in &listed.positions {
                 match position {
                     Listed::Ours { finding } => {
@@ -770,16 +842,17 @@ impl Reference {
                             let written = |covers: &str| covers != "code samples";
                             add_source(sources, source_of(stored, written));
                         }
-                        None => {
-                            disagreement.missing = Some(format!(
-                                "Another side is on a page that this snapshot doesn't have, so \
-                                 this isn't all of it: {}",
-                                theirs.page
-                            ));
-                        }
+                        None => missing.push(&theirs.page),
                     },
                 }
             }
+            disagreement.missing = (!missing.is_empty()).then(|| {
+                format!(
+                    "This isn't all of it: this snapshot doesn't have the pages of the other \
+                     sides, {}",
+                    missing.join(", ")
+                )
+            });
             shown.push(disagreement);
         }
         Ok(shown)
@@ -915,7 +988,7 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
                  none does, {ASK_AGAIN}, before you say that the sources don't."
             ),
             Fits::Weak => format!(
-                "Nothing fits well. These few passages share words with the question, but are \
+                "Nothing fits well. These passages share words with the question, but are \
                  most likely about something else. Unless one plainly answers it, {ASK_AGAIN}, \
                  before you say that the sources don't."
             ),
@@ -928,6 +1001,14 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
                  don't."
             ),
         });
+    }
+    if let [word] = words
+        && plan.from == 0
+    {
+        says.push(format!(
+            "Only \"{word}\" was looked for: the question's other words are too common to find \
+             anything by."
+        ));
     }
     if !answer.disagreements.is_empty() {
         says.push(
@@ -977,6 +1058,12 @@ const FILE_ENDINGS: [&str; 14] = [
     "gltf", "glb",
 ];
 
+/// Whether a name is written like `TwoWords`.
+fn has_two_words(name: &str) -> bool {
+    let mut pairs = name.as_bytes().windows(2);
+    pairs.any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+}
+
 /// What in `text` is written like an API name: `Type.Member`, `Type:Method`, `call()` or, outside
 /// `code`, `TwoWords`. In code, anybody's own names are written like that too.
 fn api_names(text: &str, code: bool) -> Vec<String> {
@@ -998,11 +1085,7 @@ fn api_names(text: &str, code: bool) -> Vec<String> {
         }
         // Not `e.g`.
         let with_type = parts.len() > 1 && parts[0].len() > 1;
-        let two_words = name
-            .as_bytes()
-            .windows(2)
-            .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase());
-        let wanted = with_type || called || (two_words && !code);
+        let wanted = with_type || called || (has_two_words(name) && !code);
         if wanted && seen.insert(name.to_string()) {
             names.push(name.to_string());
         }

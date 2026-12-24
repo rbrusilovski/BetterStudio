@@ -15,6 +15,11 @@ use crate::store::{Snapshot, unreadable};
 
 /// A section longer than this is cut at the next empty line, and at any line at half as much more.
 const LONG_SECTION: usize = 2_000;
+/// The most of a heading that is kept, in characters: every section below repeats it. The longest
+/// today has 154.
+const LONGEST_HEADING: usize = 300;
+/// Headings after this many of one page are read as text. The most today is 75.
+const MOST_HEADINGS: usize = 500;
 /// How much of a question a passage must share, with each word counted by how rare it is.
 const ENOUGH: f64 = 0.6;
 /// For every so many words of a question, one that a passage lacks isn't held against it: a long
@@ -25,9 +30,12 @@ const ONE_ODD_WORD_IN: usize = 5;
 const FEW: usize = 5;
 const TITLE_WORDS: usize = 2;
 /// A finding of ours or a listed disagreement goes before every page, so the words that it shares
-/// must be rarer together than one passage in this many. "Script" alone isn't. In a snapshot
-/// with fewer passages, one that no other has is enough.
+/// must be rarer together than one passage in this many. "Script" alone isn't. In a snapshot with fewer passages, one that no other
+/// has is enough.
 const TELLING: f64 = 200.0;
+/// And this much of its title must be in the question. "How do I run a script on the server?" has two words of
+/// a title about reading scripts through the MCP server, and is about something else.
+const ABOUT_IT: f64 = 0.25;
 /// How many passages of one page go before the others.
 const PER_PAGE: usize = 2;
 /// How many entries go first for a name that several types have.
@@ -67,6 +75,12 @@ const IGNORED: &str = "a about across actually after again all already also alwa
     where whether which while who whom whose why will with without work working works would you \
     your yours example ask later";
 
+/// Words above that are often half of a name: `game pass` is also looked for as `gamepass`, and
+/// `way point` as `waypoint`. The others never join a neighbour, or `a part` would be `apart`.
+const HALF_A_NAME: [&str; 6] = ["game", "games", "start", "way", "work", "works"];
+/// These only join the word before them: `set up` is `setup`, but `up right` isn't `upright`.
+const SECOND_HALF: [&str; 6] = ["down", "off", "out", "over", "through", "up"];
+
 /// Forms of one word that don't share a stem. This is English, not Roblox: what a word has to do
 /// with another is never guessed.
 const IRREGULAR: &str = "bend bent, break broke broken, bring brought, build built, buy bought, \
@@ -77,7 +91,8 @@ const IRREGULAR: &str = "bend bent, break broke broken, bring brought, build bui
     shrink shrank shrunk, sing sang sung, sink sank sunk, sit sat, slide slid, speak spoke spoken, \
     spend spent, spin spun, stand stood, steal stole stolen, stick stuck, strike struck, \
     sweep swept, swim swam swum, swing swung, teach taught, tear tore torn, throw threw thrown, \
-    wake woke woken, wear wore worn, win won, write wrote written, axis axes, analysis analyses";
+    wake woke woken, wear wore worn, win won, write wrote written, axis axes, analysis analyses, \
+    vertex vertices, index indices, matrix matrices, vortex vortices, appendix appendices";
 /// British spellings, and the American ones that Roblox uses.
 const BRITISH: [(&str, &str); 11] = [
     ("armour", "armor"),
@@ -133,14 +148,14 @@ pub(crate) struct Passage {
 }
 
 impl Passage {
-    /// Whether it has one of these names, as it is written.
-    fn names_any(&self, names: &[String]) -> bool {
+    /// Whether it is about one of these names: its title has it, as it is written.
+    fn is_about(&self, names: &[String]) -> bool {
         let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
-        let has = |text: &str| {
-            let mut words = text.split(|c| !part_of_name(c));
+        let mut titles = self.title.iter();
+        titles.any(|title| {
+            let mut words = title.split(|c| !part_of_name(c));
             words.any(|word| names.iter().any(|name| name == word))
-        };
-        self.title.iter().any(|title| has(title)) || has(&self.text)
+        })
     }
 }
 
@@ -169,15 +184,21 @@ pub(crate) struct Hits {
     pub unknown: Vec<String>,
     /// Misspelled words, and what each was read as.
     pub read_as: Vec<(String, String)>,
+    /// The question has more words than are looked for.
+    pub cut: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct Index {
     db: Connection,
     passages: Vec<Passage>,
+    /// The passages of each entry of the reference.
+    entries: HashMap<String, Vec<usize>>,
+    /// How much the title of each of BetterStudio's own passages says. They stand first in
+    /// `passages`.
+    titles: Vec<f64>,
     /// How often each word is in the sources.
     vocabulary: HashMap<String, u32>,
-    ignored: HashSet<&'static str>,
 }
 
 /// The names in a question.
@@ -185,8 +206,15 @@ pub(crate) struct Index {
 pub(crate) struct Named {
     /// For each API name, the entries of the reference that have it.
     pub entries: Vec<Vec<String>>,
-    /// All of them as written, and other names such as `run_all`, for what BetterStudio wrote.
-    pub written: Vec<String>,
+    /// Names of one function or tool, such as `run_all` and `PolishAll`. Whatever BetterStudio
+    /// wrote about one of them is about the question.
+    pub functions: Vec<String>,
+    /// Every API name without its type, in small letters. What BetterStudio wrote is only about
+    /// the question when it has one of them.
+    pub members: Vec<String>,
+    /// The types in `Type.Member`, in small letters. What BetterStudio wrote about the member
+    /// needn't have the type.
+    pub types: Vec<String>,
 }
 
 fn pieces(text: &str) -> impl Iterator<Item = &str> {
@@ -196,6 +224,43 @@ fn pieces(text: &str) -> impl Iterator<Item = &str> {
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     pieces(text).map(str::to_lowercase)
+}
+
+/// `question` without the ends of `it's`, `you're` and such, and without `doesn't` and its like,
+/// whose halves aren't words.
+fn without_short_forms(question: &str) -> String {
+    let words = question.split_whitespace().map(|word| {
+        let Some((start, end)) = word.rsplit_once(['\'', '’']) else {
+            return word;
+        };
+        let end = end.trim_end_matches(|c: char| !c.is_alphanumeric());
+        match end.to_lowercase().as_str() {
+            "t" => "",
+            "s" | "re" | "ve" | "ll" | "d" | "m" => start,
+            _ => word,
+        }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a word is one that says nothing about what a question is about.
+pub(crate) fn is_ignored(word: &str) -> bool {
+    let word = word.to_lowercase();
+    word.chars().count() < 2 || IGNORED.split_whitespace().any(|ignored| ignored == word)
+}
+
+/// Whether `question` has nothing but such words.
+pub(crate) fn says_nothing(question: &str) -> bool {
+    pieces(&without_short_forms(question)).all(is_ignored)
+}
+
+/// Two neighbours in a question as one word, when they can be one.
+fn joined(first: &str, second: &str) -> Option<String> {
+    let first_can = !is_ignored(first) || HALF_A_NAME.contains(&first.to_lowercase().as_str());
+    let small = second.to_lowercase();
+    let half = HALF_A_NAME.iter().chain(&SECOND_HALF);
+    let second_can = !is_ignored(second) || half.into_iter().any(|half| *half == small);
+    (first_can && second_can).then(|| format!("{first}{second}").to_lowercase())
 }
 
 /// `TweenService` as `Tween Service`, so that a question in plain words finds it.
@@ -270,7 +335,7 @@ pub(crate) fn sections(text: &str) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
     let mut under: Vec<(usize, String)> = Vec::new();
     let mut part = String::new();
-    let (mut from, mut at, mut in_code) = (0, 0, false);
+    let (mut from, mut at, mut in_code, mut headings) = (0, 0, false, 0);
     let mut end = |part: &mut String, under: &[(usize, String)], from: usize| {
         if !part.trim().is_empty() {
             sections.push(Section {
@@ -285,12 +350,17 @@ pub(crate) fn sections(text: &str) -> Vec<Section> {
         if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
             in_code = !in_code;
         }
-        let found = if in_code { None } else { heading(line) };
+        let found = if in_code || headings == MOST_HEADINGS {
+            None
+        } else {
+            heading(line)
+        };
+        headings += usize::from(found.is_some());
         if let Some((level, title)) = found {
             end(&mut part, &under, from);
             from = at;
             under.retain(|(above, _)| *above < level);
-            under.push((level, title.to_string()));
+            under.push((level, title.chars().take(LONGEST_HEADING).collect()));
         } else {
             part.push_str(line);
             let most = if line.trim().is_empty() {
@@ -312,18 +382,31 @@ pub(crate) fn sections(text: &str) -> Vec<Section> {
 impl Index {
     /// Reads every passage of `snapshot`, and `findings` beside them.
     pub fn build(snapshot: &Snapshot, names: &Names, findings: Vec<Passage>) -> Result<Self> {
+        let ours = findings.len();
         let mut passages = findings;
         read_pages(snapshot, &mut passages).map_err(unreadable)?;
         read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
         let mut vocabulary = HashMap::new();
         let db = Connection::open_in_memory().map_err(unreadable)?;
         fill(&db, &passages, &mut vocabulary).map_err(unreadable)?;
-        Ok(Self {
+        let mut entries: HashMap<String, Vec<usize>> = HashMap::new();
+        for (at, passage) in passages.iter().enumerate() {
+            if let Spot::Entry { name, .. } = &passage.spot {
+                entries.entry(name.clone()).or_default().push(at);
+            }
+        }
+        let mut index = Self {
             db,
             passages,
+            entries,
+            titles: Vec::new(),
             vocabulary,
-            ignored: IGNORED.split_whitespace().collect(),
-        })
+        };
+        for passage in &index.passages[..ours] {
+            let rows = index.rows(&passage.title.join(" "), &mut Hits::default())?;
+            index.titles.push(rows.iter().map(|row| row.weight).sum());
+        }
+        Ok(index)
     }
 
     pub fn passage(&self, at: usize) -> &Passage {
@@ -331,8 +414,8 @@ impl Index {
     }
 
     /// The passages that share enough words with `question`, best first. `named` are the names in
-    /// it: what they name is always there. `other_side` says which passages are about something
-    /// else than it asks. The best community passage is among the first `page`.
+    /// it: the best entry of each goes first. `other_side` says which passages are about something
+    /// else than it asks. The best community passage has a place among the first `page`.
     pub fn search(
         &self,
         question: &str,
@@ -341,7 +424,11 @@ impl Index {
         page: usize,
     ) -> Result<Hits> {
         let mut found = Hits::default();
-        let rows = self.rows(question, &mut found)?;
+        let mut rows = self.rows(question, &mut found)?;
+        for (row, word) in rows.iter_mut().zip(&found.words) {
+            row.is_type = named.types.contains(word);
+            row.is_member = named.members.contains(word);
+        }
         let mut scores: BTreeMap<usize, Score> = BTreeMap::new();
         // For each page, which of the words it has anywhere, and how well each passage matches.
         let mut pages: HashMap<&str, (Vec<bool>, Vec<f64>)> = HashMap::new();
@@ -359,6 +446,16 @@ impl Index {
                 has[number] = true;
             }
         }
+        // An entry is there for its name, also when that is a word that isn't looked for.
+        let mut entries: Vec<Vec<usize>> = Vec::new();
+        for names in &named.entries {
+            let of_name = names.iter().filter_map(|name| self.entries.get(name));
+            entries.push(of_name.flatten().copied().collect());
+            for at in entries.last().into_iter().flatten() {
+                let none = || Score::none_of(rows.len());
+                scores.entry(*at).or_insert_with(none);
+            }
+        }
         for (at, share) in self.together(&rows)? {
             if let Some(score) = scores.get_mut(&at) {
                 score.rank *= 1.0 + TOGETHER * share;
@@ -374,16 +471,16 @@ impl Index {
             .map(|(page, (has, mut ranks))| {
                 ranks.sort_by(|a, b| b.total_cmp(a));
                 let best: f64 = ranks.iter().take(PAGE_PASSAGES).sum();
-                (page, best / PAGE_PASSAGES as f64 * share_of(&rows, &has, 0))
+                (page, best / PAGE_PASSAGES as f64 * share_of(&rows, &has))
             })
             .collect();
         let rank = |at: usize| {
             let passage = &self.passages[at];
             let score = &scores[&at];
-            let mut rank = score.rank * share_of(&rows, &score.has, 0).powf(1.5);
+            let mut rank = score.rank * self.share(at, &rows, score, 0).powf(1.5);
             // Ours aren't one page, so they don't lift each other.
             if !passage.spot.is_ours() {
-                rank += lift[passage.spot.page()];
+                rank += lift.get(passage.spot.page()).copied().unwrap_or(0.0);
             }
             if passage.words == "community" {
                 rank *= COMMUNITY;
@@ -398,30 +495,32 @@ impl Index {
         };
         let best_first =
             |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
-        let first_of_name: HashSet<usize> = named
-            .entries
-            .iter()
-            .flat_map(|names| {
-                let of_name = scores.keys().filter(|at| match &self.passages[**at].spot {
-                    Spot::Entry { name, .. } => names.contains(name),
-                    _ => false,
-                });
-                let mut of_name: Vec<(f64, usize)> = of_name.map(|at| (rank(*at), *at)).collect();
-                of_name.sort_by(best_first);
-                of_name.into_iter().take(PER_NAME).map(|(_, at)| at)
-            })
-            .collect();
+        for of_name in &mut entries {
+            of_name.sort_by(|a, b| best_first(&(rank(*a), *a), &(rank(*b), *b)));
+            of_name.truncate(PER_NAME);
+        }
+        let first_of_name: HashSet<usize> = entries.iter().flatten().copied().collect();
         let odd = rows.len() / ONE_ODD_WORD_IN;
         let telling_from = TELLING.min(self.passages.len() as f64 / 2.0).ln();
         let telling = |score: &Score| {
             let shared = rows.iter().zip(&score.has).filter(|(_, has)| **has);
             shared.map(|(row, _)| row.weight).sum::<f64>() >= telling_from
         };
+        let about_it = |at: usize| {
+            let in_title = |row: &&Shares| row.by_passage.get(&at).is_some_and(|of| of.in_title);
+            let shared: f64 = rows.iter().filter(in_title).map(|row| row.weight).sum();
+            shared >= self.titles[at] * ABOUT_IT
+        };
+        let has_a_name = |score: &Score| {
+            let mut names = rows.iter().zip(&score.has).filter(|(row, _)| row.is_member);
+            named.members.is_empty() || names.any(|(_, has)| *has)
+        };
         let wanted = |at: usize, score: &Score| {
             let passage = &self.passages[at];
-            let enough = share_of(&rows, &score.has, odd) >= ENOUGH;
+            let enough = self.share(at, &rows, score, odd) >= ENOUGH;
             if passage.spot.is_ours() {
-                (enough && telling(score)) || passage.names_any(&named.written)
+                (enough && telling(score) && about_it(at) && has_a_name(score))
+                    || passage.is_about(&named.functions)
             } else {
                 enough || first_of_name.contains(&at)
             }
@@ -438,16 +537,18 @@ impl Index {
             .into_iter()
             .partition(|(_, at)| self.passages[*at].spot.is_ours());
         let titles = TITLE_WORDS.min(rows.len());
-        let about_it = |at: &usize| scores[at].titles >= titles || first_of_name.contains(at);
+        let is_named = |at: &usize| scores[at].titles >= titles || first_of_name.contains(at);
         let few = !ranked.is_empty() && ranked.len() < FEW;
-        found.weak = few && !ranked.iter().any(|(_, at)| about_it(at));
+        // One word that is left of a question is as little to go by as a few passages are.
+        let doubtful = few || rows.len() == 1;
+        found.weak = doubtful && !ranked.iter().any(|(_, at)| is_named(at));
         let (mut first, mut rest) = (Vec::new(), Vec::new());
         let mut of_page: HashMap<&str, usize> = HashMap::new();
         for (rank, at) in ranked {
             let of_page = of_page.entry(self.passages[at].spot.page()).or_default();
             *of_page += 1;
             let crowds = *of_page > PER_PAGE && !first_of_name.contains(&at);
-            let list = if crowds || (few && !found.weak && !about_it(&at)) {
+            let list = if crowds || (few && !found.weak && !is_named(&at)) {
                 &mut rest
             } else {
                 &mut first
@@ -455,12 +556,18 @@ impl Index {
             list.push((rank, at));
         }
         first.append(&mut rest);
-        self.keep_a_place_for_the_community(&mut first, page);
+        let best_of_names: Vec<usize> = entries
+            .iter()
+            .filter_map(|of| of.first().copied())
+            .collect();
+        let first = self.keep_places(first, &best_of_names, page, |at| {
+            other_side(&self.passages[at])
+        });
         for (_, at) in ours.into_iter().chain(first) {
             let has = scores[&at].has.iter().zip(&found.words);
             found.hits.push(Hit {
                 at,
-                share: share_of(&rows, &scores[&at].has, 0),
+                share: self.share(at, &rows, &scores[&at], 0),
                 missing: has
                     .filter(|(has, _)| !**has)
                     .map(|(_, word)| word.clone())
@@ -470,37 +577,73 @@ impl Index {
         Ok(found)
     }
 
-    /// Roblox's pages can fill the first `page` places. What the community says may differ, so its
-    /// best passage gets the last of them, unless it fits less than half as well.
-    fn keep_a_place_for_the_community(&self, ranked: &mut Vec<(f64, usize)>, page: usize) {
-        let is_theirs = |(_, at): &(f64, usize)| self.passages[*at].words == "community";
-        let Some(best) = ranked.iter().position(is_theirs) else {
-            return;
-        };
-        if best >= page && page > 0 && ranked[best].0 * 2.0 >= ranked[page - 1].0 {
-            let theirs = ranked.remove(best);
-            ranked.insert(page - 1, theirs);
+    /// How much of a question passage `at` has. What BetterStudio wrote about a member needn't have
+    /// its type, so there the type doesn't count.
+    fn share(&self, at: usize, rows: &[Shares], score: &Score, odd: usize) -> f64 {
+        let ours = self.passages[at].spot.is_ours();
+        let rows = rows.iter().zip(&score.has);
+        share_of_these(rows.filter(|(row, _)| !(ours && row.is_type)), odd)
+    }
+
+    /// `ranked` with the best entry of each name in the question first, so that no lack of room
+    /// takes it out. Roblox's pages can fill the other places of the first `page`, and what the community says may differ: its best passage
+    /// gets one of them, unless it fits less than half as well as what it takes the place of.
+    fn keep_places(
+        &self,
+        ranked: Vec<(f64, usize)>,
+        best_of_names: &[usize],
+        page: usize,
+        other_side: impl Fn(usize) -> bool,
+    ) -> Vec<(f64, usize)> {
+        let mut kept: HashSet<usize> = HashSet::new();
+        for at in best_of_names {
+            if kept.len() < page {
+                kept.insert(*at);
+            }
         }
+        let last = ranked
+            .get(page.saturating_sub(1))
+            .map_or(0.0, |last| last.0);
+        let mut theirs = ranked
+            .iter()
+            .filter(|(_, at)| self.passages[*at].words == "community");
+        if let Some((rank, at)) = theirs.next()
+            && kept.len() < page
+            && rank * 2.0 >= last
+        {
+            kept.insert(*at);
+        }
+        for (_, at) in &ranked {
+            if kept.len() < page {
+                kept.insert(*at);
+            }
+        }
+        let (mut first, rest): (Vec<_>, Vec<_>) =
+            ranked.into_iter().partition(|(_, at)| kept.contains(at));
+        // What is only about the other side never goes first.
+        first.sort_by_key(|(_, at)| !best_of_names.contains(at) || other_side(*at));
+        first.extend(rest);
+        first
     }
 
     /// Which passages have each word of `question`. What the words were goes in `found`.
     fn rows(&self, question: &str, found: &mut Hits) -> Result<Vec<Shares>> {
         let mut rows = Vec::new();
-        let question = question.replace("'s", " ").replace("’s", " ");
+        let question = without_short_forms(question);
         let all: Vec<&str> = pieces(&question).collect();
         for (at, piece) in all.iter().enumerate() {
             let asked = piece.to_lowercase();
-            let ignored = asked.chars().count() < 2 || self.ignored.contains(asked.as_str());
-            if ignored || found.words.contains(&asked) || found.words.len() == MOST_WORDS {
+            if is_ignored(&asked) || found.words.contains(&asked) {
                 continue;
             }
+            if found.words.len() == MOST_WORDS {
+                found.cut = true;
+                break;
+            }
             let mut forms = self.forms(piece);
-            let before = at
-                .checked_sub(1)
-                .map(|before| format!("{}{piece}", all[before]));
-            let after = all.get(at + 1).map(|after| format!("{piece}{after}"));
+            let before = at.checked_sub(1).and_then(|at| joined(all[at], piece));
+            let after = all.get(at + 1).and_then(|after| joined(piece, after));
             for both in [before, after].into_iter().flatten() {
-                let both = both.to_lowercase();
                 if self.is_written(&both, WRITTEN_AS_ONE) {
                     forms.push(both);
                 }
@@ -545,10 +688,6 @@ impl Index {
                 forms.extend(group.by_ref().map(String::from));
             }
         }
-        for (one, many) in [("ex", "ices"), ("ix", "ices")] {
-            forms.extend(small.strip_suffix(one).map(|word| format!("{word}{many}")));
-            forms.extend(small.strip_suffix(many).map(|word| format!("{word}{one}")));
-        }
         for (british, american) in BRITISH {
             if small.contains(british) {
                 forms.push(small.replace(british, american));
@@ -576,6 +715,8 @@ impl Index {
         Ok(Shares {
             forms: forms.to_vec(),
             weight: one_in.ln(),
+            is_type: false,
+            is_member: false,
             by_passage,
         })
     }
@@ -624,6 +765,10 @@ struct Shares {
     forms: Vec<String>,
     /// The rarer the word, the more it counts.
     weight: f64,
+    /// It is the type of a `Type.Member` in the question.
+    is_type: bool,
+    /// It is an API name, or the member in `Type.Member`.
+    is_member: bool,
     by_passage: HashMap<usize, Share>,
 }
 
@@ -651,11 +796,15 @@ impl Score {
     }
 }
 
-/// How much of a question something has: 1 for all of it. The `odd` rarest words that it lacks
-/// don't count.
-fn share_of(rows: &[Shares], has: &[bool], odd: usize) -> f64 {
+/// How much of a question something has: 1 for all of it.
+fn share_of(rows: &[Shares], has: &[bool]) -> f64 {
+    share_of_these(rows.iter().zip(has), 0)
+}
+
+/// The same of these words. The `odd` rarest that it lacks don't count.
+fn share_of_these<'a>(words: impl Iterator<Item = (&'a Shares, &'a bool)>, odd: usize) -> f64 {
     let (mut there, mut missing) = (0.0, Vec::new());
-    for (row, has) in rows.iter().zip(has) {
+    for (row, has) in words {
         if *has {
             there += row.weight;
         } else {
@@ -812,9 +961,52 @@ mod tests {
     }
 
     #[test]
+    fn a_page_of_headings_gives_only_so_many_parts() {
+        let page = format!(
+            "# {}\n\n{}",
+            "Long ".repeat(1_000),
+            "## a\n\nb\n\n".repeat(5_000)
+        );
+        let parts = sections(&page);
+        assert!(parts.len() < MOST_HEADINGS + 50, "{}", parts.len());
+        let longest = parts
+            .iter()
+            .flat_map(|part| &part.headings)
+            .map(|of| of.chars().count());
+        assert_eq!(longest.max(), Some(LONGEST_HEADING));
+        // The end of it is there too.
+        let last = parts.last().unwrap();
+        assert!(page.chars().skip(last.from).collect::<String>() == last.text);
+    }
+
+    #[test]
     fn a_name_is_also_read_in_its_words() {
         assert_eq!(apart("GizmoService"), "Gizmo Service");
         assert_eq!(apart("GUIThing:DoIt2Now"), "GUI Thing:Do It2 Now");
+    }
+
+    #[test]
+    fn only_halves_of_names_join_their_neighbour() {
+        assert_eq!(joined("way", "Point").as_deref(), Some("waypoint"));
+        assert_eq!(joined("set", "up").as_deref(), Some("setup"));
+        assert_eq!(joined("data", "Store").as_deref(), Some("datastore"));
+        for (first, second) in [
+            ("a", "part"),
+            ("up", "right"),
+            ("t", "able"),
+            ("drag", "on"),
+        ] {
+            assert_eq!(joined(first, second), None, "{first} {second}");
+        }
+    }
+
+    #[test]
+    fn the_ends_of_short_forms_are_not_words() {
+        let question =
+            "Why doesn't it work, and what's the player's 'tool'? They're off, can’t it?";
+        let left = "Why it work, and what the player 'tool'? They off, it?";
+        let words = |text: &str| pieces(text).map(String::from).collect::<Vec<_>>();
+        assert_eq!(words(&without_short_forms(question)), words(left));
     }
 
     #[test]

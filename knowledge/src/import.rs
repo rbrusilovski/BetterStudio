@@ -169,6 +169,9 @@ impl KnownLines {
     }
 }
 
+/// The longest path of a file, in characters. The longest today has 104.
+const LONGEST_PATH: usize = 250;
+
 /// Reads every file of one repository.
 pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Result<Imported> {
     let mut done = Imported::default();
@@ -183,6 +186,10 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
                 ),
             )
         };
+        // It stands in every answer about the file, so a longer one would push the answer out.
+        if path.chars().count() > LONGEST_PATH {
+            return Err(bad("its path is too long"));
+        }
         let text = std::str::from_utf8(bytes)
             .map_err(|_| bad("it isn't text"))?
             .replace("\r\n", "\n");

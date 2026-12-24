@@ -710,8 +710,10 @@ fn practice_questions_find_their_page_or_nothing() {
     let (place, ..) = snapshot();
     let reader = Reader::default();
     let all: Value = serde_json::from_str(include_str!("practice-questions.json")).unwrap();
-    for (set, least_found, least_nothing) in [("tuned", 34, 14), ("fresh", 14, 8)] {
-        let (mut found, mut answerable, mut nothing, mut others) = (0, 0, 0, 0);
+    for (set, least_found, least_empty, most_found) in [("tuned", 34, 5, 6), ("fresh", 17, 5, 1)] {
+        let (mut found, mut answerable) = (0, 0);
+        // For what the sources don't answer: how often it says so, says `weak`, and gives pages.
+        let (mut empty, mut weak, mut wrong) = (0, 0, 0);
         for row in all[set].as_array().unwrap() {
             let question = row[0].as_str().unwrap();
             let wanted: Vec<&str> = row[1]
@@ -721,24 +723,37 @@ fn practice_questions_find_their_page_or_nothing() {
                 .map(|part| part.as_str().unwrap())
                 .collect();
             let answer = ask(&reader, &place, question);
-            let right = if wanted.is_empty() {
-                others += 1;
-                answer.status != Fits::Found
-            } else {
-                answerable += 1;
-                answer.passages.iter().any(|passage| {
-                    let at = format!("{} {}", passage.source, passage.title);
-                    wanted.iter().any(|part| at.contains(part))
-                })
-            };
-            if !right {
-                println!("not right: {question}");
+            if wanted.is_empty() {
+                match answer.status {
+                    Fits::NothingFound => empty += 1,
+                    Fits::Weak => weak += 1,
+                    Fits::Found => {
+                        println!("gives pages: {question}");
+                        wrong += 1;
+                    }
+                }
+                continue;
             }
-            found += usize::from(right && !wanted.is_empty());
-            nothing += usize::from(right && wanted.is_empty());
+            answerable += 1;
+            let right = answer.passages.iter().any(|passage| {
+                let at = format!("{} {}", passage.source, passage.title);
+                wanted.iter().any(|part| at.contains(part))
+            });
+            if right {
+                found += 1;
+            } else {
+                println!("not found: {question}");
+            }
         }
-        println!("{set}: found {found} of {answerable}, nothing for {nothing} of {others}");
-        assert!(found >= least_found && nothing >= least_nothing, "{set}");
+        println!(
+            "{set}: found {found} of {answerable}. Without an answer: {empty} nothing found, \
+             {weak} weak, {wrong} found"
+        );
+        assert!(found >= least_found, "{set}: {found}");
+        assert!(
+            empty >= least_empty && wrong <= most_found,
+            "{set}: {empty}, {wrong}"
+        );
     }
 }
 
@@ -841,7 +856,7 @@ fn listed_disagreements_come_up_however_they_are_asked_about() {
             ],
         ),
         (
-            "each other in a circle",
+            "require each other",
             &[
                 "What happens if two ModuleScripts require each other?",
                 "circular require between modules",
@@ -902,6 +917,10 @@ fn every_finding_can_be_found() {
         "How do I use a script?",
         "What is a part?",
         "How do I make a game?",
+        "How do I run a script on the server?",
+        "Can a plugin read the scripts in a place?",
+        "How do I weld a MeshPart to a character?",
+        "How do I save a place to a file?",
     ] {
         let answer = ask(&reader, &place, ordinary);
         assert!(answer.our_findings.is_empty(), "{ordinary}");
@@ -917,15 +936,19 @@ fn a_name_in_a_question_is_always_answered_from_the_reference() {
     let reader = Reader::default();
     let names = strings(
         &db,
-        "SELECT name FROM symbol WHERE kind NOT IN ('math_operation', 'enum_item') AND name NOT GLOB '*[^A-Za-z0-9_.:]*' ORDER BY id",
+        "SELECT name || ' ' || record FROM symbol WHERE kind NOT IN ('math_operation', 'enum_item') AND name NOT GLOB '*[^A-Za-z0-9_.:]*' ORDER BY id",
     );
     let mut asked = 0;
     // Some of each kind, from all over the reference.
-    for name in names.iter().step_by(names.len() / 200) {
+    for row in names.iter().step_by(names.len() / 200) {
+        let (name, file) = row.split_once(' ').unwrap();
         let bare = name.rsplit([':', '.']).next().unwrap();
-        let mut questions = vec![format!(
-            "Is `{name}` slow for my big zeppelin quest in Lisbon?"
-        )];
+        let mut questions = vec![
+            format!("Is `{name}` slow for my big zeppelin quest in Lisbon?"),
+            format!("What does {name}() do?"),
+            format!("How do I use `{bare}` in a script that runs on the server?"),
+            format!("Can players change `{name}` while the game is running, and who sees it?"),
+        ];
         let capitals = bare.chars().filter(char::is_ascii_uppercase).count();
         if name != bare || capitals > 1 {
             questions.push(format!(
@@ -937,15 +960,25 @@ fn a_name_in_a_question_is_always_answered_from_the_reference() {
                 "is {bare} slow for my big zeppelin quest in Lisbon"
             ));
         }
-        for question in questions {
-            let answer = ask(&reader, &place, &question);
+        for (wording, question) in questions.iter().enumerate() {
+            // What fails here must not print what the reference says: only where to look.
+            let question = Question {
+                question: question.clone(),
+                from: None,
+            };
+            let answer = reader.search(&place, &question).unwrap();
+            let cost = tokens::count(&serde_json::to_string_pretty(&answer).unwrap());
+            assert!(
+                cost <= MOST_TOKENS,
+                "{cost} tokens, wording {wording}, {file}"
+            );
             let mut shown = answer
                 .passages
                 .iter()
                 .filter_map(|of| of.look_up.as_deref());
             let of_name = |shown: &str| shown.rsplit([':', '.']).next() == Some(bare);
-            assert!(shown.any(of_name), "{question}: {:?}", answer.names);
-            assert_ne!(answer.status, Fits::NothingFound);
+            assert!(shown.any(of_name), "no entry, wording {wording}, {file}");
+            assert!(answer.status == Fits::Found, "wording {wording}, {file}");
             asked += 1;
         }
     }
@@ -983,7 +1016,7 @@ fn real_pages_about_the_other_side_go_down_and_say_so() {
         assert!(!warned(&answer.passages[0]), "{question}");
         for passage in &answer.passages {
             let other = !passage.speaks_of.is_empty() && !passage.speaks_of.contains(&side);
-            assert!(other || !warned(passage), "{question}: {}", passage.title);
+            assert!(other || !warned(passage), "{question}: {}", passage.source);
             marked += usize::from(warned(passage));
         }
     }
@@ -1001,9 +1034,12 @@ fn a_real_page_with_one_side_brings_the_others() {
         ("rigid accessory textures", "texture image"),
         ("tileable textures in Substance Designer", "texture image"),
         ("photogrammetry and UV mapping of furniture", "vertices"),
-        ("Open Cloud assets API supported asset types", "audio files"),
+        (
+            "Open Cloud: supported asset types and limits",
+            "audio files",
+        ),
         ("Economy dashboard charts", "currencies"),
-        ("Anatomy of a module script", "each other in a circle"),
+        ("Anatomy of a module script", "require each other"),
         ("Growth limits for ads", "ad campaign"),
     ] {
         let answer = ask(&reader, &place, question);

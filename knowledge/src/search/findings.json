@@ -348,7 +348,7 @@
           "heading": "Import audio",
           "sha256": "0ad299e6a180f53c15fa05e221560c46e05ce06a1a8d99da1a57594107586551",
           "says": "2,000 in 30 days for creators with a verified ID, 100 for others.",
-          "applies_to": "Importing audio on Roblox. The page doesn't mention Open Cloud"
+          "applies_to": "Importing audio through the Asset Manager, the Creator Dashboard or Open Cloud: the section covers all three and gives them one limit"
         },
         {
           "page": "creator-docs:content/en-us/cloud/guides/usage-assets.md",
@@ -356,7 +356,7 @@
           "names": "audio/assets.md",
           "sha256": "554c65dffe1c7dc3d8216ef60954bd1e0267985ea7b64116624bfc2e05418f5a",
           "says": "100 a month for creators with a verified ID, 10 for others.",
-          "applies_to": "Uploading audio through Open Cloud's Assets API"
+          "applies_to": "Uploading audio through Open Cloud's Assets API, which the other page covers too"
         }
       ]
     },
@@ -368,7 +368,7 @@
           "heading": "Use economy to grow your game",
           "sha256": "685f3f0af5e1045b56ce7a837da1097b1225a5721f9395ec4602778ad4112bdd",
           "says": "Up to five currencies.",
-          "applies_to": "The Economy dashboard. The reference of `AnalyticsService:LogEconomyEvent` gives the same number"
+          "applies_to": "Economy events, which `AnalyticsService:LogEconomyEvent` sends, in the Economy dashboard"
         },
         {
           "page": "creator-docs:content/en-us/production/analytics/event-types.md",
@@ -387,7 +387,7 @@
           "page": "creator-docs:content/en-us/production/publishing/publish-games-and-places.md",
           "heading": "Publishing fee",
           "sha256": "b7e4078f26cd5d5313d37d9683515088818d34dce5cb80fae7acc84f908a0721",
-          "says": "When the game keeps 25 highly engaged players for 60 days without moderation.",
+          "says": "After 60 days in which the game had 25 highly engaged players and Roblox didn't moderate it.",
           "applies_to": "The fee of 1,000 Robux for releasing a game to all ages"
         },
         {
@@ -401,7 +401,7 @@
       ]
     },
     {
-      "about": "What happens when module scripts require each other in a circle (cyclic, circular)",
+      "about": "What happens when module scripts require each other: a circular or cyclic dependency",
       "positions": [
         {
           "page": "creator-docs:content/en-us/scripting/module.md",
@@ -430,7 +430,7 @@
           "heading": "Traps",
           "names": "ChangeHistoryService",
           "sha256": "45061cde15df913f02bac49955f511bc2cbc36cad10b29933846475940fb6baf",
-          "says": "`ChangeHistoryService:Undo()`, called through the MCP server, doesn't restore destroyed instances.",
+          "says": "What was destroyed stays gone: an Undo that comes from the MCP server (`ChangeHistoryService:Undo()`) won't bring it back.",
           "applies_to": "Instances removed with `Destroy`, seen in the writer's projects. The page gives no build. We tried Undo on changed properties and added models, not on destroyed instances"
         }
       ]

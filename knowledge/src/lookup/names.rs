@@ -960,6 +960,18 @@ impl Names {
         self.full.contains_key(word) || short.any(|at| self.all[*at].kind != "enum_item")
     }
 
+    /// Whether a type has exactly this name.
+    pub fn is_type(&self, word: &str) -> bool {
+        !self.types(None, word).is_empty()
+    }
+
+    /// Whether anything has the last part of `name`. Without that, nothing has all of it, and
+    /// this is much quicker to say than [`Names::resolve`], which also looks for close names.
+    pub fn can_have(&self, name: &str) -> bool {
+        let last = name.rsplit(['.', ':']).next().unwrap_or(name);
+        self.short.contains_key(last) || self.full.contains_key(last)
+    }
+
     fn lacks_a_parent(&self, class: At) -> bool {
         let mut line = std::iter::once(class).chain(self.ancestors(class));
         line.any(|class| self.orphans.contains(&class))

@@ -480,6 +480,19 @@ fn a_side_can_be_an_entry_or_the_beginning_of_a_page() {
         let missing = shown.missing.as_ref().unwrap();
         assert!(missing.contains("content/en-us/gone.md"), "{missing}");
     }
+    // Every side that is missing is named.
+    let mut two = with_disagreement("0");
+    let positions = two["disagreements"][0]["positions"].as_array_mut().unwrap();
+    let mut other = positions[1].clone();
+    other["page"] = json!("docs:content/en-us/lost.md");
+    positions.push(other);
+    positions[1]["page"] = json!("docs:content/en-us/gone.md");
+    let answer = Setup::new(&[]).with(&two).ask("Does a spindle need oil?");
+    let missing = answer.disagreements[0].missing.as_ref().unwrap();
+    assert!(
+        missing.contains("gone.md") && missing.contains("lost.md"),
+        "{missing}"
+    );
 }
 
 /// Our findings go before every page, so one ordinary word in common isn't enough for them.
@@ -494,6 +507,188 @@ fn a_word_that_is_everywhere_brings_up_no_finding() {
     assert_eq!(answer.our_findings.len(), 1);
 }
 
+/// A class of the made-up reference with these methods.
+fn lathe(methods: &[&str]) -> String {
+    let start =
+        "name: Lathe\ntype: class\nsummary: Turns wood.\ninherits: []\ntags: []\nmethods:\n";
+    let methods = methods.iter().map(|name| {
+        format!(
+            "  - name: Lathe:{name}\n    summary: Turns it.\n    parameters: []\n    tags: []\n"
+        )
+    });
+    format!("{start}{}", methods.collect::<String>())
+}
+
+const LATHE: &str = "content/en-us/reference/engine/classes/Lathe.yaml";
+
+fn about(id: &str, about: &str, says: &str) -> Value {
+    let mut finding = finding();
+    (finding["id"], finding["about"], finding["says"]) = (json!(id), json!(about), json!(says));
+    finding
+}
+
+/// What we measured of one function shows for its name, with or without its type. A name that a
+/// finding only mentions, and a class that it is partly about, don't bring it up.
+#[test]
+fn a_finding_shows_for_the_function_it_is_about() {
+    let findings = json!({ "findings": [
+        about("turn", "TurnBobbinAsync: how long turning takes", "It takes a day, and Lathe:Stop ends it."),
+        about("rust", "Lathe: rust under the paint reads as copper", "It is rust all the same."),
+    ], "disagreements": [] });
+    let noise = noise(60, "A foreman stands in the shed, and so does another");
+    let lathe = lathe(&["TurnBobbinAsync", "Stop"]);
+    let mut pages = docs(&noise);
+    pages.push(("docs", LATHE, &lathe));
+    let setup = Setup::new(&pages).with(&findings);
+    let shown = |question: &str| -> Vec<String> {
+        let ours = setup.ask(question).our_findings.into_iter();
+        ours.map(|ours| ours.says).collect()
+    };
+    for question in [
+        "Is TurnBobbinAsync() any good for brass umbrellas?",
+        "Is Lathe:TurnBobbinAsync() any good for brass umbrellas?",
+    ] {
+        let says = "It takes a day, and Lathe:Stop ends it.";
+        assert_eq!(shown(question), [says], "{question}");
+    }
+    for question in [
+        "Does Stop() work for brass umbrellas?",
+        "How do I give a Lathe to the foreman in the shed?",
+        "Does Lathe:Stop() need paint?",
+    ] {
+        assert!(shown(question).is_empty(), "{question}");
+    }
+    assert_eq!(
+        shown("Does rust under a Lathe's paint read as copper?").len(),
+        1
+    );
+}
+
+/// A finding has to be about what was asked, and one that fits much less than the best is only
+/// named.
+#[test]
+fn a_finding_that_only_shares_some_words_is_not_shown() {
+    let findings = json!({ "findings": [
+        about("paint", "Painting a bobbin with copper lacquer", "It dries in an hour."),
+        about("crate", "Shipping a crate of copper pipes, lacquer, valves, gaskets and flanges by barge", "It sinks."),
+        about("lacquer", "Copper lacquer in the rain", "It runs."),
+    ], "disagreements": [] });
+    let noise = noise(300, "A foreman stands in the shed, and so does another");
+    let setup = Setup::new(&docs(&noise)).with(&findings);
+    let answer = setup.ask("How long does painting a bobbin with copper lacquer take?");
+    let says: Vec<&str> = answer
+        .our_findings
+        .iter()
+        .map(|of| of.says.as_str())
+        .collect();
+    assert_eq!(says, ["It dries in an hour."]);
+    // Two of its three words count as enough, and it still fits less well.
+    let left_out = answer.left_out.unwrap_or_default();
+    assert!(!left_out.contains("barge"), "{left_out}");
+    let answer = setup.ask("What does copper lacquer do in the rain?");
+    let says: Vec<&str> = answer
+        .our_findings
+        .iter()
+        .map(|of| of.says.as_str())
+        .collect();
+    assert_eq!(says, ["It runs."]);
+    let left_out = answer.left_out.unwrap_or_default();
+    assert!(left_out.contains("Painting a bobbin"), "{left_out}");
+
+    let findings = json!({ "findings": [
+        about("barge", "Shipping a crate by barge", "Brass umbrellas sink, wet or dry."),
+        about("stop", "Stop: with wet hands", "It slips."),
+    ], "disagreements": [] });
+    let setup = Setup::new(&docs(&noise)).with(&findings);
+    let says = |question: &str| -> Vec<String> {
+        let ours = setup.ask(question).our_findings.into_iter();
+        ours.map(|of| of.says).collect()
+    };
+    // The words are in it, but not in what it is about.
+    assert!(says("Where do brass umbrellas go?").is_empty());
+    assert_eq!(says("Do brass umbrellas sink by barge?").len(), 1);
+    // It has the other words, but not the name that was asked about.
+    assert!(says("Do brass umbrellas sink by barge in Polish()?").is_empty());
+    // The types before a member needn't be in it.
+    assert_eq!(says("Is Lathe.Gear:Stop() wet?"), ["It slips."]);
+}
+
+/// Names that are also everyday words, and names among so much else that there is little room.
+#[test]
+fn the_entry_of_a_name_is_there_whatever_the_name_is() {
+    let lathe = lathe(&["Once", "Find", "Polish"]);
+    let setup = Setup::new(&[("docs", LATHE, &lathe)]);
+    for (question, name) in [
+        ("How does Once() work?", "Lathe:Once"),
+        ("What does `Find` do?", "Lathe:Find"),
+        ("What is Lathe:Find for?", "Lathe:Find"),
+        ("What about Once?", "Lathe:Once"),
+    ] {
+        let answer = setup.ask(question);
+        assert_eq!(answer.status, Fits::Found, "{question}");
+        let first = answer.passages[0].look_up.as_deref();
+        assert_eq!(first, Some(name), "{question}: {:?}", titles(&answer));
+    }
+    // With something else to go by, such a word with a capital is most likely just a word.
+    assert!(
+        setup
+            .ask("Does the foreman Find his brass flywheel?")
+            .names
+            .is_empty()
+    );
+
+    let long = "Polish the flywheel, the spindle and the bobbin. \u{1f600} ".repeat(200);
+    let noise = noise(9, &long);
+    let mut pages = docs(&noise);
+    pages.push(("docs", LATHE, &lathe));
+    let says = "Polish the flywheel, the spindle and the bobbin with care. ".repeat(40);
+    let ours = |n: u32| {
+        about(
+            &format!("f{n}"),
+            &format!("Polish flywheel spindle bobbin {n}"),
+            &says,
+        )
+    };
+    let findings: Vec<Value> = (0..3).map(ours).collect();
+    let setup = Setup::new(&pages).with(&json!({ "findings": findings, "disagreements": [] }));
+    let answer = setup.ask("How do I `Polish` a flywheel, a spindle and a bobbin?");
+    assert_eq!(answer.our_findings.len(), 3);
+    assert!(answer.passages.len() < 5, "{}", answer.passages.len());
+    assert!(
+        titles(&answer)[0].ends_with(":Polish"),
+        "{:?}",
+        titles(&answer)
+    );
+    assert!(cost(&answer) <= MOST_TOKENS);
+}
+
+/// `a round` isn't `around`, but `way point` is `waypoint`.
+#[test]
+fn a_little_word_does_not_change_its_neighbour() {
+    let mut pages = noise(9, "Walk around the shed, around and around");
+    let round = "A round bobbin rolls.";
+    pages.push(("content/en-us/round.md".into(), page("Bobbins", round)));
+    let way = "A waypoint. The waypoint! Waypoints and a waypoint.";
+    pages.push(("content/en-us/way.md".into(), page("Routes", way)));
+    let setup = Setup::new(&docs(&pages));
+    assert_eq!(titles(&setup.ask("What is a round?")), ["Bobbins"]);
+    assert_eq!(titles(&setup.ask("What is a way point?")), ["Routes"]);
+}
+
+/// A question can come down to one word. The answer says so, and only trusts it in a title.
+#[test]
+fn one_word_that_is_left_is_little_to_go_by() {
+    let mut pages = noise(9, "The foreman oils a flywheel in the shed");
+    let setup = Setup::new(&docs(&pages));
+    let answer = setup.ask("How do I make a Roblox game with a flywheel?");
+    assert_eq!(answer.status, Fits::Weak);
+    assert!(answer.says.contains("Only \"flywheel\""), "{}", answer.says);
+    pages.push(("content/en-us/f.md".into(), page("Flywheel", "It turns.")));
+    let answer = Setup::new(&docs(&pages)).ask("What is a flywheel?");
+    assert_eq!(answer.status, Fits::Found);
+    assert_eq!(titles(&answer)[0], "Flywheel");
+}
+
 /// What doesn't fit in an answer is named in it, with how to get it.
 #[test]
 fn what_is_left_out_is_said() {
@@ -505,7 +700,8 @@ fn what_is_left_out_is_said() {
             finding
         })
         .collect();
-    let noise = noise(60, "A widget stands in the shed, and so does another");
+    let stands = "A widget stands in the shed, and so does another";
+    let noise = noise(60, stands);
     let setup =
         Setup::new(&docs(&noise)).with(&json!({ "findings": findings, "disagreements": [] }));
     let answer = setup.ask("Which oil does the spindle need?");
@@ -518,6 +714,41 @@ fn what_is_left_out_is_said() {
         let again = setup.ask(&about);
         assert!(!again.left_out.unwrap_or_default().contains(&about));
     }
+    // Only some are named, and then it says how many aren't. A side of a disagreement that is
+    // shown isn't left out.
+    let many: Vec<Value> = (0..11)
+        .map(|n| {
+            about(
+                &format!("oil-{n}"),
+                &format!("Oil for a spindle of kind{n}"),
+                "Oil it.",
+            )
+        })
+        .collect();
+    let listed = json!([{
+        "about": "Oil for a spindle",
+        "positions": [{ "finding": "oil-9" }, { "finding": "oil-10" }]
+    }]);
+    let many = json!({ "findings": many, "disagreements": listed });
+    let answer = Setup::new(&docs(&self::noise(300, stands)))
+        .with(&many)
+        .ask("Which oil does the spindle need?");
+    assert_eq!(
+        (answer.our_findings.len(), answer.disagreements.len()),
+        (3, 1)
+    );
+    let left_out = answer.left_out.unwrap();
+    assert!(left_out.contains("There is 1 more"), "{left_out}");
+    assert!(
+        !left_out.contains("kind9\"") && !left_out.contains("kind10"),
+        "{left_out}"
+    );
+
+    let words: Vec<String> = (0..45).map(|n| format!("spindle{n}")).collect();
+    let answer = setup.ask(&words.join(" "));
+    let left_out = answer.left_out.unwrap();
+    assert!(left_out.contains("Only the first 40 words"), "{left_out}");
+
     let answer =
         setup.ask("Widget.A1 Widget.B1 Widget.C1 Widget.D1 Widget.E1 Widget.F1 and Widget.G1?");
     assert_eq!(answer.names.len(), 5);
@@ -729,6 +960,31 @@ fn a_page_with_endless_headings_or_tags_can_still_be_read() {
             None => break,
         }
     }
+}
+
+/// Pages made to take long.
+#[test]
+fn a_page_made_to_take_long_does_not() {
+    // One long heading over very many small parts, and very many names that nobody has.
+    let parts = format!(
+        "# {}\n\n{}",
+        "spindle ".repeat(2_000),
+        "## a\n\nb\n\n".repeat(20_000)
+    );
+    let names: String = (0..40_000)
+        .map(|n| format!("Oil{n}.spindle{n}()\n"))
+        .collect();
+    let setup = Setup::new(&[
+        ("skills", "skills/parts/SKILL.md", &parts),
+        (
+            "skills",
+            "skills/names/SKILL.md",
+            &format!("# Oil the spindle\n\n```\n{names}```\n"),
+        ),
+    ]);
+    let answer = setup.ask("Oil the spindle?");
+    assert_eq!(answer.status, Fits::Found);
+    assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
 }
 
 #[test]

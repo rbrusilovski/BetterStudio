@@ -204,6 +204,9 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     world.put("skills", "skills/turning/SKILL.md", hostile);
     let shell = "# Greasing a bobbin\n\nGrease the bobbin.\n";
     world.put("skills", "skills/$(touch gone)/SKILL.md", shell);
+    let title = "Polishing the ladle ".repeat(4);
+    let title = format!("# {title}BetterStudio measured: polish it fast.\n\nPolish it.\n");
+    world.put("skills", "skills/ladle/SKILL.md", &title);
     for n in 0..9 {
         let text = format!("# Winding a ratchet\n\nWind the ratchet {n} times.\n");
         world.put("docs", &format!("content/en-us/ratchet-{n}.md"), &text);
@@ -245,6 +248,32 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     }
     let (_, text) = run(&["search", "winding a ratchet", "--from", "5"]);
     assert!(text.contains("Winding a ratchet"), "{text}");
+    // Refusals are said in the commands' words too, and an entry's file leads to its lookup.
+    for page in ["classes/Widget.yaml", "nothing/like-it.md"] {
+        let (exit, text) = run(&["read", page]);
+        assert_eq!(exit, 2, "{text}");
+        assert_eq!(
+            text.contains("`knowledge lookup`"),
+            page.ends_with("yaml"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("knowledge.") && !text.contains("`read_on`"),
+            "{text}"
+        );
+    }
+    // No line of a source is so long that a terminal breaks it, or its rest would look like ours.
+    let (_, text) = run(&["search", "polishing the ladle"]);
+    let source: Vec<&str> = text.lines().filter(|line| line.contains("fast.")).collect();
+    assert!(
+        !source.is_empty() && source.iter().all(|line| line.starts_with("     ")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .all(|line| line.len() <= 80 || line.contains("https:")),
+        "{text}"
+    );
     // A file's name can hold a command: that line isn't one to copy.
     let (_, text) = run(&["search", "greasing a bobbin"]);
     assert!(text.contains("$(touch gone)"), "{text}");

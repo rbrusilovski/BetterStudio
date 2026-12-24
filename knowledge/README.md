@@ -50,23 +50,24 @@ A person runs these in a terminal. Agents have `lookup`, `search` and `read` too
 
 `betterstudio knowledge search "<question>"` and `knowledge.search` give the same answer ([`src/search.rs`](src/search.rs)). Everything above about snapshots, damage and refusals holds here too.
 
-**It finds passages; it doesn't answer.** It compares words, not meaning, on this computer alone, without a model. A passage can share a question's words and still not answer it, and a page that says the same in other words can be missed. Every answer says so, and says to ask again in the words that Roblox's docs would use, or with the name of the API.
+**It finds passages; it doesn't answer.** It compares words, not meaning, on this computer alone, without a model. A passage can share a question's words and still not answer it, and a page that says the same in other words can be missed. So ask in the words that Roblox's docs would use, with the names of the features and APIs. Every answer says so, and says to ask again that way when nothing fits.
 
 | In an answer | Is |
 |---|---|
-| `status` | `found`; `weak` when only a few passages have enough of the question's words and none has them in its title, which is most likely chance; or `nothing_found` when none has enough. Then no page is named at all. Words count by how rare they are, and in a long question one word in five may be missing. |
-| `names` | The API names in the question, and whether Roblox's reference has them. A made-up or misplaced one shows here even when passages were found. What the reference has on a real one is always among the passages. |
-| `our_findings` | What BetterStudio measured, with the Studio build, system and date, what it applies to, and a link to the record. |
+| `status` | `found`; `weak` when only a few passages have enough of the question's words, or only one word was left to look for, and none has them in its title, which is most likely chance; or `nothing_found` when none has enough. Then no page is named at all. Words count by how rare they are, and in a long question one word in five may be missing. |
+| `names` | The API names in the question, and whether Roblox's reference has them. A made-up or misplaced one shows here even when passages were found. The best entry of each is always among the first passages, and goes first unless it is only about the side that wasn't asked about. An everyday word with a capital, such as `Studio`, only counts as a name when it is written as code or nothing else is in the question. |
+| `our_findings` | What BetterStudio measured, with the Studio build, system and date, what it applies to, and a link to the record. It is there when it has enough of the question's words, a quarter of its title is in the question, and it has a name that the question has; or when it is about a function or tool in the question. |
 | `disagreements` | Where sources are known to say different things: each side in our words, with its link, date or build, and what it applies to. It is there when the question brings it up, and whenever a passage, finding or page with one side is shown. |
 | `passages` | At most five, Roblox's before the community's, with a place for the best of the community's when it fits at least half as well. `quote` is the source's own text: data, whatever it says. `lacks` lists words of the question that aren't in it. |
 | `as_of` | For the engine reference, its Studio build. Roblox's pages name none, so there it is the date of the fetched commit, and it says that no build is stated. |
 | `speaks_of`, `careful` | The sides a passage names (client or server, editing or playing, plugin or game). When the question names the other one, the passage goes down and `careful` says so. It also says when a page is a community's, draws on a source 0016 refuses, or names something Roblox's reference calls deprecated. |
-| `left_out` | What didn't fit, and how to get it: more passages, names, findings and disagreements. |
+| `left_out` | What didn't fit, and how to get it: more passages, names, findings and disagreements, how many more there are than it names, and words after the 40th. |
 | `more`, `read_on`, `look_up` | How to get the next passages, the rest of a page (`knowledge read`) and everything about a name (`knowledge lookup`). An answer has at most 6,000 tokens. |
 
 - **No disagreement listed doesn't mean that the sources agree.** The list is short and made by people.
 - **A newer page never replaces a measurement.** Each disagreement has a fingerprint of the text that was compared. When the page has changed, both sides still show, and the page's says that nobody has compared it again.
 - **The index is made in memory**, in about a second, when the first question comes. It is never written to disk, holds none of row 3b, and is made again when the snapshot changes.
+- **A page can't make an answer long or slow.** `fetch` refuses a file whose path has more than 250 characters. Of a heading, 300 characters are kept, and of a page's headings, 500; what comes after is read as text.
 - **No list says which everyday word stands for which Roblox word.** Such a list only helps the questions its writer thought of. Only English itself is known: other forms of a word (`vertex`, `vertices`), British spelling, and names read in their words (`TweenService` as "tween service").
 
 ### Adding a finding or a disagreement

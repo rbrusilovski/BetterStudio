@@ -7,7 +7,7 @@
 
 use std::fmt::Write as _;
 
-use betterstudio_knowledge::lookup::Reader;
+use betterstudio_knowledge::lookup::{Reader, Refused};
 use betterstudio_knowledge::search::{
     Disagreement, Found, PageQuery, PageText, Question, SearchAnswer,
 };
@@ -25,8 +25,11 @@ pub fn search(out: Output, args: SearchArgs) -> u8 {
     };
     answer(
         out,
-        |place| Reader::default().search(place, &question),
-        search_text,
+        |place| {
+            let found = Reader::default().search(place, &question);
+            found.map_err(refusal)
+        },
+        |found| wrapped(&search_text(found)),
     )
 }
 
@@ -38,9 +41,59 @@ pub fn read(out: Output, args: ReadArgs) -> u8 {
     };
     answer(
         out,
-        |place| Reader::default().read_page(place, &query),
-        page_text,
+        |place| {
+            let page = Reader::default().read_page(place, &query);
+            page.map_err(refusal)
+        },
+        |page| wrapped(&page_text(page)),
     )
+}
+
+/// A refusal, in the commands' words where a person reads it. With `--json` too: it is this
+/// command that refuses.
+fn refusal(refused: Refused) -> Refused {
+    match refused {
+        Refused::Query(message) => Refused::Query(in_commands(&message)),
+        other => other,
+    }
+}
+
+/// The widest line, in columns: what a terminal usually has.
+const WIDEST: usize = 78;
+
+/// `text` with its long lines broken between words. A terminal would break them anywhere, and then
+/// the rest of a source's title could stand where BetterStudio's own lines begin. The rest of a
+/// quote stays behind its `|`, and other rests are further in than any line of ours.
+fn wrapped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        // Commands are there to be copied.
+        let copied = ["  Read on: ", "  Look up: "];
+        if copied.iter().any(|start| line.starts_with(start)) {
+            out.push_str(line);
+            continue;
+        }
+        let rest_after = if line.starts_with("  | ") {
+            "  | "
+        } else {
+            "        "
+        };
+        let mut column = 0;
+        for word in line.split_inclusive(' ') {
+            // Other alphabets can have letters of two columns.
+            let letters = word.trim_end().chars();
+            let wide: usize = letters.map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            if column > rest_after.len() && column + wide > WIDEST {
+                out.truncate(out.trim_end_matches(' ').len());
+                out.push('\n');
+                out.push_str(rest_after);
+                column = rest_after.len();
+            }
+            out.push_str(word);
+            column += wide + word.len() - word.trim_end().len();
+        }
+    }
+    out
 }
 
 /// `text` as a quote: each line safe to print, and marked.
