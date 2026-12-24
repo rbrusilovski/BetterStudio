@@ -112,18 +112,10 @@ const IN_A_GAME: [&str; 2] = ["in", "inside"];
 const WHOSE_GAME: [&str; 8] = ["a", "an", "any", "my", "our", "the", "this", "your"];
 const A_GAME: [&str; 4] = ["game", "games", "experience", "experiences"];
 
-/// What rules out the side after it: `not in a plugin`. These little words can stand between.
-const RULES_OUT: [&str; 7] = [
-    "not", "never", "except", "without", "outside", "instead", "rather",
+/// These little words can stand between `not` or `without` and the side that it rules out.
+const BETWEEN: [&str; 13] = [
+    "a", "any", "at", "by", "for", "from", "in", "inside", "my", "on", "the", "this", "your",
 ];
-const BETWEEN: [&str; 26] = [
-    "a", "an", "any", "as", "at", "by", "for", "from", "in", "inside", "into", "my", "of", "on",
-    "our", "own", "running", "some", "studio", "than", "the", "this", "through", "using", "with",
-    "your",
-];
-/// `It works in Studio, but not in my game` is about both sides, as is a question that asks why.
-const BOTH: [&str; 3] = ["and", "but", "or"];
-const WHY: &str = "why";
 
 /// The words of `text`, small and without signs. An MCP server and its clients are programs beside
 /// Studio, not sides of a game.
@@ -140,77 +132,123 @@ fn words_of(text: &str) -> Vec<String> {
     all
 }
 
-/// The sides that a question is about. One that it rules out means the opposite one.
+/// The sides that a question is about. One that its end plainly rules out means the opposite one.
 pub(super) fn asked_about(question: &str) -> Vec<Side> {
-    let all = words_of(question);
-    let is = |at: Option<usize>, list: &[&str]| at.is_some_and(|at| list.contains(&&*all[at]));
-    let before = |at: usize| at.checked_sub(1);
-    let (mut wanted, mut ruled_out) = (Vec::new(), Vec::new());
-    let mut name = |side: Side, from: usize| {
-        let mut at = before(from);
-        while is(at, &BETWEEN) {
-            at = at.and_then(before);
-        }
-        if !is(at, &RULES_OUT) {
-            wanted.push(side);
-        } else if !is(at.and_then(before), &BOTH) && !all.iter().any(|word| word == WHY) {
-            ruled_out.push(side);
-        }
-    };
-    for from in 0..all.len() {
-        for (side, names) in &NAMED_BY {
-            for of_name in names.iter().map(|name| name.split(' ')) {
-                let here = all[from..].iter().map(String::as_str);
-                if here.take(of_name.clone().count()).eq(of_name) {
-                    name(*side, from);
-                }
+    let words = words_of(question);
+    // Why something works on one side and not on the other is about both.
+    let ruled_out = ruled_out(question).filter(|_| !words.iter().any(|word| word == "why"));
+    match ruled_out {
+        Some((side, last_words)) => {
+            let mut wanted = asked_in(&words[..words.len() - last_words]);
+            let pair = PAIRS.iter().find(|(a, b)| [*a, *b].contains(&side));
+            let opposite = pair.map(|(a, b)| if *a == side { *b } else { *a });
+            if !wanted.contains(&side) {
+                wanted.extend(opposite.filter(|side| !wanted.contains(side)));
             }
+            wanted
         }
-        if let [first, whose, game, ..] = &all[from..]
-            && IN_A_GAME.contains(&&**first)
-            && WHOSE_GAME.contains(&&**whose)
-            && A_GAME.contains(&&**game)
-        {
-            name(Side::Game, from);
-        }
+        None => asked_in(&words),
     }
-    for (a, b) in PAIRS {
-        for (side, opposite) in [(a, b), (b, a)] {
-            if ruled_out.contains(&side) && !wanted.contains(&side) {
-                wanted.push(opposite);
-            }
-        }
-    }
-    wanted.sort_by_key(|side| NAMED_BY.iter().position(|(named, _)| named == side));
-    wanted.dedup();
-    wanted
 }
 
-/// The sides that a passage is about, which can be fewer than it names.
-pub(super) fn about(title: &str, text: &str) -> Vec<Side> {
+/// The side that a question rules out with its last words, and how many those are: `without a
+/// plugin?`, or `, not in a plugin?` with a sign before it. Nothing is ruled out in `without a
+/// server restart?` or `when a player is not in the server?`.
+fn ruled_out(question: &str) -> Option<(Side, usize)> {
+    let question = question.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let after_a_sign = question.rfind([',', ';', ':', '(', '\u{2013}', '\u{2014}']);
+    let part = words_of(&question[after_a_sign.unwrap_or(0)..]);
+    let at = if part.first().is_some_and(|word| word == "not") {
+        0
+    } else {
+        part.iter().rposition(|word| word == "without")?
+    };
+    let rest = &part[at + 1..];
+    // A name can begin with one of the little words itself: `at runtime`, `in my game`.
+    let little = rest.iter().take_while(|word| BETWEEN.contains(&&***word));
+    (0..=little.count()).find_map(|from| {
+        let name = &rest[from..];
+        let side = asked_in(name)
+            .into_iter()
+            .find(|side| names_only(name, *side))?;
+        Some((side, part.len() - at))
+    })
+}
+
+/// The sides that these words of a question name. `Not in my game` without a clear meaning says
+/// nothing of games.
+fn asked_in(words: &[String]) -> Vec<Side> {
+    let mut sides = named_in(words);
+    let mut games = (0..words.len()).filter(|at| is_in_a_game(&words[*at..]));
+    let names_a_game = games.any(|at| at == 0 || words[at - 1] != "not");
+    if names_a_game && !sides.contains(&Side::Game) {
+        sides.push(Side::Game);
+    }
+    sides
+}
+
+/// Whether `words` are a name of `side` and nothing else.
+fn names_only(words: &[String], side: Side) -> bool {
+    let whole = words.join(" ");
+    let mut names = NAMED_BY.iter().filter(|(named, _)| *named == side);
+    names.any(|(_, names)| names.contains(&&*whole))
+        || (side == Side::Game && words.len() == 3 && is_in_a_game(words))
+}
+
+/// Whether `words` begin with `in my game` or its like.
+fn is_in_a_game(words: &[String]) -> bool {
+    matches!(words, [first, whose, game, ..]
+        if IN_A_GAME.contains(&&**first)
+            && WHOSE_GAME.contains(&&**whose)
+            && A_GAME.contains(&&**game))
+}
+
+/// The sides that a passage is about, for this question. Those are the ones it names. But "in my
+/// game" is said of nearly anything, and much that works in games says something of plugins too. So
+/// for such a question, a passage is only about plugins when its title or a sentence says so.
+pub(super) fn about(question: &str, title: &str, text: &str) -> Vec<Side> {
     let mut sides = named(&format!("{title}\n{text}"));
-    if !named(title).contains(&Side::Plugin) && !is_about_plugins(text) {
+    let paragraphs = text.split("\n\n");
+    let mut sentences = paragraphs.flat_map(|paragraph| paragraph.split(". "));
+    if !named(question).contains(&Side::Game)
+        && sides.contains(&Side::Plugin)
+        && !named(title).contains(&Side::Plugin)
+        && !sentences.any(is_for_plugins_only)
+    {
         sides.retain(|side| *side != Side::Plugin);
     }
     sides
 }
 
-/// Much that works in games says something of plugins too. It is about them when much of it is, or
-/// when it says that `only plugins` can use it.
-fn is_about_plugins(text: &str) -> bool {
-    let of_plugins = |text: &str| named(text).contains(&Side::Plugin);
-    let sentences = text.split(". ").filter(|sentence| of_plugins(sentence));
-    let only = |sentence: &str| words_of(sentence).iter().any(|word| word == "only");
-    let times = sentences.clone().count();
-    text.len() < times * ONE_IN || sentences.clone().any(only)
+/// Whether a sentence says that only plugins can do something: `can only be used by plugins`, `only
+/// be called from Studio plugins`. An `only` about something else says nothing of them.
+fn is_for_plugins_only(sentence: &str) -> bool {
+    let words = words_of(sentence);
+    let limits = |rest: &[String]| {
+        let by = rest.iter().take(4).position(|word| BY.contains(&&**word));
+        let after = by.map_or(&[][..], |by| &rest[by + 1..]);
+        let mut after = after
+            .iter()
+            .skip_while(|word| WHAT_PLUGINS.contains(&&***word));
+        after
+            .next()
+            .is_some_and(|word| ["plugin", "plugins"].contains(&&**word))
+    };
+    let mut only = words.iter().enumerate().filter(|(_, word)| *word == "only");
+    only.any(|(at, _)| limits(&words[at + 1..]))
 }
 
-/// How many bytes there are at most for each sentence about plugins.
-const ONE_IN: usize = 300;
+const BY: [&str; 4] = ["by", "from", "in", "to"];
+/// `Class` is how Roblox's pages write a link: `Class.Plugin`.
+const WHAT_PLUGINS: [&str; 4] = ["a", "any", "class", "studio"];
 
 /// The sides that `text` names.
 pub(super) fn named(text: &str) -> Vec<Side> {
-    let words = format!(" {} ", words_of(text).join(" "));
+    named_in(&words_of(text))
+}
+
+fn named_in(words: &[String]) -> Vec<Side> {
+    let words = format!(" {} ", words.join(" "));
     let named = |names: &[&str]| {
         names
             .iter()
@@ -286,9 +324,18 @@ mod tests {
             let question = format!("Can I polish it in {whose} game?");
             assert_eq!(asked_about(&question), [Side::Game], "{question}");
         }
+        for place in [
+            "inside my game",
+            "in my games",
+            "in my experience",
+            "in my experiences",
+        ] {
+            let question = format!("Can I polish it {place}?");
+            assert_eq!(asked_about(&question), [Side::Game], "{question}");
+        }
     }
 
-    /// Whoever rules a side out asks about the opposite one.
+    /// Whoever plainly rules a side out asks about the opposite one.
     #[test]
     fn a_side_that_is_ruled_out_is_not_the_one_asked_about() {
         let (client, server) = (vec![Side::Client], vec![Side::Server]);
@@ -296,54 +343,111 @@ mod tests {
         let editing = vec![Side::Editing];
         for (question, sides) in [
             ("How do I add a button in Studio, not in my game?", &plugin),
-            ("How do I add a button, but not in a game?", &vec![]),
+            ("How do I add a button, not in the game", &plugin),
             ("How do I read the mouse, not in a plugin?", &game),
+            ("How do I read the mouse \u{2014} not in a plugin?", &game),
+            ("How do I read the mouse (not in a plugin)?", &game),
             ("How do I read the mouse, not from any plugin?", &game),
-            ("How do I read the mouse, not with a Studio plugin?", &game),
+            ("How do I read the mouse, not by a plugin?", &game),
+            ("How do I read the mouse, not for plugins?", &game),
+            ("How do I read the mouse, not inside my plugin?", &game),
+            ("How do I read the mouse, not in your plugin?", &game),
             ("How do I read the mouse without a plugin?", &game),
-            ("How do I read the mouse without using some plugin?", &game),
-            ("How do I read the mouse outside of a plugin?", &game),
-            ("How do I read the mouse instead of by plugin?", &game),
-            (
-                "How do I read the mouse rather than through a plugin?",
-                &game,
-            ),
+            ("How do I read the mouse without this plugin?", &game),
             ("How do I save it, not in a local script?", &server),
             ("How do I save it, not on the client?", &server),
-            ("How do I save it, not for this client?", &server),
-            ("How do I save it, never on the client?", &server),
-            ("How do I save it anywhere except on the client?", &server),
+            ("How do I save it, not on an ordinary client?", &client),
             ("How do I save it, not on the server?", &client),
-            ("How do I save it without my own server?", &client),
+            ("Can the client do it, not the server?", &client),
+            ("Can the client do it, not on the client?", &client),
             ("How do I move it, not at runtime?", &editing),
-            ("How do I move it, not in a running game?", &editing),
+            ("How do I move it, not at a playtest?", &editing),
             // Both sides, as they are compared.
             ("Why does it work in a plugin, not in my game?", &plugin),
-            ("It opens in a plugin and not in my game?", &plugin),
-            ("It opens in a plugin or not in my game?", &plugin),
-            ("Why is it not in a plugin?", &vec![]),
-            ("It saves and not on the server?", &vec![]),
-            ("Must I save it or not on the server?", &vec![]),
-            ("Can the client do it, not on the client?", &client),
-            // Something else is ruled out.
-            ("Why can't my plugin not save?", &plugin),
+            (
+                "Why does it run on the client, not on the server?",
+                &vec![Side::Client, Side::Server],
+            ),
+        ] {
+            assert_eq!(&asked_about(question), sides, "{question}");
+        }
+    }
+
+    /// Where something else is ruled out, or nobody can tell, a side is only named.
+    #[test]
+    fn a_side_near_a_not_is_not_always_ruled_out() {
+        let (client, server) = (vec![Side::Client], vec![Side::Server]);
+        for (question, sides) in [
+            ("How do I update my game without a server restart?", &server),
+            ("How do I ban all except the server owner?", &server),
+            ("How do I call it from outside the server?", &server),
+            ("What if a player is not in the server anymore?", &server),
+            ("What happens when a player is not in the server?", &server),
+            (
+                "If they left, not in the server anymore, what then?",
+                &server,
+            ),
             ("How do I not lag the server?", &server),
+            ("How do I do it without lag on the client?", &client),
+            ("It never runs on the client, how do I fix it?", &client),
+            ("It works in Studio, but not in my game?", &vec![]),
+            ("Why not in my game?", &vec![]),
+            ("How do I test it, not in my game settings?", &vec![]),
+            ("Is it in my game, a published game?", &vec![Side::Game]),
         ] {
             assert_eq!(&asked_about(question), sides, "{question}");
         }
     }
 
     #[test]
-    fn a_text_is_about_plugins_when_much_of_it_is() {
-        let long = "It polishes, and polishes. ".repeat(20);
-        let plugins = |title: &str, text: &str| about(title, text).contains(&Side::Plugin);
-        assert!(plugins("Care", "A plugin can polish."));
-        assert!(plugins("Plugins", &long));
-        assert!(plugins("Care", &format!("{long}Only a plugin can.")));
-        assert!(plugins("Care", &format!("{long}A plugin can. Plugins do.")));
-        assert!(!plugins("Care", &format!("{long}A plugin can.")));
-        let server = format!("{long}The server can.");
-        assert_eq!(about("Care", &server), [Side::Server]);
+    fn a_text_is_about_plugins_when_it_says_that_only_they_can() {
+        let about_them = |title: &str, text: &str| {
+            about("Is it for my game?", title, text).contains(&Side::Plugin)
+        };
+        assert!(about_them("Plugins", "It polishes."));
+        for text in [
+            "It is slow. This can only be used by plugins or the command bar.",
+            "Usable only from Studio plugins.",
+            "Can only be called in `Class.Plugin|Plugins`",
+            "It can only be done from any plugin.",
+            "It is only open to a plugin.",
+            "This can only be used safely by plugins.",
+        ] {
+            assert!(about_them("Care", text), "{text}");
+        }
+        for text in [
+            "A plugin can polish.",
+            "It only polishes when no tool or plugin is in use.",
+            "It only works in Studio. Plugins can call it twice.",
+            "# Only in Studio\n\nPlugins can call it twice.",
+            "It only works in a game, a test or a plugin.",
+            "Only polish it by hand, or use a plugin.",
+            "It polishes for plugins, and only in the shed.",
+            "It only polishes one spindle at a time when used by plugins.",
+        ] {
+            assert!(!about_them("Care", text), "{text}");
+        }
+        assert_eq!(about("Why?", "Care", "The server can."), [Side::Server]);
+        let published = "Is it for a published game?";
+        assert_eq!(about(published, "Care", "A plugin can."), [Side::Plugin]);
+    }
+
+    /// Fetching allows a page of nothing but tiny sentences. Reading it takes a few times as long as
+    /// going through its words does, not a hundred times.
+    #[test]
+    fn a_text_of_tiny_sentences_takes_no_longer_than_others() {
+        let text = format!("A plugin can. {}", "x. ".repeat(100_000));
+        let time = |read: &dyn Fn() -> Vec<Side>| {
+            let times = (0..3).map(|_| {
+                let start = std::time::Instant::now();
+                assert!(read().len() < 2);
+                start.elapsed()
+            });
+            times.min().unwrap()
+        };
+        let one_look = time(&|| named(&text));
+        let whole = time(&|| about("Is it for my game?", "Care", &text));
+        assert!(whole < one_look * 8, "{whole:?} and {one_look:?}");
     }
 
     #[test]

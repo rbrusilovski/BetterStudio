@@ -323,7 +323,7 @@ fn the_two_sides_of_a_question_are_kept_apart() {
             Side::Game,
         ),
         // A question also says it like this, and a page then speaks of no side.
-        ("in a plugin", "in my game", Side::Plugin, Side::Game),
+        ("only in a plugin", "in my game", Side::Plugin, Side::Game),
     ] {
         let text = |side: &str| {
             page(
@@ -1130,12 +1130,14 @@ fn a_name_of_two_words_is_not_read_as_two_apis() {
     let lathe = lathe(&["Open", "Create", "Polish", "Sand"]);
     let barrel = page(
         "Open Barrel",
-        "Keys of an Open Barrel are made in the shed, or with **Barrel Create**. Lathe Speed is new. \
+        "Keys of an Open Barrel are made in the shed, or with **Barrel Create**. In the back, Open \
+         Box and Create Boxes stand. Lathe Speed is new. Open Rack doors slowly. \
          Push the Lathe Open button. Ask the Sand Method about it.",
     );
     let shed = page(
         "The shed",
-        "It has an (Open Barrel) and some Barrel Creates. Lathe Speed is new. \
+        "It has an (Open Barrel) and some Barrel Creates. In front, Open Box and Create Boxes \
+         stand. Lathe Speed is new. Open Rack doors slowly. \
          Push the Lathe Open button.",
     );
     let theirs = "# Notes\n\nCall the Polish Method, then the Polish Method.\n";
@@ -1162,12 +1164,16 @@ fn a_name_of_two_words_is_not_read_as_two_apis() {
         ("Is it new (Open Barrel) or old?", vec![]),
         ("What are Open Barrel's keys?", vec![]),
         ("What does a Barrel Create do?", vec![]),
+        ("Is there an Open Box?", vec![]),
+        ("Who has several Open Boxes?", vec![]),
+        ("Is there a Create Box?", vec![]),
         // The word for its kind, which Roblox's pages may have once and others often.
         ("What does the Open Method do?", vec!["Open"]),
         ("What does the Sand Method do?", vec!["Sand"]),
         ("What does the Polish Method do?", vec!["Polish"]),
         ("What does the Polish Action do?", vec!["Polish"]),
         // Capitals after a full stop are no name.
+        ("What does an Open Rack do?", vec!["Open"]),
         ("What does a Lathe Speed do?", vec!["Lathe", "Speed"]),
         // A type and its member, a list, a sentence that begins, code, and an acronym.
         ("What does the Lathe Open do?", vec!["Lathe", "Open"]),
@@ -1182,6 +1188,48 @@ fn a_name_of_two_words_is_not_read_as_two_apis() {
     ] {
         assert_eq!(names(question), wanted, "{question}");
     }
+}
+
+/// With a type in it, the two are the name of something else only where many pages say so, and few
+/// write them small. An everyday word before a name is no part of one.
+#[test]
+fn a_type_beside_a_word_with_a_capital_stays_a_type() {
+    let lathe = lathe(&["Open", "Polish"]);
+    let names = |capital: usize, small: usize, says: &str, question: &str| -> Vec<String> {
+        let mut pages = noise(capital, &format!("Look at {says}, in shed"));
+        for (path, text) in noise(small, &format!("Look at {}, in shed", says.to_lowercase())) {
+            pages.push((path.replace("noise", "small"), text));
+        }
+        let mut all = docs(&pages);
+        all.push(("docs", LATHE, &lathe));
+        let names = Setup::new(&all).ask(question).names.into_iter();
+        names.map(|of| of.name).collect()
+    };
+    let shop = "Where is the Lathe Shop?";
+    assert_eq!(names(4, 0, "the Lathe Shop", shop), ["Lathe"]);
+    assert!(names(5, 0, "the Lathe Shop", shop).is_empty());
+    assert!(names(5, 4, "the Lathe Shop", shop).is_empty());
+    assert_eq!(names(5, 5, "the Lathe Shop", shop), ["Lathe"]);
+    let open = "Where is the Lathe Open?";
+    assert_eq!(names(9, 0, "the Lathe Open", open), ["Lathe", "Open"]);
+    let old = "Where is the Old Lathe?";
+    assert_eq!(names(4, 0, "the Old Lathe", old), ["Lathe"]);
+    let red = "Where is the Red Lathe?";
+    assert_eq!(names(4, 0, "the Red Lathe", red), ["Lathe"]);
+    assert!(names(5, 0, "the Red Lathe", red).is_empty());
+    for everyday in ["New", "Roblox", "From", "Get"] {
+        let question = format!("Where is the {everyday} Lathe?");
+        let says = format!("the {everyday} Lathe");
+        assert_eq!(names(9, 0, &says, &question), ["Lathe"], "{everyday}");
+        let question = format!("Where is the {everyday} Polish?");
+        let says = format!("the {everyday} Polish");
+        assert_eq!(names(9, 0, &says, &question), ["Polish"], "{everyday}");
+    }
+    // `Game` says little too, but is often half of a name. No type is in this one.
+    let game = "Where is the Game Polish?";
+    assert!(names(2, 0, "the Game Polish", game).is_empty());
+    // As many pages write it small, and yet it can be meant.
+    assert!(names(2, 9, "the Open Barrel", "Is it an Open Barrel?").is_empty());
 }
 
 /// `plug-in` is `plugin`, and so are two words where the second is a small one.
@@ -1271,7 +1319,7 @@ fn a_word_that_was_asked_always_counts() {
 /// A few community pages that repeat what many ask about can't take every place.
 #[test]
 fn some_places_are_always_robloxs() {
-    let sheds: Vec<(String, String)> = (0..9)
+    let mut sheds: Vec<(String, String)> = (0..9)
         .map(|n| {
             let text = format!(
                 "The shed has a door {n}, a lamp, a rack and a bench. A lathe stands at the wall, \
@@ -1284,7 +1332,7 @@ fn some_places_are_always_robloxs() {
         })
         .collect();
     let mut all = docs(&sheds);
-    let theirs: Vec<(String, String)> = (0..3)
+    let mut theirs: Vec<(String, String)> = (0..3)
         .map(|n| {
             let part = format!("## Turn the flywheel spindle\n\nTurn flywheel spindle {n}.\n\n");
             let text = format!("# Turn the flywheel spindle\n\n{}", part.repeat(3));
@@ -1297,6 +1345,31 @@ fn some_places_are_always_robloxs() {
     let answer = Setup::new(&all).ask("How do I turn the flywheel spindle?");
     let whose: Vec<&str> = answer.passages.iter().map(|of| of.whose.as_str()).collect();
     assert_eq!(&whose[..3], ["roblox", "roblox", "community"], "{answer:?}");
+
+    // The titles and texts are so long that not all five fit.
+    let family = "\u{1f469}\u{200d}\u{1f680}\u{1fae8}".repeat(100);
+    for (_, text) in &mut theirs {
+        *text = text.replace("Turn flywheel", &format!("{family} Turn flywheel"));
+        *text = text.replacen("spindle\n", &format!("spindle {family}\n"), 1);
+    }
+    for (_, text) in &mut sheds {
+        *text = text.replace("The shed has", &format!("The shed {family} has"));
+    }
+    sheds.extend(noise(200, "A crane lifts crate"));
+    let mut all = docs(&sheds);
+    for (path, text) in &theirs {
+        all.push(("skills", path, text));
+    }
+    let says = "The foreman turned it by hand. ".repeat(150);
+    let ours: Vec<Value> = (0..3)
+        .map(|n| about(&format!("f{n}"), "Turn the flywheel spindle", &says))
+        .collect();
+    let answer = Setup::new(&all)
+        .with(&json!({ "findings": ours, "disagreements": [] }))
+        .ask("How do I turn the flywheel spindle?");
+    let whose: Vec<&str> = answer.passages.iter().map(|of| of.whose.as_str()).collect();
+    assert!(whose.len() < 5, "{answer:?}");
+    assert_eq!(&whose[..2], ["roblox", "roblox"], "{answer:?}");
 }
 
 /// Of pages that fit as well, Roblox's come before the community's, and a written page before a
@@ -1408,7 +1481,6 @@ fn a_deprecated_name_alone_has_its_mark() {
 /// What only mentions plugins isn't about them, so it is no wrong answer for a game.
 #[test]
 fn a_page_that_mentions_a_plugin_is_not_about_plugins() {
-    let long = "Polish the widget with a cloth, and polish it again. ".repeat(7);
     let careful = |text: &str| {
         let text = page("Polish a widget", text);
         let setup = Setup::new(&[("docs", "content/en-us/polish.md", &text)]);
@@ -1417,14 +1489,9 @@ fn a_page_that_mentions_a_plugin_is_not_about_plugins() {
         let shown = shown.find(|of| of.title == "Polish a widget").unwrap();
         !shown.careful.is_empty()
     };
-    let mentions = "A plugin can polish too.";
-    assert!(!careful(&format!("{long}{mentions}")));
-    assert!(careful(mentions));
-    assert!(careful(&format!(
-        "{long}{}",
-        format!("{mentions} ").repeat(3)
-    )));
-    assert!(careful(&format!("{long}Only plugins can polish it.")));
+    assert!(!careful("A plugin can polish too."));
+    assert!(!careful("It only shines when no plugin is open."));
+    assert!(careful("This can only be used by plugins."));
 }
 
 /// The halves of `doesn't` aren't words that a source lacks.

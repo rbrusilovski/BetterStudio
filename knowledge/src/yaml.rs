@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser};
-use yaml_rust2::scanner::{Marker, TScalarStyle};
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::TScalarStyle;
 
 /// How deep a file may nest. The engine reference goes to 5.
 const MAX_DEPTH: usize = 32;
@@ -39,11 +39,18 @@ impl Node {
 /// Parses one document. The error names the line, never the text.
 pub fn parse(text: &str) -> Result<Node, String> {
     let mut builder = Builder::default();
-    Parser::new_from_str(text)
-        .load(&mut builder, true)
-        .map_err(|err| format!("line {}: not valid YAML", err.marker().line()))?;
-    if let Some(problem) = builder.problem {
-        return Err(problem);
+    let mut parser = Parser::new_from_str(text);
+    // One event at a time: the parser's own `load` calls itself for each level, and a small file
+    // with very many would end the program.
+    loop {
+        let read = parser.next_token();
+        let (event, mark) =
+            read.map_err(|err| format!("line {}: not valid YAML", err.marker().line()))?;
+        if event == Event::StreamEnd {
+            break;
+        }
+        let read = builder.event(event);
+        read.map_err(|what| format!("line {}: {what}", mark.line()))?;
     }
     match (builder.documents, builder.root) {
         (0 | 1, root) => Ok(root.unwrap_or(Node::Nothing)),
@@ -62,7 +69,6 @@ struct Builder {
     stack: Vec<Open>,
     root: Option<Node>,
     documents: usize,
-    problem: Option<String>,
 }
 
 impl Builder {
@@ -125,16 +131,6 @@ impl Builder {
     }
 }
 
-impl MarkedEventReceiver for Builder {
-    fn on_event(&mut self, event: Event, mark: Marker) {
-        if self.problem.is_none()
-            && let Err(what) = self.event(event)
-        {
-            self.problem = Some(format!("line {}: {what}", mark.line()));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +162,14 @@ mod tests {
         }
         let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
         assert!(parse(&deep).unwrap_err().contains("deep"));
+    }
+
+    /// One recursive call for each level would end the program.
+    #[test]
+    fn very_many_levels_are_refused_and_no_crash() {
+        for level in ["- ", "["] {
+            let err = parse(&level.repeat(200_000)).unwrap_err();
+            assert!(err.starts_with("line 1: "), "{err}");
+        }
     }
 }

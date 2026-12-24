@@ -17,7 +17,7 @@ mod findings;
 mod index;
 mod sides;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -390,6 +390,7 @@ impl Reader {
 struct Plan<'a> {
     hits: &'a [Hit],
     from: usize,
+    question: &'a str,
     question_sides: Vec<Side>,
     /// How many names were looked up.
     names: usize,
@@ -485,9 +486,12 @@ impl Reference {
             types,
         };
         let other_side = |passage: &Passage| {
+            if question_sides.is_empty() {
+                return false;
+            }
             let about = match passage.spot {
                 Spot::Finding(at) => sides::named(&findings.findings[at].applies_to),
-                _ => sides::about(&passage.title.join("\n"), &passage.text),
+                _ => sides::about(&question.question, &passage.title.join("\n"), &passage.text),
             };
             sides::other(&question_sides, &about).is_some()
         };
@@ -537,6 +541,7 @@ impl Reference {
         let plan = Plan {
             hits: &passages,
             from,
+            question: &question.question,
             question_sides,
             names: names.len(),
             sources,
@@ -710,7 +715,7 @@ impl Reference {
         }
         let speaks_of = sides::named(&self::whole(passage));
         let mut careful = careful_with(&stored);
-        let about = sides::about(&passage.title.join("\n"), &passage.text);
+        let about = sides::about(plan.question, &passage.title.join("\n"), &passage.text);
         if let Some((asked, only)) = sides::other(&plan.question_sides, &about) {
             careful.push(format!(
                 "The question is about {}, and this only names {}.",
@@ -803,32 +808,36 @@ impl Reference {
             return Ok(vec![trimmed(alone)]);
         }
         let begins = |at: usize| at == 0 || pieces[at - 1].ends_with(['.', '?', '!', ':']);
-        let are_one_name = |first: usize| -> Result<bool> {
-            let Some(second) = pieces.get(first + 1) else {
-                return Ok(false);
-            };
+        // Each pair is looked for in the pages, so the same one only once.
+        let mut looked_up: HashMap<(&str, &str), bool> = HashMap::new();
+        let mut in_a_name = vec![false; pieces.len()];
+        for (at, pair) in pieces.windows(2).enumerate() {
             // In quotes, in brackets or with `'s`, but nothing between the two.
-            let first = pieces[first].trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
-            let second = second.split(|c: char| !c.is_ascii_alphanumeric()).next();
+            let first = pair[0].trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+            let second = pair[1].split(|c: char| !c.is_ascii_alphanumeric()).next();
             let second = second.unwrap_or_default();
             if !has_one_capital(first) || !has_one_capital(second) {
-                return Ok(false);
+                continue;
             }
-            let member = self.names.exactly(&format!("{first}.{second}"));
-            Ok(member.is_empty() && index.is_a_name(first, second)?)
-        };
+            let are_one_name = match looked_up.get(&(first, second)) {
+                Some(known) => *known,
+                None => {
+                    let member = self.names.exactly(&format!("{first}.{second}"));
+                    let with_a_type = self.names.is_type(first) || self.names.is_type(second);
+                    member.is_empty() && index.is_a_name(first, second, with_a_type)?
+                }
+            };
+            looked_up.insert((first, second), are_one_name);
+            in_a_name[at] |= are_one_name;
+            in_a_name[at + 1] |= are_one_name;
+        }
         let mut words = Vec::new();
         for (at, piece) in pieces.iter().enumerate() {
             let word = trimmed(piece);
             let is_word = word.chars().all(|c| c.is_ascii_alphanumeric());
             let capital = word.starts_with(|c: char| c.is_ascii_uppercase());
-            if is_word
-                && capital
-                && !begins(at)
-                && self.names.has_more_than_items(word)
-                && !are_one_name(at)?
-                && !(at > 0 && are_one_name(at - 1)?)
-            {
+            let is_name = is_word && capital && !begins(at) && !in_a_name[at];
+            if is_name && self.names.has_more_than_items(word) {
                 words.push(word);
             }
         }

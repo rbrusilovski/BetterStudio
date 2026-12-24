@@ -502,7 +502,9 @@ fn refused_sources(text: &str) -> Vec<String> {
             }
         }
         if links.len() == before {
-            only_named.extend(names().filter(|name| lower.contains(name)));
+            // Each once, or a page of nothing but names would be compared with itself.
+            let new = names().filter(|name| lower.contains(name) && !only_named.contains(name));
+            only_named.extend(new.collect::<Vec<_>>());
         }
     }
     // A name says nothing more once there is a link with it.
@@ -703,6 +705,18 @@ mod tests {
     }
 
     /// A path stands in every answer about its file, and a terminal could break it at a space.
+    /// Comparing each of very many lines with each link would take hours.
+    #[test]
+    fn a_refused_source_that_is_named_again_and_again_is_listed_once() {
+        let named = format!("Ask {}.\n", REFUSED_DATA[0]).repeat(100_000);
+        let links = format!("https://{}/a\n", REFUSED_DATA[1]).repeat(100_000);
+        let link = format!("https://{}/a", REFUSED_DATA[1]);
+        assert_eq!(
+            refused_sources(&format!("{named}{links}")),
+            [link, REFUSED_DATA[0].to_string()]
+        );
+    }
+
     #[test]
     fn only_plain_and_short_paths_are_taken() {
         assert_eq!(refused(page_at("a-b/c_d.1.md")), "");

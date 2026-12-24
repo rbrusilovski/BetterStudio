@@ -62,10 +62,13 @@ const MOST_WORDS: usize = 40;
 const COMMON: u32 = 20;
 /// Two words of a question are also looked for as one when the sources write them so this often.
 const WRITTEN_AS_ONE: u32 = 3;
-/// Two words with a capital are a name, such as `Open Cloud`, when this many of Roblox's pages
-/// write them so.
+/// Two words with a capital are the name of something else, such as `Open Cloud`, when this many of
+/// Roblox's pages write them so.
 const WRITTEN_AS_A_NAME: usize = 2;
-/// How many of the first passages are Roblox's, when that many fit.
+/// With a type in it, such as `Team Create`, more must, and more than write them small. The entry
+/// of a class would be lost to pages that only once say `Red Player`.
+const WITH_A_TYPE: usize = 5;
+/// How many of the first passages are Roblox's, when that many share enough of the question.
 const LEAST_OF_ROBLOX: usize = 2;
 
 /// Words that say nothing about what a question is about.
@@ -616,8 +619,9 @@ impl Index {
     }
 
     /// `ranked` with the best entry of each name in the question first, so that no lack of room
-    /// takes it out. Roblox's pages can fill the other places of the first `page`, and what the community says may differ: its best passage
-    /// gets one of them, unless it fits less than half as well as what it takes the place of.
+    /// takes it out, and then Roblox's best. Roblox's pages can fill the other places of the first
+    /// `page`, and what the community says may differ: its best passage gets one of them, unless it
+    /// fits less than half as well as what it takes the place of.
     fn keep_places(
         &self,
         ranked: Vec<(f64, usize)>,
@@ -635,7 +639,9 @@ impl Index {
         let robloxs = ranked
             .iter()
             .filter(|(_, at)| self.passages[*at].words == "roblox");
-        for (_, at) in robloxs.take(LEAST_OF_ROBLOX) {
+        let robloxs = robloxs.take(LEAST_OF_ROBLOX);
+        let robloxs: Vec<usize> = robloxs.map(|(_, at)| *at).collect();
+        for at in &robloxs {
             if kept.len() < page {
                 kept.insert(*at);
             }
@@ -659,8 +665,17 @@ impl Index {
         }
         let (mut first, rest): (Vec<_>, Vec<_>) =
             ranked.into_iter().partition(|(_, at)| kept.contains(at));
-        // What is only about the other side never goes first.
-        first.sort_by_key(|(_, at)| !best_of_names.contains(at) || other_side(*at));
+        // An answer that is too long is cut from the end. What is only about the other side never
+        // goes first.
+        first.sort_by_key(|(_, at)| {
+            if best_of_names.contains(at) && !other_side(*at) {
+                0
+            } else if robloxs.contains(at) {
+                1
+            } else {
+                2
+            }
+        });
         first.extend(rest);
         first
     }
@@ -701,12 +716,14 @@ impl Index {
                     continue;
                 };
                 if self.vocabulary.get(&both).copied().unwrap_or(0) >= WRITTEN_AS_ONE {
-                    as_one.push(both);
+                    // `Set up` can be two words, and `plug-in` or `tool box` are one.
+                    let little = SECOND_HALF.contains(&&*last.to_lowercase());
+                    as_one.push((both, hyphens.contains(&second) || !little));
                 }
             }
             let mut shares = self.shares(&self.forms(piece))?;
-            for both in as_one {
-                shares = self.either(shares, self.shares(&[both])?);
+            for (both, is_one) in as_one {
+                shares = self.either(shares, self.shares(&[both])?, is_one);
             }
             if shares.by_passage.is_empty() {
                 let known = self.vocabulary.iter();
@@ -779,15 +796,17 @@ impl Index {
     }
 
     /// The passages with a word, or with it and its neighbour written as one: `plug` or `plugin`.
-    /// A word that was asked always counts, and neither counts more only for being the rarer one.
-    fn either(&self, asked: Shares, as_one: Shares) -> Shares {
+    /// A word that was asked always counts. Unless they are most likely one word, that doesn't count
+    /// more for being the rarer one.
+    fn either(&self, asked: Shares, as_one: Shares, is_one: bool) -> Shares {
         let mut both = Shares {
             forms: asked.forms,
             by_passage: HashMap::new(),
             ..as_one
         };
         both.forms.extend(as_one.forms);
-        let weights = [asked.weight, as_one.weight];
+        let of_one = if is_one { 1.0 } else { as_one.weight };
+        let weights = [asked.weight, of_one];
         for (of, weight) in [asked.by_passage, as_one.by_passage].iter().zip(weights) {
             for (at, share) in of {
                 let none = Share {
@@ -807,24 +826,35 @@ impl Index {
     }
 
     /// Whether Roblox's pages write `first` and `second` as a name inside a sentence, such as
-    /// `with Open Cloud`. What the community writes doesn't count: it could take an API's name away.
-    pub fn is_a_name(&self, first: &str, second: &str) -> Result<bool> {
+    /// `with Open Cloud`. What the community writes doesn't count: it could take an API's name
+    /// away. Nor is a name of something that begins with a word such as `the` or `new`.
+    pub fn is_a_name(&self, first: &str, second: &str, with_a_type: bool) -> Result<bool> {
+        if is_ignored(first) && !HALF_A_NAME.contains(&&*first.to_lowercase()) {
+            return Ok(false);
+        }
+        let small = [first.to_lowercase(), second.to_lowercase()];
         let read = || -> rusqlite::Result<bool> {
             let phrase = format!("\"{first} {second}\"");
             let mut read = self.db.prepare("SELECT rowid FROM f WHERE f MATCH ?1")?;
             let mut rows = read.query([phrase])?;
-            let mut pages = HashSet::new();
+            let (mut pages, mut in_small) = (HashSet::new(), HashSet::new());
             while let Some(row) = rows.next()? {
                 let at = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
                 let passage = &self.passages[at];
-                if passage.words == "roblox" && names_it(&passage.text, first, second) {
-                    pages.insert(passage.spot.page());
+                if passage.words != "roblox" {
+                    continue;
                 }
-                if pages.len() == WRITTEN_AS_A_NAME {
-                    return Ok(true);
+                if names_it(&passage.text, first, second) {
+                    pages.insert(passage.spot.page());
+                } else if with_a_type && names_it(&passage.text, &small[0], &small[1]) {
+                    in_small.insert(passage.spot.page());
                 }
             }
-            Ok(false)
+            Ok(if with_a_type {
+                pages.len() >= WITH_A_TYPE && pages.len() > in_small.len()
+            } else {
+                pages.len() >= WRITTEN_AS_A_NAME
+            })
         };
         read().map_err(unreadable)
     }
@@ -838,10 +868,10 @@ impl Index {
         for pair in rows.windows(2) {
             let mut close = Vec::new();
             for one in &pair[0].forms {
-                let others = pair[1].forms.iter().filter(|other| *other != one);
-                close.extend(
-                    others.map(|other| format!("NEAR(\"{one}\" \"{other}\", {WORDS_APART})")),
-                );
+                // Both words written as one stand together too: it is a form of each.
+                for other in &pair[1].forms {
+                    close.push(format!("NEAR(\"{one}\" \"{other}\", {WORDS_APART})"));
+                }
             }
             if close.is_empty() {
                 continue;
@@ -1054,6 +1084,98 @@ fn read_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An index of these texts, all Roblox's, and `more` about cranes.
+    fn index(texts: &[&str], more: usize) -> Index {
+        let texts = texts.iter().map(|text| (*text).to_string());
+        let more = (0..more).map(|n| format!("Crane {n} lifts crates."));
+        let passages: Vec<Passage> = texts
+            .chain(more)
+            .map(|text| Passage {
+                spot: Spot::Finding(0),
+                words: "roblox".into(),
+                title: Vec::new(),
+                text,
+            })
+            .collect();
+        let mut vocabulary = HashMap::new();
+        let db = Connection::open_in_memory().unwrap();
+        fill(&db, &passages, &mut vocabulary).unwrap();
+        Index {
+            db,
+            passages,
+            entries: HashMap::new(),
+            titles: Vec::new(),
+            vocabulary,
+        }
+    }
+
+    /// How well text 0 fits the first word of `question`, whose word is as rare as texts with it or
+    /// `both` are.
+    fn fits(index: &Index, question: &str, alone: &str, both: &str) -> [f64; 3] {
+        let rows = index.rows(question, &mut Hits::default()).unwrap();
+        let of = |word: &str| index.shares(&[word.to_string()]).unwrap();
+        let (alone, both) = (of(alone), of(both));
+        let there: HashSet<&usize> = alone
+            .by_passage
+            .keys()
+            .chain(both.by_passage.keys())
+            .collect();
+        assert!(alone.weight > 1.0 && both.weight > 1.0);
+        let weight = index.rarity(there.len());
+        assert!((rows[0].weight - weight).abs() < 1e-9, "{question}");
+        [
+            rows[0].by_passage[&0].rank,
+            both.by_passage[&0].rank * weight,
+            both.weight,
+        ]
+    }
+
+    /// `Barrel head` most likely is `barrelhead`, and so is `lock-in` a `lockin`: what has that fits
+    /// as well as it can. `Lock in` can be two words.
+    #[test]
+    fn two_words_that_are_written_as_one_are_that_word() {
+        let heads = [
+            "A barrelhead dries.",
+            "A barrelhead leaks.",
+            "One barrelhead.",
+        ];
+        let barrels = ["The barrel is here.", "A barrel leaks."];
+        let of_barrels = index(&[&heads[..], &barrels[..]].concat(), 60);
+        let locks = [
+            "A lockin holds.",
+            "A lockin leaks.",
+            "One lockin.",
+            "Lock it.",
+        ];
+        let of_locks = index(&locks, 60);
+        for (index, question, alone, both, is_one) in [
+            (&of_barrels, "barrel head", "barrel", "barrelhead", true),
+            (&of_barrels, "barrel-head", "barrel", "barrelhead", true),
+            (&of_locks, "lock-in", "lock", "lockin", true),
+            (&of_locks, "lock in", "lock", "lockin", false),
+        ] {
+            let [rank, whole, weight] = fits(index, question, alone, both);
+            let wanted = if is_one { whole } else { whole / weight };
+            assert!((rank - wanted).abs() < 1e-9, "{question}: {rank}, {wanted}");
+        }
+    }
+
+    /// Nothing stands closer together than two words written as one.
+    #[test]
+    fn two_words_written_as_one_stand_together() {
+        let texts = [
+            "A barrelhead dries.",
+            "A barrel head.",
+            &format!("A barrel. {} A head.", "It leaks. ".repeat(20)),
+            "One barrelhead.",
+            "The barrelhead.",
+        ];
+        let index = index(&texts, 60);
+        let rows = index.rows("barrel head", &mut Hits::default()).unwrap();
+        let together = index.together(&rows).unwrap();
+        assert_eq!(together.keys().copied().collect::<Vec<_>>(), [0, 1, 3, 4]);
+    }
 
     #[test]
     fn a_page_is_cut_at_headings_but_not_in_code() {
