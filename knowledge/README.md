@@ -187,7 +187,7 @@ Once per computer, outside every project and repository:
 | Windows | `%LOCALAPPDATA%\BetterStudio\knowledge` |
 | Linux | `$XDG_DATA_HOME/betterstudio/knowledge`, or `~/.local/share/betterstudio/knowledge` |
 
-`BETTERSTUDIO_KNOWLEDGE_DIR` moves it. It must be new or empty: a folder with anything in it that BetterStudio didn't put there is refused before anything changes. So is a folder inside a Git repository or a BetterStudio project.
+`BETTERSTUDIO_KNOWLEDGE_DIR` moves it. It must be new or empty: a folder with anything in it that BetterStudio didn't put there is refused before anything changes. So is a folder inside a Git repository (a home folder that is one included) or a BetterStudio project, and a path with `..` after a folder that does not exist. The `.betterstudio` folder in your home folder, where your approvals are kept, does not make it a project.
 
 A fetch builds a new snapshot beside the one in use and switches to it in one step at the end. If it stops for any reason, the old one keeps working, and the next fetch clears up what it left. Two fetches at once: the second is refused.
 
