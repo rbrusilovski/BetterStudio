@@ -79,10 +79,7 @@ jobs:
         run: |
           run() { cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 "$@" < /dev/null || true; }
           export BETTERSTUDIO_TEST_BLENDER='C:\Program Files\Blender Foundation\Blender 5.3\blender.exe'
-          echo "=== off"; run real_ | tee off
-          export TEMP_ENDPOINT=$(grep -o 'ncalrpc:[^,]*' off | grep -o 'LRPC-[0-9a-f]*' | head -1)
-          echo "endpoint $TEMP_ENDPOINT"
           echo "=== usual place"; run
-          export BETTERSTUDIO_TEST_NO_PROFILE='C:\noprofile.txt'
-          echo "=== no profile"; run trial_windows_with_a_less
-          cat /c/noprofile.txt
+          mkdir /c/noprofile
+          echo "=== no profile"; run trial_
+          cat /c/noprofile/said.txt

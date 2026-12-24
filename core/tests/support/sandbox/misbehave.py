@@ -659,7 +659,7 @@ def TEMPORARY():
             found["pipe " + pipe] = kind(error)
     sched, ndr = uuid.UUID("86d35949-83c9-4044-b424-db363231fd0c"), uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")
     wmi_like = uuid.UUID("e1af8308-5d1f-11c9-91a4-08002b14a0fa")  # the endpoint mapper itself
-    known = os.environ.get("TEMP_ENDPOINT")
+    known = "ubpmtaskhostchannel"
     found["given endpoint"] = known
     for name, which, version, end in (("scheduler", sched, 1, None), ("scheduler told", sched, 1, known), ("mapper", wmi_like, 3, "epmapper")):
         for way in ("ncalrpc", "ncacn_np"):
