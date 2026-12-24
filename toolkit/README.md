@@ -84,12 +84,12 @@ A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,
 |---|---|
 | `{ "on": true }` | Blender was in a sandbox, and a check from inside showed that it holds. No system has this yet |
 | `{ "on": false, "reason": "not_on_this_system" }` | There was none. A warning says what that means |
-| `{ "on": false, "reason": "not_confirmed" }` | It was started in one, but the check got through or never said anything. Only ever in an error |
+| `{ "on": false, "reason": "not_confirmed" }` | It was started in one, but something got through it, or nothing shows that it held. Only ever in an error |
 
 An answer made without the sandbox is never given again for a run with it. What is ready for macOS and Windows, and tested with stand-ins:
 
 - **It can't be turned off.** Which sandbox a system has is decided in `src/blender/sandbox/`, with a file for each system. No input, project file, setting or environment variable has a say.
-- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). If Blender ends before it said anything, that is `sandbox_not_confirmed`, and the file isn't to blame.
+- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). The script prints what it found, because Blender can't take that back once it has opened the file. If its word doesn't come through, that is `sandbox_not_confirmed`. That says nothing of the file: it may have broken Blender.
 - **If it can't start, Blender doesn't run** (`capability_unavailable`, `sandbox_not_started`). The message says why and what to do.
 
 **What Blender leaves in its folder is taken for a trap.** BetterStudio itself is in no sandbox, so it follows no link there, neither to read the result nor to delete the folder. It reads only an ordinary file with no second name, up to its limit, and never waits for a pipe. Even so, a broken Blender can give a false answer.
@@ -103,7 +103,7 @@ A Blender, or a saved choice, inside the project folder is refused. `details.rea
 
 A Blender that breaks down gives `blender_crashed`. Running the same file again won't help then.
 
-The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
+The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if a file has broken Blender and Blender then made its folder one that can't be deleted; nobody is told. They also stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
 
 ### `asset.import` and `asset.check`
 

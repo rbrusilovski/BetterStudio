@@ -28,7 +28,8 @@ pub(super) fn read(folder: &Path, name: &str, most: u64) -> io::Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Deletes `folder` with all that is in it. What can't be deleted stays, and the rest goes.
+/// Deletes `folder` with all that is in it. What can't be deleted stays, and the rest goes. Whatever ran
+/// there can see to it that something can't: with a folder that its owner may not open, for example.
 pub(super) fn remove(folder: &Path) -> io::Result<()> {
     system::remove(folder)
 }

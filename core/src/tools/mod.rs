@@ -57,7 +57,7 @@ use betterstudio_protocol::{
     SideEffects, TOOL_ANSWER_BYTES, ToolFact, ToolFacts, ToolLimits, Warning,
 };
 use betterstudio_toolkit::blender::Script;
-use betterstudio_toolkit::blender::sandbox::{NotStarted, SandboxLabel};
+use betterstudio_toolkit::blender::sandbox::{Checked, NotStarted, SandboxLabel};
 use betterstudio_toolkit::process::{self, Ended, Finished, Limits, Over, STOP_TIME, Stop};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -330,8 +330,9 @@ impl ToolRun<'_> {
     ///
     /// Besides the errors of [`ToolRun::program`], it is `capability_unavailable` (`sandbox_not_started`)
     /// if this system has a sandbox that can't be started: then Blender isn't either. It is `internal` if
-    /// the check from inside got through the sandbox (`sandbox_open`) or never said that it holds
-    /// (`sandbox_not_confirmed`). None of these three is ever the file's fault, because nothing opened it.
+    /// something got through the sandbox (`sandbox_open`) or nothing shows that it held
+    /// (`sandbox_not_confirmed`). Either can be the file's doing, except when the check from inside got
+    /// through: that ends Blender before it opens the file. The message says which.
     fn blender(&self, blender: &Found, script: &Script) -> Result<SandboxLabel, OperationError> {
         let name = self.info.name;
         let limits = self.limits(PROGRAM_MEMORY, PROGRAM_OUTPUT_BYTES);
@@ -361,35 +362,44 @@ impl ToolRun<'_> {
         if ran.sandbox != SandboxLabel::NOT_CONFIRMED {
             return ended.map(|_| ran.sandbox);
         }
-        if !ran.got_through.is_empty() {
+        if let Some(Checked::GotThrough {
+            what,
+            before_the_file,
+        }) = ran.checked
+        {
+            let when = if before_the_file {
+                "So Blender was ended before it opened any file"
+            } else {
+                "That was seen only after Blender had ended, so the file may have done it. Nothing of this \
+                 run is used. If the file is from a stranger, don't open it"
+            };
             let mut err = failure(
                 ErrorCode::Internal,
                 format!(
-                    "the sandbox around Blender doesn't hold on this computer: the check inside it \
-                     could {}. So Blender was ended before it opened any file. Running it again won't \
-                     help. Tell the person: BetterStudio needs a fix, perhaps because the system was \
-                     updated",
-                    ran.got_through.join(" and ")
+                    "the sandbox around Blender doesn't hold on this computer: what ran in it could {}. \
+                     {when}. Running it again won't help. Tell the person: BetterStudio needs a fix, \
+                     perhaps because the system was updated",
+                    what.join(" and ")
                 ),
-                json!({ "reason": "sandbox_open", "got_through": ran.got_through }),
+                json!({ "reason": "sandbox_open", "got_through": what }),
             );
             err.details.as_mut().expect("it has some")["all_gone"] = json!(self.all_gone.get());
             return Err(err);
         }
-        let (said, mut details) = match ended {
-            // Stopped, or ended by something else: that is why it never came to the check.
+        let mut details = match ended {
+            // Stopped, or ended by something else: that can be why the check said nothing.
             Err(err) if ended_early(&err) || err.retriable => return Err(err),
-            Err(err) => (err.message, err.details.unwrap_or_default()),
-            Ok(_) => ("it ended as if all was well".into(), json!({})),
+            // Its message can hold Blender's own words.
+            Err(err) => err.details.unwrap_or_default(),
+            Ok(_) => json!({}),
         };
         details["reason"] = json!("sandbox_not_confirmed");
         Err(failure(
             ErrorCode::Internal,
-            format!(
-                "Blender ended before it showed that its sandbox holds, so it opened no file and the \
-                 file isn't to blame. The sandbox may keep something from it that this Blender needs. \
-                 Tell the person: BetterStudio may need a fix for this Blender or this system ({said})"
-            ),
+            "nothing shows that the sandbox around Blender held, so nothing of this run is used. The sandbox \
+             may keep something from Blender that it needs, or the file may have broken Blender. If the file \
+             is from a stranger, don't open it. If this happens with other files too, tell the person: \
+             BetterStudio may need a fix for this Blender or this system".into(),
             details,
         ))
     }
@@ -548,7 +558,7 @@ fn ended_early(err: &OperationError) -> bool {
     matches!(err.code, ErrorCode::Timeout | ErrorCode::Cancelled)
 }
 
-/// Whether [`ToolRun::blender`] failed before Blender opened any file, because of its sandbox.
+/// Whether [`ToolRun::blender`] failed because of the sandbox, and so has said all there is to say.
 fn is_about_the_sandbox(err: &OperationError) -> bool {
     let reason = err.details.as_ref().map(|details| &details["reason"]);
     let reason = reason.and_then(Value::as_str).unwrap_or_default();
@@ -824,7 +834,8 @@ impl ChangeGate {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Adds `details.sandbox` to the errors of a run in which Blender was started on a file.
+    /// Adds `details.sandbox` to the errors of a run in which Blender was started on a file, and the
+    /// warning if it had no sandbox: whoever gives an error in the run's place knows of neither.
     pub(crate) fn label_errors(&self, result: &mut OperationResult) {
         let Some(sandbox) = self.sandbox() else {
             return;
@@ -835,6 +846,13 @@ impl ChangeGate {
             if let Some(details) = details.as_object_mut() {
                 details.insert("sandbox".into(), json!(sandbox));
             }
+        }
+        let warns = warning(NO_SANDBOX);
+        if !result.errors.is_empty()
+            && sandbox == SandboxLabel::NOT_ON_THIS_SYSTEM
+            && !result.warnings.contains(&warns)
+        {
+            result.warnings.insert(0, warns);
         }
     }
 

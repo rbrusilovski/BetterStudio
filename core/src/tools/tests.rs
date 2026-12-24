@@ -839,7 +839,11 @@ fn an_error_says_which_sandbox_blender_ran_in_whoever_gives_it() {
         world.dispatcher.given_up(call, &Stop::default())
     };
     let details = |result: &OperationResult| result.errors[0].details.clone().unwrap();
-    assert_eq!(details(&given_up(None)).get("sandbox"), None);
+    let without = given_up(None);
+    assert_eq!(details(&without).get("sandbox"), None);
+    assert_eq!(without.warnings, []);
+    let without = given_up(Some(SandboxLabel::NOT_ON_THIS_SYSTEM));
+    assert_eq!(without.warnings, [warning(NO_SANDBOX)]);
     let mut result = given_up(Some(SandboxLabel::NOT_CONFIRMED));
     let label = json!({ "on": false, "reason": "not_confirmed" });
     assert_eq!(details(&result)["sandbox"], label);

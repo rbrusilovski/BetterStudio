@@ -173,7 +173,7 @@ const SCRIPTS: [(&str, Uses); 2] = [
 const CHECK_SCRIPT: &str = "toolkit/src/blender/sandbox/check.py";
 
 const CHECK_USES: Uses = &[
-    ("json", &["dump", "load"]),
+    ("json", &["load"]),
     ("os", &["path.abspath", "path.dirname", "path.join"]),
     ("socket", &["create_connection"]),
 ];
@@ -652,6 +652,8 @@ fn the_scripts_in_blender_only_measure() {
     for part in parts() {
         files(&part, ".py", &mut scripts);
     }
+    // A disk lists them in any order.
+    scripts.sort();
     let paths: Vec<String> = scripts.iter().map(|path| from_root(path)).collect();
     let known = SCRIPTS.map(|(path, _)| path);
     assert_eq!(paths, known, "look at what a new one does");
@@ -671,14 +673,38 @@ fn the_scripts_in_blender_only_measure() {
         .flat_map(|(_, code)| names_after(code, "blender::script("))
         .collect();
     assert_eq!(given, ["MESH_INSPECT"], "look at what a new script does");
-    let starts = rust
-        .iter()
-        .find(|(path, _)| path == "toolkit/src/blender/mod.rs");
-    let (_, starts) = starts.unwrap();
+    let read = |wanted: &str| &rust.iter().find(|(path, _)| path == wanted).unwrap().1;
+    let starts = read("toolkit/src/blender/mod.rs");
     assert!(starts.contains("const MESH_INSPECT: &str = include_str!(\"mesh_inspect.py\");"));
-    let mut told = names_in_quotes(starts);
-    told.retain(|text| text.starts_with("--"));
-    let told: BTreeSet<&str> = told.into_iter().collect();
+    // The check's text comes from its file, and nothing else is run in its place.
+    let sandbox = read("toolkit/src/blender/sandbox/mod.rs");
+    for once in [
+        "const CHECK: &str = include_str!(\"check.py\");",
+        "const CHECK_SCRIPT: &str = \"check.py\";",
+        "fs::write(folder.join(CHECK_SCRIPT), CHECK)?;",
+    ] {
+        assert_eq!(sandbox.matches(once).count(), 1, "{once}");
+    }
+    let mentions = |code: &str, name| {
+        let words = code.split(|c: char| !c.is_alphanumeric() && c != '_');
+        words.filter(|word| *word == name).count()
+    };
+    assert_eq!(mentions(sandbox, "CHECK"), 2);
+    assert_eq!(mentions(sandbox, "CHECK_SCRIPT"), 2);
+    assert_eq!(mentions(starts, "CHECK_SCRIPT"), 1);
+    // All that has to do with Blender, the systems' own sandboxes too.
+    let blender = (rust.iter()).filter(|(path, _)| path.starts_with("toolkit/src/blender/"));
+    let named: Vec<&str> = blender
+        .flat_map(|(_, code)| names_in_quotes(code))
+        .collect();
+    let python: BTreeSet<&str> = (named.iter().copied())
+        .filter(|text| text.ends_with(".py"))
+        .collect();
+    let known = ["check.py", "mesh_inspect.py", "script.py"];
+    assert_eq!(python, known.into(), "look at what a new one does");
+    let told: BTreeSet<&str> = (named.into_iter())
+        .filter(|text| text.starts_with("--"))
+        .collect();
     assert_eq!(told, BLENDER_OPTIONS.into(), "look at what a new one does");
 }
 

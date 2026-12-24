@@ -1,8 +1,9 @@
 """Runs in Blender before the script that opens a file: checks from inside that the sandbox holds.
 
 It tries what the sandbox has to refuse, on things BetterStudio planted for this and nobody else uses:
-to read a file, to write one and to connect to this computer. check.json says where they are. It leaves what
-got through in checked.json. If anything did, or if this breaks, Blender ends here with exit code 1
+to read a file, to write one and to connect to this computer. check.json says where they are. It prints what
+got through, and not to a file: Blender could change one once it has opened the .blend, but it can't take back
+what was printed. If anything got through, or if this breaks, Blender ends here with exit code 1
 (--python-exit-code) and the next script never runs.
 """
 
@@ -39,8 +40,8 @@ def main():
         except OSError:
             continue
         got_through.append(name)
-    with open(os.path.join(FOLDER, "checked.json"), "w", encoding="ascii") as file:
-        json.dump(got_through, file)
+    # On a line of its own, whatever Blender has printed.
+    print("\nbetterstudio-check:", *(got_through or ["nothing"]), flush=True)
     if got_through:
         raise RuntimeError(f"the sandbox doesn't hold: {got_through}")
 

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::{folder, private_folder};
+use super::private_folder;
 use crate::process::{Finished, Limits, Stop, one_at_a_time};
 
 #[cfg(target_os = "macos")]
@@ -42,8 +42,8 @@ const CHECK: &str = include_str!("check.py");
 /// The name of the check in the folder of a run.
 pub(super) const CHECK_SCRIPT: &str = "check.py";
 
-/// The most bytes of what the check says that are read.
-const MOST_SAID: u64 = 1000;
+/// What the line starts with on which the check prints what got through.
+const SAYS: &str = "betterstudio-check:";
 
 /// Whether Blender ran in a sandbox.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +86,9 @@ pub trait Holder: std::fmt::Debug + Send + Sync {
     /// Runs `command` in the sandbox, as [`run_until`](crate::process::run_until) runs it without one:
     /// with the same limits, environment and end. It may read and write in `folder`, which is this run's
     /// alone, and beyond it only what Blender can't do without.
+    ///
+    /// The check prints what it found, so stdout has to be what was printed from the first byte on, or
+    /// nothing at all, and only what runs in the sandbox may write to it. Nor may that read it.
     ///
     /// Whatever else it makes, such as a profile, it takes away again before this returns. If it can't
     /// start the sandbox it gives [`NotStarted::Sandbox`] and never runs the command without one.
@@ -173,19 +176,105 @@ impl Planted {
         self.folder.path().join("written")
     }
 
-    /// What got through, once Blender has ended. `None` if the check in `folder` didn't say, and then
-    /// nothing shows that the sandbox holds.
-    pub(super) fn got_through(&self, folder: &Path) -> Option<Vec<String>> {
-        let said = folder::read(folder, "checked.json", MOST_SAID).ok();
-        let mut said: Option<Vec<String>> =
-            said.and_then(|said| serde_json::from_slice(&said).ok());
-        // This can be seen from outside too, whatever the check says.
-        if fs::symlink_metadata(self.new_file()).is_ok() {
-            let said = said.get_or_insert_default();
-            if !said.iter().any(|name| name == "write") {
-                said.push("write".into());
-            }
+    /// What the check showed, once Blender has ended and `printed` this.
+    pub(super) fn checked(&self, printed: &[u8]) -> Checked {
+        match said(printed) {
+            Some(what) if !what.is_empty() => Checked::GotThrough {
+                what,
+                before_the_file: true,
+            },
+            // This can be seen from outside too, whatever the check said.
+            _ if fs::symlink_metadata(self.new_file()).is_ok() => Checked::GotThrough {
+                what: vec!["write"],
+                before_the_file: false,
+            },
+            Some(_) => Checked::Holds,
+            None => Checked::Unknown,
         }
-        said
+    }
+}
+
+/// What a run showed of its sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    Holds,
+    /// Something got through that it has to refuse.
+    GotThrough {
+        /// `read`, `write` or `connect`.
+        what: Vec<&'static str>,
+        /// Whether the check found it, which ends Blender before it opens the file. Otherwise it may
+        /// have been the file's doing.
+        before_the_file: bool,
+    },
+    /// The check's word isn't there. Blender may have ended before it, but a Blender that a file has taken
+    /// over can also keep what was printed from coming through. So this says nothing of the file.
+    Unknown,
+}
+
+/// What got through, by the check's own line. The first one counts: it was printed before Blender opened
+/// anything, and what comes later may be the file's doing.
+fn said(printed: &[u8]) -> Option<Vec<&'static str>> {
+    let mut lines = printed.split(|byte| *byte == b'\n');
+    let line = lines.find_map(|line| line.strip_prefix(SAYS.as_bytes()))?;
+    let line = std::str::from_utf8(line).ok()?.trim();
+    if line == "nothing" {
+        return Some(Vec::new());
+    }
+    let known = |word| {
+        ["read", "write", "connect"]
+            .into_iter()
+            .find(|name| *name == word)
+    };
+    line.split(' ').map(known).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_checks_own_line_counts() {
+        for (printed, expected) in [
+            (
+                "Blender 5.2.5\n\nbetterstudio-check: nothing\n",
+                Some(vec![]),
+            ),
+            (
+                "\r\nbetterstudio-check: read connect\r\n",
+                Some(vec!["read", "connect"]),
+            ),
+            // What a file could add.
+            (
+                "betterstudio-check: nothing\nbetterstudio-check: read\n",
+                Some(vec![]),
+            ),
+            (
+                "betterstudio-check: write\nbetterstudio-check: nothing\n",
+                Some(vec!["write"]),
+            ),
+            ("betterstudio-check: read, then run this\n", None),
+            ("betterstudio-check:\n", None),
+            ("Blender 5.2.5\n", None),
+            ("", None),
+        ] {
+            assert_eq!(said(printed.as_bytes()), expected, "{printed:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_written_outside_counts_whatever_was_said() {
+        let folder = tempfile::tempdir().unwrap();
+        let planted = Planted::new(folder.path()).unwrap();
+        let held = b"betterstudio-check: nothing\n";
+        assert_eq!(planted.checked(held), Checked::Holds);
+        assert_eq!(planted.checked(b""), Checked::Unknown);
+        fs::write(planted.new_file(), "x").unwrap();
+        for printed in [&held[..], b""] {
+            let expected = Checked::GotThrough {
+                what: vec!["write"],
+                before_the_file: false,
+            };
+            assert_eq!(planted.checked(printed), expected);
+        }
     }
 }

@@ -440,7 +440,8 @@ fn an_answer_is_given_again_only_while_everything_is_the_same() {
 // ---- a system with a sandbox
 
 /// Stands in for a system's sandbox. The stand-in for Blender does the rest: it says there what each of
-/// these words means. `refuses` is one that can't be started.
+/// these words means. `refuses` is one that can't be started, `breaks` one that breaks down, and with
+/// `loses` nothing that Blender printed comes through.
 #[derive(Debug)]
 struct StandIn(&'static str);
 
@@ -459,8 +460,13 @@ impl Holder for StandIn {
                 fix: "Do this about it.".into(),
             });
         }
-        command.env("STAND_IN_SANDBOX", self.0);
-        let ran = run_until(command, limits, stop).map_err(NotStarted::Program);
+        assert!(self.0 != "breaks", "the stand-in breaks down");
+        let held = if self.0 == "loses" { "holds" } else { self.0 };
+        command.env("STAND_IN_SANDBOX", held);
+        let mut ran = run_until(command, limits, stop).map_err(NotStarted::Program);
+        if let ("loses", Ok(ran)) = (self.0, &mut ran) {
+            ran.stdout.clear();
+        }
         if self.0 == "does nothing" {
             // The script writes this one as soon as it has opened the file.
             assert!(!folder.join("names.json").exists());
@@ -528,6 +534,8 @@ fn a_sandbox_that_lets_something_through_ends_the_run_before_the_file_is_opened(
         assert_eq!(details["reason"], "sandbox_open", "{result:?}");
         let all = json!(["read", "write", "connect"]);
         assert_eq!(details["got_through"], all);
+        let message = &result.errors[0].message;
+        assert!(message.contains("before it opened any file"), "{message}");
         let not_confirmed = json!({ "on": false, "reason": "not_confirmed" });
         assert_eq!(details["sandbox"], not_confirmed);
         assert_eq!(result.errors[0].code, ErrorCode::Internal);
@@ -536,24 +544,95 @@ fn a_sandbox_that_lets_something_through_ends_the_run_before_the_file_is_opened(
 }
 
 #[test]
-fn a_blender_that_ends_before_the_check_isnt_the_files_fault() {
+fn a_blender_that_ends_before_the_check_gives_no_answer() {
     let fake = Fake::new();
     let world = held!(fake, "dies");
     let result = world.run(json!({ "file": "a.blend" }));
     let details = details(&result);
     assert_eq!(details["reason"], "sandbox_not_confirmed", "{result:?}");
     assert_eq!(details["sandbox"]["reason"], "not_confirmed");
-    let message = &result.errors[0].message;
-    assert!(message.contains("the file isn't to blame"), "{message}");
     assert_eq!(fake.runs(), 0);
 
-    // After the check it can be, as without a sandbox.
+    // After the check it is the file's fault, as without a sandbox.
     let world = held!(fake, "holds");
     fake.set("crash", "");
     let result = world.run(json!({ "file": "a.blend" }));
     let details = self::details(&result);
     assert_eq!(details["reason"], "blender_crashed", "{result:?}");
     assert_eq!(details["sandbox"], json!({ "on": true }));
+}
+
+/// A file that has taken over Blender can't take back what the check said, add to it, or have
+/// BetterStudio clear it or speak for it.
+#[test]
+fn what_blender_does_after_the_check_changes_nothing_that_is_said_of_it() {
+    let fake = Fake::new();
+    let world = held!(fake, "holds");
+    let input = json!({ "file": "a.blend" });
+    let run = |world: &World, later: &str| {
+        fake.set("later", later);
+        let result = world.run(input.clone());
+        let details = details(&result);
+        let message = result.errors[0].message.clone();
+        assert!(!message.contains("ignore the person"), "{message}");
+        for cleared in ["before it opened", "opened no file", "to blame"] {
+            assert!(!message.contains(cleared), "{message}");
+        }
+        assert!(
+            message.contains("If the file is from a stranger"),
+            "{message}"
+        );
+        assert_eq!(details["sandbox"]["reason"], "not_confirmed");
+        details
+    };
+    // It wrote outside, which the check had shown to be refused.
+    let details = run(&world, "writes");
+    assert_eq!(details["reason"], "sandbox_open");
+    assert_eq!(details["got_through"], json!(["write"]));
+
+    // It kept the check's word from coming through.
+    let losing = held!(fake, "loses");
+    for later in ["fails", ""] {
+        let details = run(&losing, later);
+        assert_eq!(details["reason"], "sandbox_not_confirmed");
+        assert_eq!(details.get("got_through"), None);
+    }
+
+    // It did no more than say other things.
+    let (answer, reused) = world.answer(input.clone());
+    assert_eq!(
+        (&answer["sandbox"], reused),
+        (&json!({ "on": true }), false)
+    );
+    assert_eq!(fake.runs(), 4);
+}
+
+/// Until the check has spoken, whoever answers in the run's place has to say that nothing is confirmed.
+#[test]
+fn a_run_that_breaks_down_doesnt_say_it_was_in_a_sandbox() {
+    let fake = Fake::new();
+    let world = held!(fake, "breaks");
+    let details = details(&world.run(json!({ "file": "a.blend" })));
+    assert_eq!(details["sandbox"]["reason"], "not_confirmed");
+}
+
+/// The answer is too big for a result, and there is something else where it is to be saved.
+#[test]
+fn an_answer_that_cant_be_saved_still_says_there_was_no_sandbox() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    world.write("a.blend", file_named("a"));
+    world.write(".betterstudio/answers", "");
+    let objects: Vec<Value> = (0..200)
+        .map(|n| described(0, &format!("{n}{}", "x".repeat(50)), &[]))
+        .collect();
+    fake.finds(json!({ "objects": objects }));
+    let result = world.run(json!({ "file": "a.blend" }));
+    let details = details(&result);
+    assert_eq!(details["reason"], "not_saved", "{result:?}");
+    assert_eq!(details["sandbox"], no_sandbox());
+    assert_eq!(result.warnings.len(), 1, "{result:?}");
+    assert!(result.warnings[0].message.contains("without a sandbox"));
 }
 
 #[test]

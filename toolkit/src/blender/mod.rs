@@ -26,7 +26,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::process::{self, Finished, Limits, Stop};
-use sandbox::{NotStarted, Planted, Sandbox, SandboxLabel};
+use sandbox::{Checked, NotStarted, Planted, Sandbox, SandboxLabel};
 
 mod folder;
 pub mod sandbox;
@@ -183,6 +183,7 @@ pub fn parse_version(said: &[u8]) -> Option<Version> {
 
 /// One run of a script in Blender: a private folder that holds the script, what it is asked, the
 /// files it is to read and what it found. The folder goes when this is dropped, with anything Blender left in it.
+/// It stays if a Blender that a file has taken over made it one that can't be deleted.
 #[derive(Debug)]
 pub struct Script {
     folder: TempDir,
@@ -191,7 +192,6 @@ pub struct Script {
 impl Drop for Script {
     fn drop(&mut self) {
         self.folder.disable_cleanup(true);
-        // What can't be deleted stays in the person's temporary folder.
         let _ = folder::remove(self.folder.path());
     }
 }
@@ -202,8 +202,8 @@ pub struct Ran {
     pub finished: Finished,
     /// Whether it was in a sandbox. With [`SandboxLabel::NOT_CONFIRMED`] nothing it left counts.
     pub sandbox: SandboxLabel,
-    /// What the check from inside could do that the sandbox has to refuse: `read`, `write` or `connect`.
-    pub got_through: Vec<String>,
+    /// What was seen of the sandbox. `None` when there was none.
+    pub checked: Option<Checked>,
 }
 
 /// A new folder that nobody else may read, for copies of a person's files. It goes when it is dropped.
@@ -257,7 +257,7 @@ impl Script {
             return Ok(Ran {
                 finished: finished.map_err(NotStarted::Program)?,
                 sandbox: SandboxLabel::NOT_ON_THIS_SYSTEM,
-                got_through: Vec::new(),
+                checked: None,
             });
         };
         let planted = Planted::new(folder).map_err(|err| NotStarted::Sandbox {
@@ -266,16 +266,15 @@ impl Script {
         })?;
         let command = self.starts(program, &[sandbox::CHECK_SCRIPT, SCRIPT]);
         let finished = holder.run(command, folder, limits, stop)?;
-        let got_through = planted.got_through(folder);
-        let holds = got_through.as_ref().is_some_and(Vec::is_empty);
+        let checked = planted.checked(&finished.stdout);
         Ok(Ran {
             finished,
-            sandbox: if holds {
+            sandbox: if checked == Checked::Holds {
                 SandboxLabel::ON
             } else {
                 SandboxLabel::NOT_CONFIRMED
             },
-            got_through: got_through.unwrap_or_default(),
+            checked: Some(checked),
         })
     }
 
