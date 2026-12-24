@@ -1313,7 +1313,7 @@ fn many_short_fields_and_entries_are_left_out_too() {
     );
 
     // Entries that are long whatever is left out of them.
-    let name = format!("V{}", "A".repeat(90));
+    let name = format!("V{}", "A".repeat(42));
     let text = format!(
         "name: {name}\ntype: class\nproperties:\n{}",
         format!("  - name: {name}.GO\n    summary: Turns.\n").repeat(20)

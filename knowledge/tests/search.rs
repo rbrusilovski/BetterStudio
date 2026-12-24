@@ -1094,7 +1094,7 @@ fn no_lack_of_room_reads_as_nothing_found() {
     let names = ["SPINDLES", "BOBBINSS", "SPROCKET", "FLYWHEEL", "GEARBOXX"];
     let classes: Vec<(String, String)> = (0..30)
         .map(|n| {
-            let class = format!("Z{n:02}{}", "Q".repeat(80));
+            let class = format!("Z{n:02}{}", "Q".repeat(36));
             let members = names.map(|name| format!("  - name: {class}.{name}\n"));
             let text = format!(
                 "name: {class}\ntype: class\nproperties:\n{}",
@@ -1109,7 +1109,9 @@ fn no_lack_of_room_reads_as_nothing_found() {
         "content/en-us/shed.md",
         "# Shed\n\nThe shed keeps every ladder dry.\n",
     ));
-    let setup = Setup::new(&pages);
+    let mut setup = Setup::new(&pages);
+    // As for an answer that costs half as much again as text.
+    assert!(setup.reader.make_room(MOST_TOKENS * 3 / 2));
     let asked = names.map(|name| format!("`Widget.{name}`")).join(" ");
     let answer = setup.ask(&format!("Shed ladder dry: {asked}?"));
     assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
