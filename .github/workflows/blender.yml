@@ -20,15 +20,13 @@ on:
       - core/tests/support/mesh_files.py
       - core/tests/support/sandbox/**
       - fixtures/blender/**
-  push:
-    branches: [claude/project-thread-pq8nua]
 
 permissions:
   contents: read
 
 concurrency:
-  group: blender-${{ github.sha }}
-  cancel-in-progress: false
+  group: blender-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   blender:
@@ -92,14 +90,7 @@ jobs:
           done <<< "$BLENDERS"
           cat blenders
 
-      - name: Explore (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: |
-          bash .github/trial/mac.sh "/Applications/Blender 5.2.app"
-          exit 1
-
       - name: Build the tests
-        if: ${{ success() && runner.os == 'macOS' }}
         run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
 
       - name: mesh.inspect

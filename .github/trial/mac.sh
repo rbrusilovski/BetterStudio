@@ -26,20 +26,26 @@ F=core/tests/support/sandbox/macos.sb; PROF=$(cat $F)
 try() {
   echo "== $1"; S=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
   ( cd $R; env -i VICTIM=$VICTIM HOME=$HOME PATH=$PATH TMPDIR=$R/temp BLENDER_USER_RESOURCES=$R/user /usr/bin/sandbox-exec -p "$2" -D "PROGRAM=$PROGRAM" -D "APP=$APP" -D "RUN=$R" \
-     "$PROGRAM" --background --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python $R/script.py 2>&1 | grep "GOT\|rror" )
-  sleep 4; sudo log show --start "$S" --style compact --info --debug --predicate 'eventMessage CONTAINS "Blender("' | grep -o 'Blender([0-9]*) .*' | sed -E 's/Blender\([0-9]+\)/B/' | grep "sysctl\|process" | sort | uniq -c | sort -rn | head -40
+     "$PROGRAM" --background --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python $R/script.py > $R/out 2>&1; echo "exit $?"; grep GOT $R/out || tail -c 400 $R/out )
+  sleep 4; sudo log show --start "$S" --style compact --info --debug --predicate 'eventMessage CONTAINS "deny("' | grep -i "blender\|sandbox-exec" | grep -o 'deny(.*' | grep "process\|proc\|signal\|exec" | sort | uniq -c | sort -rn | head -12
 }
-try "the profile" "$PROF"
-try "sysctl allowed, reported" "$PROF
-(allow (with report) sysctl-read)"
-try "process-info denied by name" "$PROF
-(deny (with report) process-info*)"
-try "process-info denied, but its own" "$PROF
-(deny process-info* (with report)) (allow process-info* (target self))"
-try "kern.proc denied by name" "$PROF
-(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))"
-try "sysctl names only: no hostname" "$(grep -v 'kern.hostname")' $F)"
-try "no kern.os prefix" "$(sed 's/(sysctl-name-prefix "kern.os")/(sysctl-name "kern.ostype") (sysctl-name "kern.osrelease") (sysctl-name "kern.osproductversion")/' $F)"
-try "all sysctl refused" "$PROF
-(deny sysctl*)"
+try "plain" "$PROF
+(deny process-info*)"
+try "pidinfo" "$PROF
+(deny process-info-pidinfo)"
+try "all but its own" "$PROF
+(deny process-info*)
+(allow process-info* (target self))"
+try "others" "$PROF
+(deny process-info* (target others))"
+try "pidinfo, others" "$PROF
+(deny process-info-pidinfo (target others))"
+try "pidinfo but its own" "$PROF
+(deny process-info-pidinfo)
+(allow process-info-pidinfo (target self))"
+try "first" "$(sed 's/^(deny default)/(deny default)\n(deny process-info*)\n(allow process-info* (target self))/' $F)"
+try "listpids" "$PROF
+(deny process-info-listpids)"
+try "names" "$PROF
+(deny process-info-foo)"
 kill $VICTIM
