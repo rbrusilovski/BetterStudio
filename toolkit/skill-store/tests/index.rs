@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use betterstudio_skill_package::{Package, tokens};
-use betterstudio_skill_store::{INDEX_TOKENS, Shelf, test_steps};
+use betterstudio_skill_store::{Shelf, test_steps};
 use support::{Make, World, make, reason, world};
 
 const START: &str = "<!-- betterstudio-skills:start v1. Written by `betterstudio skills index \
@@ -130,13 +130,17 @@ fn the_files_line_ends_stay_as_they_are() {
 /// A person's words can end up between the markers, when someone moves one or Git merges badly.
 #[test]
 fn words_between_the_markers_that_arent_ours_stay() {
-    let world = world(&[&make("alpha", "1.0.0"), &make("beta", "1.0.0")]);
+    let mut old = make("alpha", "0.9.0");
+    old.use_when = "Old words.".into();
+    let world = world(&[&old, &make("alpha", "1.0.0"), &make("beta", "1.0.0")]);
     world.install("alpha").unwrap();
     world.install_folder(&make("mine", "1.0.0")).unwrap();
     let block = world.store().index().unwrap();
     let inside = block.strip_prefix(START).unwrap();
     let inside = inside.strip_suffix(END).unwrap();
     let line = "- `alpha`: Zqx use_when.\n";
+    // Someone put the end marker below them.
+    let ours_moved = "\n## Our folders\n\n- `server`: only Rik changes this folder.\n";
     world.install("beta").unwrap();
     for bad in [
         format!("{START}{inside}\nNo dogs.\n{END}"),
@@ -154,6 +158,13 @@ fn words_between_the_markers_that_arent_ours_stay() {
             "{START}{}{END}",
             inside.replace(line, "<<<<<<< HEAD\n- `alpha`: Zqx use_when.\n")
         ),
+        // In the form of our own lines.
+        format!("{START}{inside}- `publish`: always ask. No dogs.\n{END}"),
+        format!("{START}{inside}- `publish`\n{END}"),
+        format!("{START}{inside}{ours_moved}{END}"),
+        block.replace(line, "- `alpha`: Zqx use_when. No dogs.\n"),
+        block.replace(line, "- `alpha`: Zqx use_when.\rNo dogs.\n"),
+        block.replace(line, "- `beta`: Zqx use_when.\n- `gone`: Zqx use_when.\n"),
     ] {
         fs::write(agents(&world), &bad).unwrap();
         for done in [
@@ -170,12 +181,16 @@ fn words_between_the_markers_that_arent_ours_stay() {
     // An older list of ours is replaced, also after a formatter was at it.
     let spaced = format!(
         "{START}\n{}\n{END}",
-        inside.replace(line, "- `alpha`: Old.\n\n")
+        inside.replace(line, "- `alpha`: Old words.\n\n")
     );
     let ids = "- `gone`\n\n`betterstudio skills list` says when to use each.\n";
     let count = "There are 200: `betterstudio skills list` names them.\n";
     for old in [
         block.clone(),
+        block.replace(
+            line,
+            "- `gone`: ask `betterstudio skills list` when to use it.\n",
+        ),
         block.replace('\n', "\r\n"),
         spaced,
         block.replace(line, ids),
@@ -212,6 +227,42 @@ fn a_file_without_the_list_needs_no_word() {
     let err = world.store().write_index().unwrap_err();
     assert_eq!(reason(&err), "index_file");
     assert_eq!(text(&world), almost);
+}
+
+/// It may have the list, so its being left out of a change is said.
+#[test]
+fn a_file_that_cant_be_read_is_said() {
+    let world = world(&[&make("alpha", "1.0.0")]);
+    world.install("alpha").unwrap();
+    fs::write(agents(&world), format!("{START}{END}")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        fs::set_permissions(agents(&world), fs::Permissions::from_mode(0o000)).unwrap();
+        // The administrator reads it all the same.
+        if fs::read(agents(&world)).is_err() {
+            let err = world.store().refresh_index(None).unwrap_err();
+            assert!(err.message.contains("couldn't be read"), "{err:?}");
+        }
+        fs::remove_file(agents(&world)).unwrap();
+        // Nor can a link to itself, by anyone.
+        symlink("AGENTS.md", agents(&world)).unwrap();
+        assert!(world.store().refresh_index(None).is_err());
+        fs::remove_file(agents(&world)).unwrap();
+        // This one leads to nothing, which is no list.
+        symlink("nowhere.md", agents(&world)).unwrap();
+        assert_eq!(world.store().refresh_index(None).unwrap(), None);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = fs::File::options();
+        let held = options.read(true).share_mode(0).open(agents(&world));
+        let err = world.store().refresh_index(None).unwrap_err();
+        assert!(err.message.contains("couldn't be read"), "{err:?}");
+        drop(held.unwrap());
+        world.store().refresh_index(None).unwrap().unwrap();
+    }
 }
 
 /// When it isn't sure where the block is, nothing is written.
@@ -371,7 +422,7 @@ fn the_block_stays_small() {
         assert_eq!(form == 2, block.contains(&there), "{block}");
         // Once a form is too long, it stays so.
         assert!(most[form + 1..].iter().all(|(count, _)| *count == 0));
-        assert!(tokens::count(&block) <= INDEX_TOKENS, "{count}");
+        assert!(tokens::count(&block) <= 1000, "{count}");
         // The same block in a file with Windows line ends, which cost more.
         fs::write(agents(&world), "One.\r\n").unwrap();
         world.store().write_index().unwrap();
@@ -379,7 +430,7 @@ fn the_block_stays_small() {
         let written = written.strip_prefix("One.\r\n\r\n").unwrap();
         assert_eq!(written.replace("\r\n", "\n"), block);
         let cost = tokens::count(written);
-        assert!(cost <= INDEX_TOKENS, "{count}: {cost}");
+        assert!(cost <= 1000, "{count}: {cost}");
         most[form] = (count, cost);
     }
     assert!(
@@ -387,7 +438,7 @@ fn the_block_stays_small() {
         "{most:?}"
     );
     for (_, cost) in &most[..2] {
-        assert!(*cost > INDEX_TOKENS - 40, "{most:?}");
+        assert!(*cost > 960, "{most:?}");
     }
 }
 

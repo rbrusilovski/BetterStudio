@@ -861,9 +861,19 @@ pub fn refresh_index(
     }
 }
 
+/// Added to why a change was refused, when the list is old. BetterStudio may have been stopped
+/// between the lock file and `AGENTS.md`, and the same `skills.remove` or `skills.rollback` is then
+/// refused.
+const OLD_INDEX: &str = ".\nThe list of skills in this project's AGENTS.md is out of date too: \
+                         `betterstudio skills index --write` puts it right";
+
 /// What to know when the list in `AGENTS.md` couldn't be brought up to date, or in a dry run
 /// wouldn't be.
 pub fn index_warning(err: &OperationError, dry_run: bool) -> String {
+    // It was written, so nothing else is true of it but what the error says.
+    if has_reason(err, INDEX_UNCONFIRMED) {
+        return err.message.clone();
+    }
     let what = match dry_run {
         true => "wouldn't be",
         false => "wasn't",
@@ -894,8 +904,13 @@ fn change<T>(
         ));
     }
     let work = |store: &Store<'_>| {
-        let done = work(store)?;
         let allowed = ctx.resolve_path(AGENTS_FILE).map(|_| ());
+        let done = work(store).map_err(|mut err| {
+            if !has_reason(&err, UNCONFIRMED) && allowed.is_ok() && store.index_is_old() {
+                err.message += OLD_INDEX;
+            }
+            err
+        })?;
         // All of them changed in the same step.
         let after = done[0].after.as_deref().unwrap_or_default();
         let planned = ctx.dry_run().then_some(after);

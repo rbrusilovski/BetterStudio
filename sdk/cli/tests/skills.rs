@@ -540,7 +540,21 @@ fn the_list_in_agents_md_is_written_once_and_kept_up_to_date() {
     assert_eq!(changes.len(), 1, "{result}");
     assert_eq!(changes[0]["resource"]["id"], "AGENTS.md", "{result}");
     assert!(text().contains(line));
+    let old = text();
     assert_eq!(world.cli(&["skills", "remove", "small-fixture"]).code, 0);
+    // There is nothing left to remove or to go back to, so that says that the list is old.
+    let said = "out of date too: `betterstudio skills index --write`";
+    for change in ["remove", "rollback"] {
+        let again = ["skills", change, "small-fixture"];
+        assert!(!world.cli(&again).stdout.contains(said));
+        fs::write(&agents, &old).unwrap();
+        let run = world.cli(&again);
+        assert_eq!(run.code, 2, "{run:?}");
+        assert!(run.stdout.contains(said), "{run:?}");
+        assert_eq!(text(), old);
+        assert_eq!(world.cli(&["skills", "index", "--write"]).code, 0);
+        assert!(!text().contains(line));
+    }
 
     // A list that can't be refreshed doesn't stop the change.
     let broken = text().replace("skills:end", "skills:gone");

@@ -41,6 +41,9 @@ pub async fn inspect(out: Output, args: SkillsInspectArgs) -> u8 {
     evidence::call(out, project, "skills.inspect", input, skill_text::inspect).await
 }
 
+/// The operations that give a skill's page.
+pub(crate) const SKILL_PAGES: [&str; 2] = ["skills.use", "skills.read"];
+
 /// `betterstudio skills use`.
 pub async fn start_use(out: Output, args: SkillsUseArgs) -> u8 {
     let project = args.project.project.as_deref();

@@ -25,7 +25,7 @@ pub const AGENTS_FILE: &str = "AGENTS.md";
 /// known.
 pub const INDEX_UNCONFIRMED: &str = "index_unconfirmed";
 /// The most tokens the block may have.
-pub const INDEX_TOKENS: usize = 1000;
+const INDEX_TOKENS: usize = 1000;
 /// Far more than an agent would read.
 const MOST_BYTES: usize = 1024 * 1024;
 /// How far a file that is too big for that is looked through for a list.
@@ -54,6 +54,8 @@ const FOOT: &str = "
 /// What there can be in place of a line for each skill, or after lines without `use_when`.
 const NONE_YET: &str = "This project has none yet.";
 const ONLY_IDS: &str = "`betterstudio skills list` says when to use each.";
+/// In place of the `use_when` of a skill from a folder.
+const ASK_LIST: &str = "ask `betterstudio skills list` when to use it.";
 const ONLY_COUNT: [&str; 2] = ["There are ", ": `betterstudio skills list` names them."];
 
 /// What writing the block did to `AGENTS.md`, or in a dry run would.
@@ -90,7 +92,7 @@ impl Store<'_> {
         let before = self.agents_file()?;
         let text = before.as_deref().unwrap_or_default();
         let after = match find(text)? {
-            Some(place) => replaced(text, &place, &inside)?,
+            Some(place) => self.replaced(text, &place, &inside)?,
             None => added(text, &format!("{START_LINE}{inside}{END_LINE}")),
         };
         self.put(before, after, false)
@@ -101,12 +103,12 @@ impl Store<'_> {
     ///
     /// `planned` is the lock file that a dry run would have written. Then nothing is changed.
     pub fn refresh_index(&self, planned: Option<&[u8]>) -> Result<Option<Indexed>, OperationError> {
+        // Without a block there is nothing to do, and so nothing that can go wrong.
+        if !self.has_index() {
+            return Ok(None);
+        }
         let _turn = self.turn(planned.is_some())?;
-        let before = match self.agents_file() {
-            // A file that can't have the block needs no word about it.
-            Err(_) if !self.has_index() => return Ok(None),
-            before => before?,
-        };
+        let before = self.agents_file()?;
         let Some(before) = before else {
             return Ok(None);
         };
@@ -119,12 +121,20 @@ impl Store<'_> {
             // As it is now: another change may have come after ours.
             None => self.lock()?.1,
         };
-        let after = replaced(&before, &place, &self.inside(&lock)?)?;
+        let after = self.replaced(&before, &place, &self.inside(&lock)?)?;
         self.put(Some(before), after, planned.is_some()).map(Some)
     }
 
+    /// Whether the block isn't what the lock file says now.
+    pub fn index_is_old(&self) -> bool {
+        let lock = self.lock().ok().and_then(|(bytes, _)| bytes);
+        let index = lock.map(|bytes| self.refresh_index(Some(&bytes)));
+        matches!(index, Some(Ok(Some(index))) if index.before.as_ref() != Some(&index.after))
+    }
+
     /// Whether the project's `AGENTS.md` has the block, also when it is a file that isn't changed
-    /// here, such as a link. A file outside the project counts as one without.
+    /// here, such as a link. A file outside the project counts as one without. One that can't be read
+    /// counts as one with it, because it may have it.
     pub fn has_index(&self) -> bool {
         let there = || -> io::Result<bool> {
             let path = self.project.join(AGENTS_FILE).canonicalize()?;
@@ -135,7 +145,7 @@ impl Store<'_> {
             (fs::File::open(path)?.take(MOST_SEARCHED)).read_to_end(&mut bytes)?;
             Ok(String::from_utf8_lossy(&bytes).contains(MARKER))
         };
-        there().unwrap_or(false)
+        there().unwrap_or_else(|err| err.kind() != io::ErrorKind::NotFound)
     }
 
     fn put(
@@ -185,7 +195,7 @@ impl Store<'_> {
             let when = match pin.from {
                 // The words of someone else's skill aren't shown to an agent whose person hasn't
                 // approved it, and who has isn't the same on every computer.
-                Origin::Folder => "ask `betterstudio skills list` when to use it.",
+                Origin::Folder => ASK_LIST,
                 Origin::Betterstudio => match self.shelf.exact(id, pin) {
                     Some(package) => &package.manifest().use_when,
                     None => {
@@ -221,6 +231,55 @@ impl Store<'_> {
         };
         Ok(texts.find(fits).expect("a sentence fits"))
     }
+
+    /// Puts `inside` between the markers, unless something is there that BetterStudio can't have
+    /// written: a person's words, or a marker that ended up on the other side of them.
+    fn replaced(&self, text: &str, place: &Place, inside: &str) -> Result<String, OperationError> {
+        if !self.is_ours(&text[place.from..place.to]) {
+            let message = format!(
+                "{AGENTS_FILE} was left as it is, because between the two lines around the list of \
+                 skills is something that this BetterStudio didn't write. Move what you want to \
+                 keep out from between them, and delete the rest that is there"
+            );
+            return Err(refused("index_markers", message));
+        }
+        let inside = inside.replace('\n', place.line_end);
+        let (before, after) = (&text[..place.from], &text[place.to..]);
+        Ok(format!("{before}{inside}{after}"))
+    }
+
+    /// Whether every line between the markers is one that [`Store::inside`] can have written, now or
+    /// for an earlier lock file: a released version is never taken away, so its `use_when` is still
+    /// known. Blank lines don't matter: a formatter may add some.
+    fn is_ours(&self, inside: &str) -> bool {
+        let lines = || inside.lines().map(str::trim);
+        let only_ids = lines().any(|line| line == ONLY_IDS);
+        let of_a_skill = |line: &str| {
+            let line = line.strip_prefix("- `");
+            let Some((id, when)) = line.and_then(|line| line.split_once('`')) else {
+                return false;
+            };
+            let Some(id) = SkillId::parse(id) else {
+                return false;
+            };
+            match when.strip_prefix(": ") {
+                None => when.is_empty() && only_ids,
+                Some(when) => {
+                    let mut released = self.shelf.of(&id);
+                    when == ASK_LIST || released.any(|p| p.manifest().use_when.trim() == when)
+                }
+            }
+        };
+        let count = |line: &str| {
+            let line = line.strip_prefix(ONLY_COUNT[0]);
+            let line = line.and_then(|line| line.strip_suffix(ONLY_COUNT[1]));
+            line.is_some_and(|count| count.parse::<usize>().is_ok())
+        };
+        let fixed: Vec<_> = (HEAD.lines().chain(FOOT.lines()))
+            .chain([NONE_YET, ONLY_IDS])
+            .collect();
+        lines().all(|line| fixed.contains(&line) || count(line) || of_a_skill(line))
+    }
 }
 
 /// Finds the block. It must have one start and one end, each on a line of its own.
@@ -228,7 +287,7 @@ fn find(text: &str) -> Result<Option<Place>, OperationError> {
     let left = |why: &str| {
         refused(
             "index_markers",
-            format!("{why}, so {AGENTS_FILE} was left as it is"),
+            format!("{AGENTS_FILE} was left as it is, because {why}"),
         )
     };
     if !text.contains(MARKER) {
@@ -253,7 +312,7 @@ fn find(text: &str) -> Result<Option<Place>, OperationError> {
         Ok(VERSION) => {}
         Ok(version) if version > VERSION => {
             return Err(left(
-                "the list of skills was written by a newer BetterStudio: update this one",
+                "the list of skills was written by a newer BetterStudio. Update this one",
             ));
         }
         _ => return Err(left("the line before the list of skills was changed")),
@@ -276,45 +335,6 @@ fn find(text: &str) -> Result<Option<Place>, OperationError> {
         to: end,
         line_end,
     }))
-}
-
-/// Puts `inside` between the markers, unless something is there that BetterStudio didn't write: a
-/// marker may have ended up on the other side of a person's words.
-fn replaced(text: &str, place: &Place, inside: &str) -> Result<String, OperationError> {
-    if !is_ours(&text[place.from..place.to]) {
-        let message = format!(
-            "between the two lines around the list of skills is something that BetterStudio didn't \
-             write, so {AGENTS_FILE} was left as it is. Move what you want to keep out from between \
-             them, and delete the rest that is there"
-        );
-        return Err(refused("index_markers", message));
-    }
-    let inside = inside.replace('\n', place.line_end);
-    let (before, after) = (&text[..place.from], &text[place.to..]);
-    Ok(format!("{before}{inside}{after}"))
-}
-
-/// Whether every line between the markers is one that [`Store::inside`] can write, for any skill.
-/// Blank lines don't matter: a formatter may add some.
-fn is_ours(inside: &str) -> bool {
-    let of_a_skill = |line: &str| {
-        let line = line
-            .strip_prefix("- `")
-            .and_then(|line| line.split_once('`'));
-        line.is_some_and(|(id, when)| {
-            SkillId::parse(id).is_some() && (when.is_empty() || when.starts_with(": "))
-        })
-    };
-    let count = |line: &str| {
-        let line = line.strip_prefix(ONLY_COUNT[0]);
-        let line = line.and_then(|line| line.strip_suffix(ONLY_COUNT[1]));
-        line.is_some_and(|count| count.parse::<usize>().is_ok())
-    };
-    let fixed: Vec<_> = (HEAD.lines().chain(FOOT.lines()))
-        .chain([NONE_YET, ONLY_IDS])
-        .collect();
-    let mut lines = inside.lines().map(str::trim);
-    lines.all(|line| fixed.contains(&line) || count(line) || of_a_skill(line))
 }
 
 /// The block after everything else, with a blank line between.

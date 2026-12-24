@@ -56,7 +56,7 @@ Copies are written first, under names nothing reads, and the lock file is replac
   - another program puts a new file in its place, as Git does;
   - another program was in the way for the whole second we wait;
   - the disk replaces no open file, as many USB sticks don't. There, each change also takes about a second longer.
-- **`AGENTS.md` is replaced in the same way,** after the lock file, and has the same gaps. If a change stops between the two, the list in it is old until the next change, or until the same command is run again.
+- **`AGENTS.md` is replaced in the same way,** after the lock file, and has the same gaps. If a change stops between the two, the list in it is old until the next change. Running the same install or update again puts it right too. The same removal or rollback is refused then, and says to run `betterstudio skills index --write`.
 - What a stopped change leaves has a name that starts with `.new-`. Every name of ours beside the skills' folders starts with a dot, which no ID does. It is never read, and the next change removes it. Changed copies put aside and the copies of removed skills stay: nothing removes them yet.
 
 ## Adding a skill to BetterStudio
