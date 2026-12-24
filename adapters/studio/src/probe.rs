@@ -4,10 +4,10 @@
 //! instances, and per operation `ready`, `unavailable` (with the reason) or `needs_approval`.
 //! With a `studio_id` it also reads that Studio's build, place name, data model and fixture
 //! marker, through one `execute_luau` call: the probe's only cost in Studio (one undo waypoint).
-//! Without one it sends no `execute_luau`. Each part carries its own error, so the probe answers
+//! Without one, or when that Studio isn't listed or is listed as not answering, it sends no
+//! `execute_luau`. Each part carries its own error, so the probe answers
 //! even when parts of it fail (§13.6).
 
-use std::collections::BTreeSet;
 use std::time::Instant;
 
 use betterstudio_protocol::OperationError;
@@ -70,6 +70,9 @@ pub enum InstanceState {
     Ready,
     /// Listed with no name or mode `Unavailable`: still starting (0.2 case B).
     Starting,
+    /// Listed, but Studio itself doesn't answer: a playtest is just starting there, a place loads,
+    /// or it is frozen. What it has open and in which mode isn't known.
+    NotAnswering,
 }
 
 /// One Studio from `list_roblox_studios`.
@@ -80,10 +83,10 @@ pub struct StudioInstance {
     /// The place's name, if Studio gave one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Studio's mode (`Edit`, `Play`, `Unavailable` …), as Studio gave it.
+    /// Studio's mode (`Edit`, `Play`, `Unavailable` …), as Studio gave it for the list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// Ready, or still starting.
+    /// Ready, still starting, or not answering.
     pub state: InstanceState,
     /// The open file's name, without its folder, when Studio gives one. Not in the probe's output.
     #[serde(skip)]
@@ -94,8 +97,9 @@ pub struct StudioInstance {
     #[schemars(skip)]
     pub on_roblox: Option<bool>,
     /// Whether the Studio answered for this list. While a playtest starts it doesn't, for a second
-    /// or two, and is listed by its name alone (recorded, `playtest-overlaps-windows.json`). Not in
-    /// the probe's output.
+    /// or two, and is listed by its name alone (recorded, `playtest-overlaps-windows.json`). A
+    /// frozen one is listed without its mode for as long as that lasts. Not in the probe's output,
+    /// where `state` says it.
     #[serde(skip)]
     #[schemars(skip)]
     pub answers: bool,
@@ -106,6 +110,11 @@ impl StudioInstance {
     /// `fixture-run-<x>.rbxl` or `.rbxlx` (decision 0013 rule 3). Fails closed: a place stored on
     /// Roblox isn't one, whatever its name, and neither is one Studio doesn't say that of.
     pub fn has_fixture_copy_open(&self) -> bool {
+        self.on_roblox == Some(false) && self.is_named_like_a_copy()
+    }
+
+    /// Whether the open place's file is named like a fixture copy.
+    fn is_named_like_a_copy(&self) -> bool {
         let named = |name: &str| {
             let name = name.to_ascii_lowercase();
             let rest = name.strip_prefix(COPY_PREFIX).unwrap_or("");
@@ -114,7 +123,7 @@ impl StudioInstance {
         };
         // Studio names a window opened from a file after it, so the name does if `file` is gone.
         let file = self.file.as_deref().or(self.name.as_deref());
-        self.on_roblox == Some(false) && file.is_some_and(named)
+        file.is_some_and(named)
     }
 }
 
@@ -168,9 +177,13 @@ pub enum UnavailableReason {
     NotAFixture,
     /// A playtest is running there, so `studio.run_tests` can't start one (decision 0013 rule 4).
     Playing,
-    /// The named Studio isn't answering now, as while a playtest starts or a place loads, so nobody
-    /// can say whether `studio.run_tests` could run.
+    /// The named Studio, or without a name every one that could do it, isn't answering now, as
+    /// while a playtest starts, a place loads or Studio is frozen. For `studio.run_tests` that also
+    /// means that nobody can say whether a fixture copy is open.
     Busy,
+    /// A place named like a fixture copy is open, and Studio doesn't say whether it is stored on
+    /// Roblox. So nobody can say whether it is one, and `studio.run_tests` refuses it.
+    NotKnown,
 }
 
 /// One operation's line in the probe.
@@ -215,11 +228,29 @@ fn status(operation: &str, reason: Option<UnavailableReason>) -> OperationStatus
 
 impl ProbeReport {
     /// Adds what the named Studio's own Luau said of it. Only that shows whether the place has the
-    /// fixture's marker, so tests may turn out not to run there after all.
-    pub fn add_studio(&mut self, studio: ProbePart<StudioDetails>) {
+    /// fixture's marker, so tests may turn out not to run there after all. And if that Studio left
+    /// the Luau unanswered, it froze after it was listed: nothing is ready there.
+    pub fn add_studio(&mut self, studio_id: &str, studio: ProbePart<StudioDetails>) {
+        if (studio.error.as_ref())
+            .is_some_and(|e| errors::went_unanswered(e, StudioTool::ExecuteLuau))
+        {
+            let listed = self.instances.value.iter_mut().flatten();
+            for instance in listed.filter(|s| s.studio_id == studio_id) {
+                instance.state = InstanceState::NotAnswering;
+                instance.answers = false;
+            }
+            for op in &mut self.operations {
+                if op.operation != OPERATIONS[0] && op.reason != Some(UnavailableReason::Contract) {
+                    *op = status(&op.operation, Some(UnavailableReason::Busy));
+                }
+            }
+        }
         let mut operations = self.operations.iter_mut();
         if let Some(tests) = operations.find(|op| op.operation == OPERATIONS[3])
-            && matches!(tests.reason, None | Some(UnavailableReason::Playing))
+            && matches!(
+                tests.reason,
+                None | Some(UnavailableReason::Playing | UnavailableReason::NotKnown)
+            )
             && studio.value.as_ref().is_some_and(|s| !is_fixture_copy(s))
         {
             *tests = status(OPERATIONS[3], Some(UnavailableReason::NotAFixture));
@@ -237,21 +268,27 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
             let studio_id = s.get("id")?.as_str()?.to_string();
             let name = s.get("name").and_then(Value::as_str).map(str::to_string);
             let mode = s.get("mode").and_then(Value::as_str).map(str::to_string);
-            let starting = name.is_none() || mode.as_deref() == Some("Unavailable");
+            // Every Studio that answers gives its mode, so one without a mode didn't, whether or
+            // not the list says so.
+            let answers =
+                mode.is_some() && s.get("responsive").and_then(Value::as_bool) != Some(false);
+            let state = if !answers {
+                InstanceState::NotAnswering
+            } else if name.is_none() || mode.as_deref() == Some("Unavailable") {
+                InstanceState::Starting
+            } else {
+                InstanceState::Ready
+            };
             let file = s.get("file").and_then(Value::as_str);
             let file = file.and_then(|f| f.rsplit(['/', '\\']).next());
             Some(StudioInstance {
                 studio_id,
                 name,
                 mode,
-                state: if starting {
-                    InstanceState::Starting
-                } else {
-                    InstanceState::Ready
-                },
+                state,
                 file: file.map(str::to_string),
                 on_roblox: s.get("persistedToCloud").and_then(Value::as_bool),
-                answers: s.get("responsive").and_then(Value::as_bool) != Some(false),
+                answers,
             })
         })
         .collect()
@@ -264,7 +301,7 @@ impl StudioAdapter {
         if let Some(id) = studio_id
             && report.studio.is_none()
         {
-            report.add_studio(self.studio_details(id).await);
+            report.add_studio(id, self.studio_details(id).await);
         }
         report
     }
@@ -304,14 +341,20 @@ impl StudioAdapter {
         } else {
             ProbePart::err(errors::feature_off(Feature::ProbeInstances, &contract))
         };
-        let listed: Option<BTreeSet<String>> = instances
-            .value
-            .as_ref()
-            .map(|list| list.iter().map(|s| s.studio_id.clone()).collect());
+        // The named Studio's state, once there is a list: `None` in it is one that isn't listed.
+        let state_of = |id: &str| {
+            let list = instances.value.as_ref()?;
+            let named = list.iter().find(|s| s.studio_id == id);
+            Some(named.map(|s| s.state))
+        };
 
         let studio = match studio_id {
-            Some(id) if listed.as_ref().is_some_and(|l| !l.contains(id)) => {
+            Some(id) if state_of(id) == Some(None) => {
                 Some(ProbePart::err(errors::studio_not_listed(id)))
+            }
+            // Its Luau would only wait there until the time is up.
+            Some(id) if state_of(id) == Some(Some(InstanceState::NotAnswering)) => {
+                Some(ProbePart::err(errors::studio_busy(id)))
             }
             Some(_) if !contract.allows(Feature::ProbeBuild) => Some(ProbePart::err(
                 errors::feature_off(Feature::ProbeBuild, &contract),
@@ -326,13 +369,20 @@ impl StudioAdapter {
             if !contract.allows(feature) {
                 Some(UnavailableReason::Contract)
             } else if let Some(id) = studio_id {
-                match &listed {
-                    Some(l) if !l.contains(id) => Some(UnavailableReason::NotConnected),
-                    _ => None,
+                match state_of(id) {
+                    Some(None) => Some(UnavailableReason::NotConnected),
+                    Some(Some(InstanceState::Starting | InstanceState::NotAnswering)) => {
+                        Some(UnavailableReason::Busy)
+                    }
+                    Some(Some(InstanceState::Ready)) | None => None,
                 }
             } else {
+                let any = |list: &[StudioInstance], state| list.iter().any(|s| s.state == state);
                 match &instances.value {
-                    Some(list) if list.iter().any(|s| s.state == InstanceState::Ready) => None,
+                    Some(list) if any(list, InstanceState::Ready) => None,
+                    Some(list) if any(list, InstanceState::NotAnswering) => {
+                        Some(UnavailableReason::Busy)
+                    }
                     Some(_) => Some(UnavailableReason::NoStudio),
                     None => Some(UnavailableReason::NotConnected),
                 }
@@ -342,21 +392,30 @@ impl StudioAdapter {
             // The Studios a test run could be asked for: the named one, or every one listed.
             let listed = instances.value.as_deref().unwrap_or_default();
             let asked = |s: &&StudioInstance| studio_id.is_none_or(|id| s.studio_id == id);
-            let copies: Vec<&StudioInstance> = listed
-                .iter()
-                .filter(asked)
+            let in_state = |state| {
+                listed
+                    .iter()
+                    .filter(asked)
+                    .filter(move |s| s.state == state)
+            };
+            let mut copies = in_state(InstanceState::Ready)
                 .filter(|s| s.has_fixture_copy_open())
-                .collect();
+                .peekable();
             if instances.value.is_none() {
                 Some(UnavailableReason::NotConnected)
-            } else if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
+            } else if copies.peek().is_some() {
+                let in_edit = copies.any(|s| s.mode.as_deref() == Some("Edit"));
+                (!in_edit).then_some(UnavailableReason::Playing)
+            } else if in_state(InstanceState::Ready)
+                .any(|s| s.on_roblox.is_none() && s.is_named_like_a_copy())
+            {
+                Some(UnavailableReason::NotKnown)
+            } else if in_state(InstanceState::NotAnswering).next().is_some() {
+                // What it has open isn't known, so it may be a copy. One that is still starting has
+                // no place open yet.
                 Some(UnavailableReason::Busy)
-            } else if copies.is_empty() {
-                Some(UnavailableReason::NotAFixture)
-            } else if copies.iter().any(|s| s.mode.as_deref() == Some("Edit")) {
-                None
             } else {
-                Some(UnavailableReason::Playing)
+                Some(UnavailableReason::NotAFixture)
             }
         });
         let operations = vec![
@@ -572,6 +631,22 @@ mod tests {
         let silent = &parse_studios(silent).unwrap()[0];
         assert!(!silent.answers);
         assert!(!silent.has_fixture_copy_open());
+        assert_eq!(silent.state, InstanceState::NotAnswering);
+        assert_eq!(
+            serde_json::to_value(silent).unwrap()["state"],
+            "not_answering"
+        );
+        // A frozen one has no mode; whether the list says anything more of it isn't recorded.
+        for frozen in [
+            r#"{"studios":[{"id":"<studio-id-1>","name":"fixture-run-19.rbxlx"}]}"#,
+            r#"{"studios":[{"id":"<studio-id-1>","name":null}]}"#,
+            r#"{"studios":[{"id":"<studio-id-1>","name":"x.rbxl","mode":null,"persistedToCloud":false}]}"#,
+            r#"{"studios":[{"id":"<studio-id-1>","name":"x.rbxl","mode":"Edit","responsive":false}]}"#,
+        ] {
+            let frozen = &parse_studios(frozen).unwrap()[0];
+            assert!(!frozen.answers, "{frozen:?}");
+            assert_eq!(frozen.state, InstanceState::NotAnswering, "{frozen:?}");
+        }
         assert_eq!(parse_studios("not json"), None);
         assert_eq!(parse_studios(r#"{"studios":[{"name":"x"}]}"#), None);
     }

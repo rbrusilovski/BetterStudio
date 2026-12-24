@@ -103,7 +103,7 @@
           "$ref": "#/$defs/SideEffects"
         },
         "tool": {
-          "description": "Given exactly when the operation is a tool: one that `betterstudio tool` and the MCP\nserver's `tools` run.",
+          "description": "Given when the operation runs as a tool does: it can be cancelled, and keeps to these\nlimits. That is every tool, and the two operations that run one for a skill\n([`OperationDescriptor::is_a_tool`]).",
           "anyOf": [
             {
               "$ref": "#/$defs/ToolFacts"

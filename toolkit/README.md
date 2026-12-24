@@ -6,7 +6,7 @@ So far it holds:
 
 - `process::run`, in this folder's own crate: runs another program with a limit on its time and memory, and stops everything that program started.
 - `blend`, in the same crate: reads `.blend` files itself, and makes the clean copies that Blender is given.
-- `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it.
+- `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it, in a sandbox where the system has one.
 - `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells a picture that shows something from one flat colour, or one that is mostly exactly one colour.
 - `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
@@ -17,6 +17,8 @@ Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-c
 
 A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. The rest of this page covers running programs and tools.
 
+**`knowledge.check` is a tool so that it can be cancelled, and differs from the others.** Its `output` is the answer itself, without `answer` or `saved`: a long one comes in parts (`more`). It is never given again. It does count as one of the eight that run at once. [`knowledge/README.md`](../knowledge/README.md) describes it, with its own reasons for a failure.
+
 ## Using a tool
 
 ```sh
@@ -25,7 +27,7 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has a few words for each tool and what it needs, and says once for all of them how long they may take, that they change nothing and that none costs money. **Add a new tool's few words to `WORDS` in `sdk/cli/src/mcp/tools.rs`.** Without them it gets the first sentence of its `description`, so make that say what the tool is for. A tool that costs money needs a person's approval, and is in no family until there is a way to ask for it. The text also says that the tools that need Studio empty its Redo: a test fails when that stops being true. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has a few words for each tool and what it needs, and says once for all of them how long they may take, that they change nothing and that none costs money. **Add a new tool's few words to `WORDS` in `sdk/cli/src/mcp/tools.rs`.** Without them it gets the first sentence of its `description`, so make that say what the tool is for. A tool that costs money needs a person's approval, and is in no family until there is a way to ask for it. The text also says that the tools that need Studio empty its Redo: a test fails when that stops being true. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only. `knowledge.check` is in `knowledge`, with everything else about Roblox's API.
 
 ## The tools
 
@@ -68,13 +70,29 @@ Blender also starts with its factory settings and with scripts turned off. The o
 
 `details.limit_bytes` of `too_much_memory` says which limit it was, and the message what to leave out. Memory is looked at every 10 ms, so a program can go over its limit for a moment. On Windows the system also refuses it any more at a quarter above the limit, and the program can then break down instead.
 
-A reader that breaks down gives `reader_failed`, and one that can't be started `reader_not_started`. A program that something else ended, such as Linux when memory runs out, gives `program_killed`, `retriable`, also if it was only asked its version: that says nothing against the file. On Windows the two can't be told apart, so there it counts as the program's own failure.
+A reader that breaks down gives `reader_failed`, and one that can't be started `reader_not_started`. A program that ended by a signal to stop, such as Linux sends when memory runs out, gives `program_killed`, `retriable`, also if it was only asked its version. Nothing shows who sent it: a file that broke Blender can do that too. On Windows a signal can't be told from a failure, so there it counts as the program's own failure.
 
 A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,000 parts, or a part over 256 MB that has to be looked through. Blender's result may take 128 MB, twice the largest answer.
 
 **Disk space has no guard, only a sum.** The copies for one run may take 4 GB together, counting the file and all it links to, but what is being written when that is reached comes on top. Allow about 8 GB of free space in the temporary folder for a run at its worst; an ordinary one needs a few times the size of its files. If the disk is full, the run fails (`no_private_copy`, or `program_failed` if it was Blender that couldn't write). Where the temporary folder is kept in memory, as on some Linuxes, the copies use memory that the limits above don't count.
 
-**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Blender isn't in a sandbox yet; that is a later stage. Until then, treat a `.blend` from a stranger with the care you would take before opening it yourself.
+**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Until there is a sandbox around it (below), treat a `.blend` from a stranger with the care you would take before opening it yourself.
+
+**The sandbox around Blender (stage 2I) isn't switched on yet, on any system.** Every answer says so, and so does every error of a run that started Blender on a file. Asking Blender only its version doesn't count.
+
+| `sandbox`, in the answer or in an error's `details` | Means |
+|---|---|
+| `{ "on": true }` | Blender was in a sandbox, and a check from inside showed that it holds. No system has this yet |
+| `{ "on": false, "reason": "not_on_this_system" }` | There was none. A warning says what that means |
+| `{ "on": false, "reason": "not_confirmed" }` | It was started in one, but something got through it, or nothing shows that it held. Only ever in an error |
+
+An answer made without the sandbox is never given again for a run with it. What is ready for macOS and Windows, and tested with stand-ins:
+
+- **It can't be turned off.** Which sandbox a system has is decided in `src/blender/sandbox/`, with a file for each system. No input, project file, setting or environment variable has a say.
+- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). The script prints what it found, because Blender can't take that back once it has opened the file. If its word doesn't come through, that is `sandbox_not_confirmed`, or the error of how the run ended: its time limit, a cancel, `program_killed`, `result_lost` or `tools_use_too_much_memory`. None of them clears the file: it may have broken Blender. If something was written outside though the script had found nothing, that is `sandbox_open` too, and the message says that the file may have done it.
+- **If it can't start, Blender doesn't run** (`capability_unavailable`, `sandbox_not_started`). The message says why and what to do.
+
+**What Blender leaves in its folder is taken for a trap.** BetterStudio itself is in no sandbox, so it follows no link there, neither to read the result nor to delete the folder. It reads only an ordinary file with no second name, up to its limit, and never waits for a pipe. Even so, a broken Blender can give a false answer.
 
 **Which Blender runs** is the choice of the person at the computer, never of the input, a project file or an environment variable:
 
@@ -85,7 +103,7 @@ A Blender, or a saved choice, inside the project folder is refused. `details.rea
 
 A Blender that breaks down gives `blender_crashed`. Running the same file again won't help then.
 
-The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
+The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if a file has broken Blender and Blender then made its folder one that can't be deleted; nobody is told. They also stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
 
 ### `asset.import` and `asset.check`
 
@@ -106,11 +124,11 @@ For a prop to keep. Studio's own importer uploads the meshes and pictures, so a 
 | `waiting_for_person`, `nothing_arrived` | It is the person's turn |
 | `arrived` | All of the file is there. Only this has `done: true` |
 | `partly_arrived` | Parts or pictures are missing |
-| `not_this_file` | This import arrived, but doesn't match the file: other settings, or somebody changed it |
+| `not_this_file` | A model with this import's name is there, but doesn't match the file: other settings, somebody changed it, or it is another model |
 | `cant_tell` | Something fits, but doesn't have this import's name, so it may be another file. Or it has the name, but no new mesh, or is inside another model, or too little else could be compared. The answer says which, and what to ask the person. Never rename or move the model yourself |
-| `gone` | It had arrived, and isn't there any more |
+| `gone` | This import, or another model with its name, was there, and isn't any more. The answer says which |
 
-The copy to import has a name of its own (`model_name`), and the person gives the model that name in Studio's import window, where Studio fills in another one, such as `Scene`. Only a model whose name ends in the same tag, which is in no other model, and whose meshes have Roblox asset IDs that weren't in the place before, counts as arrived. Another prop that comes in the meantime is listed in `also_there` and ends nothing. Once the import was seen whole, it is known by its own meshes, so the person can rename or move it. A model with another import's tag is never taken for it, not even one with the same asset IDs. Parts that aren't anchored give a warning, and the import still counts as arrived.
+The copy to import has a name of its own (`model_name`), and the person gives the model that name in Studio's import window, where Studio fills in that of the scene in the file, often `Scene`. Only a model whose name ends in the same tag, which is in no other model, and whose meshes have Roblox asset IDs that weren't in the place before, counts as arrived. Another prop that comes in the meantime is listed in `also_there` and ends nothing. Once the import was seen whole, it is known by its own meshes, so the person can rename or move it. A model with another import's tag is never taken for it, not even one with the same asset IDs. Parts that aren't anchored give a warning, and the import still counts as arrived.
 
 What else is new is told from what was there when the steps were given. So the place has to stay open from the steps to the check: after that nobody can tell what is new (`place_closed`, `another_studio`). It never moves, changes or deletes a model. What Studio arranged differently from the file, such as names, is listed and is no fault.
 
@@ -198,7 +216,7 @@ It is in the operation's descriptor (`sdk/schemas/operation-descriptor.schema.js
 | `input_schema`, `output_schema` | What it takes and returns |
 | `side_effects`, `required_access` | `read_only` and `read_only` access, or `changes_project` and `read_write` for one that changes something (`asset.import`) |
 | `tool.needs` | What has to be there, such as `studio`: a name and what it is for |
-| `tool.changes` | What a run can leave behind: a name and what it means. Every tool has `saved_answers` |
+| `tool.changes` | What a run can leave behind: a name and what it means. Every tool has `saved_answers`, but for `knowledge.check`, which keeps nothing |
 | `tool.limits` | `time_seconds`, `file_bytes` (the largest file it reads, if it reads any), `answer_bytes` |
 | `deadline_seconds` | The time limit plus 5 s, in which its programs are stopped |
 
@@ -270,6 +288,8 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 
 **When a tool's version goes up,** every skill made for the old one stops until it is tested again, which is safe. If the same input still works, every field of the answer keeps its meaning and unit, and it needs and changes nothing new, say so with `Tool::fits_since`: such skills then run it, and are told they weren't tested with it (decision 0019 rule 3). A wrong yes lets a skill misread an answer.
 
+**A skill runs a tool** that it declared, through `skills.run`, or `skills.run_change` if the tool changes something. Neither runs one that is `External`, `Irreversible` or `ChangesDaemon`. A read-only tool that leads a person to an upload must be added to `LEADS_TO_AN_UPLOAD` in `toolkit/skill-package/src/check.rs`, so that no skill runs it. Those two commands have the facts of a tool, but aren't one: ask `OperationDescriptor::is_a_tool`. A test asks you to decide for each new tool whether a skill may run it (`core/src/ops/skill_uses.rs`). One that changes something other than the open place needs another MCP family than `skills.run_change` is in, so settle that first.
+
 That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers and decides until when it can be cancelled. It takes one of the eight runs itself (`Registry::runs`), and calls `ctx.sends_change()` right before it sends its change. Until then a run that is late after a cancel or its time limit is answered for, and `sends_change` then fails, so that the change is never sent. From then on its own answer is waited for. See `core/src/ops/asset.rs`.
 
 The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
@@ -284,6 +304,7 @@ What the tool must do itself:
 - **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.
+- **Run Blender on a file only with `ToolRun::blender`.** It uses the system's sandbox, labels errors and warns when there is no sandbox. Put the label it gives in the answer as `sandbox`, and `Found::depends_on` in the key of an answer that is kept. For an answer given again, call `ToolRun::is_from_blender`. Read what Blender left with `blender::result`, never by path.
 - **Never give Blender a `.blend` as it is.** Use `blend::Blend::write_clean`, as `core/src/tools/blend_files.rs` does, which also checks the files it links to. A tool that needs a part that isn't on the list adds that part to it, and says why it is harmless. Try it in a real Blender with wild numbers and wrong links: it crashes on some without a word.
 
 ## What stopping a program promises
@@ -308,3 +329,11 @@ BETTERSTUDIO_TEST_BLENDER=/path/to/blender cargo test -p betterstudio-core --tes
 ```
 
 In PowerShell, set `$env:BETTERSTUDIO_TEST_BLENDER` first. Only the tests read that variable.
+
+`core/tests/blender_sandbox.rs` has a script in a real Blender misbehave on purpose, and looks at what it could reach. BetterStudio has no sandbox around Blender yet. These tests show that without one everything can be reached, and try the sandboxes that [decision 0020](../docs/decisions/0020-blender-sandbox.md) proposes. Run them the same way, with `--test blender_sandbox` and `--test-threads 1` at the end.
+
+- On Windows they replace what is on the clipboard, and show a small colored window in the corner of the screen.
+- `BETTERSTUDIO_TEST_OTHER_DRIVE=<folder>` also tries a folder on another drive, such as a USB stick. `BETTERSTUDIO_TEST_OUTSIDE=1` also asks github.com for a page. GitHub's run sets both.
+- Everything they plant goes when they end. Stopped halfway, they can leave folders named `betterstudio tést …` in the home and temporary folders and a small program that waits up to 10 minutes. On macOS that can also be a job named `betterstudio.test.…`, two keychains in the run's folder and a settings file, and on Windows a scheduled job, a registry key, a saved password and an AppContainer profile, all with `betterstudio` in the name.
+
+GitHub's computers have no Blender. `.github/workflows/blender.yml` downloads 5.2.5 and 5.3.0, checks them, and runs both files on macOS and Windows, only when code that starts Blender or its sandbox changes.

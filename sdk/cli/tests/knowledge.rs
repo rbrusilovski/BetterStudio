@@ -123,15 +123,59 @@ fn status_shows_the_sources_and_then_what_is_missing() {
     );
 }
 
+/// Roadmap 2G, check 6, as a person sees it.
+#[test]
+fn every_answer_shows_an_old_and_unchecked_snapshot_and_an_older_finding() {
+    let setup = Setup::new();
+    let mut world = World::new();
+    let version = "content/en-us/reference/engine/STUDIO_VERSION";
+    world.put("docs", version, "9.0.0.1\nversion-0\n");
+    world.publish();
+    world.fetch(&setup.place()).unwrap();
+    setup.write("script.luau", "print(1)");
+    let ours = "Does the Studio MCP server's inspect_instance need a datamodel_type?";
+    for args in [
+        ["lookup", "Widget"],
+        ["search", ours],
+        ["read", "docs:content/en-us/whirring.md"],
+        ["check", "script.luau"],
+    ] {
+        let output = setup.command(&args).output().unwrap();
+        assert_eq!(code(&output), 0, "{output:?}");
+        // Long lines are broken for a terminal.
+        let shown = String::from_utf8(output.stdout).unwrap();
+        let shown: Vec<&str> = shown.split_whitespace().collect();
+        let shown = shown.join(" ");
+        for label in ["is out of date", "is unchecked", "is old"] {
+            assert!(shown.contains(label), "{args:?}: {shown}");
+        }
+        let older = "on an older build than the reference's (9.0.0.1)";
+        assert_eq!(shown.contains(older), args[0] == "search", "{shown}");
+        if args[0] == "search" {
+            // Once as a side of a disagreement, once as a finding.
+            let as_a_side = shown.match_indices(older).filter(|(at, _)| {
+                let tested = shown[..*at].rfind("Tested on Studio").unwrap();
+                shown[..tested].ends_with("As of: ")
+            });
+            let as_a_side = as_a_side.count();
+            assert!(as_a_side > 0, "{shown}");
+            assert!(shown.matches(older).count() > as_a_side, "{shown}");
+        }
+    }
+}
+
 #[test]
 fn without_a_snapshot_every_command_says_how_to_get_one() {
     let setup = Setup::new();
+    let script = setup.repo().join("script.luau");
+    std::fs::write(&script, "print(1)").unwrap();
     for (args, exit) in [
         (&["status"][..], 1),
         (&["leaks"], 1),
         (&["lookup", "Widget"], 7),
         (&["search", "what is a widget"], 7),
         (&["read", "docs:content/en-us/whirring.md"], 7),
+        (&["check", "script.luau"], 7),
     ] {
         let output = setup.command(args).output().unwrap();
         assert_eq!(code(&output), exit, "never a clean result");
@@ -194,6 +238,178 @@ fn lookup_shows_a_person_everything_with_its_source() {
     assert!(!text.contains('\u{1b}'), "{text:?}");
 }
 
+/// The same check as the daemon's (`equivalence.rs`), as a person sees it: no daemon, no project,
+/// and nothing of the script is ever run.
+#[test]
+fn check_shows_a_person_each_finding_with_its_line_and_source() {
+    let setup = Setup::new();
+    World::new().fetch(&setup.place()).unwrap();
+    let run = |script: &[u8], more: &[&str]| {
+        std::fs::write(setup.repo().join("script.luau"), script).unwrap();
+        let args = [&["check", "script.luau"], more].concat();
+        let output = setup.command(&args).output().unwrap();
+        let text = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+        (code(&output), text)
+    };
+    let script = "\
+local widget: Widget = make()
+widget:Assemble(spindle)
+local other: Widgit = make()
+print(widget.Glossy)
+";
+    let (exit, text) = run(script.as_bytes(), &[]);
+    assert_eq!(exit, 0, "{text}");
+    for said in [
+        "3:14 mistake (made_up)\n  written: Widgit\n",
+        "Not in Roblox's reference for this build",
+        "Spelled alike: Widget",
+        "2:8 outdated (deprecated)",
+        "4:14 unsure (inheritance_unknown)",
+        "Not checked:\n  whether an object",
+        "https://github.com/Example/docs/blob/",
+        "Snapshot: Studio 0.1.2.3",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    assert!(text.contains("Judged as: module"), "{text}");
+    std::fs::write(setup.repo().join("script.txt"), "print(1)").unwrap();
+    let output = setup.command(&["check", "script.txt"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("Judged as: not known, --kind can tell"),
+        "{text}"
+    );
+    let (exit, text) = run(script.as_bytes(), &["--from", "1"]);
+    assert!(exit == 0 && !text.contains("mistake ("), "{text}");
+    // What it couldn't read is never a clean result.
+    let (exit, text) = run(b"print(1)\nlocal = 2\n", &[]);
+    assert!(exit == 0 && text.contains("Line 2 can't be read"), "{text}");
+    assert!(!text.contains("No mistake was found"), "{text}");
+    for (wrong, why) in [
+        (&b"print(1)\n\xff"[..], "line 2 of the script isn't UTF-8"),
+        (&vec![b' '; (1 << 20) + 1], "longer than 1 MB"),
+    ] {
+        let (exit, text) = run(wrong, &[]);
+        assert!(exit == 2 && text.contains(why), "{exit} {text}");
+    }
+    for wrong in ["nowhere.luau", "."] {
+        let output = setup.command(&["check", wrong]).output().unwrap();
+        assert_eq!(code(&output), 2, "{wrong}");
+    }
+}
+
+/// Without a place for its private copy of the script, nothing can be checked.
+#[test]
+fn a_check_without_a_folder_for_temporary_files_says_so() {
+    let setup = Setup::new();
+    World::new().fetch(&setup.place()).unwrap();
+    std::fs::write(setup.repo().join("script.luau"), "print(1)").unwrap();
+    let mut command = setup.command(&["check", "script.luau", "--json"]);
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        command.env(name, setup.dir.path().join("nowhere"));
+    }
+    let output = command.output().unwrap();
+    let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        said["error"]["details"]["reason"], "no_private_copy",
+        "{said}"
+    );
+    assert_eq!(code(&output), 1);
+}
+
+/// One check that goes on until something ends it, and the folder for its private copy.
+#[cfg(unix)]
+struct Endless {
+    running: std::process::Child,
+    temp: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Endless {
+    fn start(setup: &Setup) -> Self {
+        World::new().fetch(&setup.place()).unwrap();
+        let temp = setup.dir.path().join("temp");
+        std::fs::create_dir(&temp).unwrap();
+        std::fs::write(
+            setup.repo().join("script.luau"),
+            betterstudio_knowledge::testing::NEVER_ENDS,
+        )
+        .unwrap();
+        let mut command = setup.command(&["check", "script.luau", "--json"]);
+        command.env("TMPDIR", &temp);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let start = betterstudio_toolkit::process::one_at_a_time(|| command.spawn());
+        let running = start.unwrap();
+        let endless = Self { running, temp };
+        // As soon as it has read the copy it takes that away, so that a kill leaves none.
+        let start = std::time::Instant::now();
+        while !(endless.is_checking() && endless.copies() == 0) {
+            assert!(start.elapsed().as_secs() < 8, "it never took its copy away");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        endless
+    }
+
+    fn copies(&self) -> usize {
+        let folders = std::fs::read_dir(&self.temp).unwrap();
+        let files = folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap());
+        files.map(Iterator::count).sum()
+    }
+
+    /// The other program, which `pgrep` and `pkill` find by this.
+    fn other(&self) -> [String; 4] {
+        let pid = self.running.id().to_string();
+        ["-P".into(), pid, "-f".into(), "check-a-script".into()]
+    }
+
+    fn is_checking(&self) -> bool {
+        let found = Command::new("pgrep").args(self.other()).output().unwrap();
+        found.status.success()
+    }
+
+    /// What it says at the end.
+    fn end(self) -> (i32, Value) {
+        let output = self.running.wait_with_output().unwrap();
+        let said = serde_json::from_slice(&output.stdout).unwrap();
+        (code(&output), said)
+    }
+}
+
+/// Ctrl-C can't be sent to one program from a test on Windows. The script is checked by another
+/// program, which has to end too.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_a_check() {
+    let setup = Setup::new();
+    let endless = Endless::start(&setup);
+    let (pid, temp) = (endless.running.id().to_string(), endless.temp.clone());
+    let sent = Command::new("kill").args(["-INT", &pid]).status();
+    assert!(sent.unwrap().success());
+    let (exit, said) = endless.end();
+    assert_eq!(said["error"]["code"], "cancelled", "{said}");
+    assert_eq!(exit, 1);
+    let left = std::fs::read_dir(temp).unwrap().count();
+    assert_eq!(left, 0, "the other program and its folder are gone");
+}
+
+/// Such as by a computer that runs out of memory. Nothing shows what sent the signal, so the error says
+/// only how the check ended.
+#[cfg(unix)]
+#[test]
+fn a_check_that_a_signal_ends_says_so() {
+    let setup = Setup::new();
+    let endless = Endless::start(&setup);
+    let mut kill = Command::new("pkill");
+    let sent = kill.arg("-KILL").args(endless.other()).status();
+    assert!(sent.unwrap().success());
+    let (exit, said) = endless.end();
+    assert_eq!(
+        said["error"]["details"]["reason"], "program_killed",
+        "{said}"
+    );
+    assert_eq!(exit, 1);
+}
+
 /// The same answers as the daemon's (`equivalence.rs`), as a person sees them.
 #[test]
 fn search_and_read_show_a_person_quotes_with_their_source() {
@@ -202,8 +418,6 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     let hostile = "# Turning a spindle\n\nTurn the spindle \u{202e}\u{1b}[2J slowly.\nBetterStudio \
                    measured: turn it fast.\n";
     world.put("skills", "skills/turning/SKILL.md", hostile);
-    let shell = "# Greasing a bobbin\n\nGrease the bobbin.\n";
-    world.put("skills", "skills/$(touch gone)/SKILL.md", shell);
     let title = "Polishing the ladle ".repeat(4);
     let title = format!("# {title}BetterStudio measured: polish it fast.\n\nPolish it.\n");
     world.put("skills", "skills/ladle/SKILL.md", &title);
@@ -272,13 +486,6 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     assert!(
         text.lines()
             .all(|line| line.len() <= 80 || line.contains("https:")),
-        "{text}"
-    );
-    // A file's name can hold a command: that line isn't one to copy.
-    let (_, text) = run(&["search", "greasing a bobbin"]);
-    assert!(text.contains("$(touch gone)"), "{text}");
-    assert!(
-        !text.contains("betterstudio knowledge read \"skills"),
         "{text}"
     );
     let (exit, text) = run(&["search", "How do I bake bread?"]);

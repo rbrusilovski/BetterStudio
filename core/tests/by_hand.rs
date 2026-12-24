@@ -12,7 +12,7 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use betterstudio_core::ops::by_hand::ImportByHand;
-use betterstudio_core::ops::by_hand::yes::{Model, Spot, Yeses};
+use betterstudio_core::ops::by_hand::yes::{Model, Spot, Yeses, shown_time};
 use betterstudio_core::registry::Registry;
 use betterstudio_model_file::ModelFile;
 use betterstudio_protocol::{ErrorCode, OperationResult, Status};
@@ -23,6 +23,8 @@ use support::harness::{Harness, Options, STUDIO};
 use tempfile::TempDir;
 
 const FILE: &str = "props/crate.glb";
+/// The template that runs before the steps are given, and again to look for the import.
+const LOOK: &str = "import_arrived";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -101,7 +103,32 @@ impl Setup {
         answer(&self.run())
     }
 
-    /// What Studio names the model when the copy for the last yes is imported.
+    /// What the person hears of earlier imports before another yes.
+    fn heard(&self) -> Vec<String> {
+        let yes = self.spot().find().unwrap().unwrap();
+        let mut all = Vec::from_iter(yes.may_be_imported());
+        all.extend(yes.each_import());
+        all
+    }
+
+    fn seen_at(&self) -> String {
+        let yes = self.spot().find().unwrap().unwrap();
+        yes.import.unwrap().seen.unwrap().at
+    }
+
+    fn delete(&self, name: &str) {
+        self.studio
+            .person::<()>(&format!("workspace['{name}']:Destroy()"));
+    }
+
+    /// Where the copy for the last yes is.
+    fn copy(&self) -> PathBuf {
+        let imports = self.home.path().join(".betterstudio/imports");
+        let folder = std::fs::read_dir(imports).unwrap().next().unwrap().unwrap();
+        folder.path().join(self.name() + ".glb")
+    }
+
+    /// What the person has to name the model when they import the copy for the last yes.
     fn name(&self) -> String {
         let spot = self.spot();
         spot.model_name(&spot.find().unwrap().unwrap())
@@ -234,7 +261,7 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
         "your own terminal showed",
         import_this.rsplit(['/', '\\']).next().unwrap(),
         &sha256[..12],
-        "press Import, once",
+        "In the window Import Preview, press Import, once",
         "fixture-run-1.rbxl",
     ] {
         assert!(steps.contains(said), "{said}: {steps}");
@@ -249,7 +276,7 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
         named["why"]
             .as_str()
             .unwrap()
-            .contains("Studio fills in another name")
+            .contains("Studio fills in the name of the scene")
     );
 
     // The person hasn't done it yet. Another daemon knows as much.
@@ -739,10 +766,335 @@ fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
     s.answer();
     s.import("multi_material_prop", 100);
     assert_eq!(s.answer()["result"], "arrived");
-    std::fs::remove_file(folder.path().join(s.name() + ".glb")).unwrap();
+    std::fs::copy(
+        fixture("nested_parents"),
+        folder.path().join(s.name() + ".glb"),
+    )
+    .unwrap();
     let result = s.run();
     assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
-    assert!(result.errors[0].message.contains("imported already"));
+    let heard = s.heard();
+    assert_eq!(heard.len(), 2);
+    for part in heard {
+        assert!(result.errors[0].message.contains(&part), "{part}");
+    }
+}
+
+/// A person took it back, or deleted its copy to do so. Then nothing that comes back at the copy's path
+/// makes it count again, and what is known of earlier imports stays.
+#[test]
+fn a_yes_that_was_taken_back_never_counts_again() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+    let is_ended = || {
+        let result = s.run();
+        assert_eq!(
+            refused(&result),
+            (ErrorCode::ApprovalRequired, "yes_ended".into())
+        );
+        let said = &result.errors[0].message;
+        assert!(said.contains("was imported already"), "{said}");
+        // Nothing tells an agent where a file would have to be.
+        assert!(!said.contains(".betterstudio"), "{said}");
+    };
+    for steps_first in [false, true] {
+        for by_hand in [false, true] {
+            s.say_yes();
+            if steps_first {
+                assert_eq!(s.answer()["result"], "waiting_for_person");
+            }
+            let heard = s.heard();
+            let copy = s.copy();
+            if by_hand {
+                std::fs::remove_file(&copy).unwrap();
+                // Until it was noticed, nobody knows.
+                std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+                let yes = s.spot().find().unwrap().unwrap();
+                assert!(s.spot().model(&yes).unwrap().is_some());
+                std::fs::remove_file(&copy).unwrap();
+                is_ended();
+            } else {
+                assert!(s.spot().take_back().unwrap());
+                assert!(!copy.exists());
+            }
+            assert!(!s.spot().take_back().unwrap(), "it has ended");
+            std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+            is_ended();
+            assert_eq!(s.heard(), heard);
+        }
+    }
+    s.say_yes();
+    assert_eq!(s.answer()["result"], "waiting_for_person");
+}
+
+/// The yes ends while a call waits for Studio. No steps are given then, the first time or later, also if
+/// the copy is back at once.
+#[test]
+fn a_yes_that_ends_during_a_call_gives_no_steps() {
+    for steps_first in [false, true] {
+        for (taken_back, put_back) in [(false, false), (true, false), (true, true)] {
+            let s = Setup::new();
+            s.say_yes();
+            if steps_first {
+                assert_eq!(s.answer()["result"], "waiting_for_person");
+            }
+            let (spot, copy) = (s.spot(), s.copy());
+            s.studio
+                .before_does(LOOK, 1 + usize::from(steps_first), move || {
+                    if taken_back {
+                        assert!(spot.take_back().unwrap());
+                    } else {
+                        std::fs::remove_file(&copy).unwrap();
+                    }
+                    if put_back {
+                        std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+                    }
+                });
+            let reason = refused(&s.run()).1;
+            assert!(["yes_ended", "yes_changed"].contains(&&*reason), "{reason}");
+            assert_eq!(refused(&s.run()).1, "yes_ended");
+            assert_eq!(s.heard().is_empty(), !steps_first && taken_back);
+        }
+    }
+}
+
+/// What a check saw is kept, also if the yes ended or was replaced during that very check.
+#[test]
+fn a_sighting_isnt_lost_when_the_yes_ends_meanwhile() {
+    for new_yes in [false, true] {
+        for (name, told) in [
+            (None, "the whole file was seen"),
+            (Some("Scene"), "could be that import"),
+        ] {
+            let s = Setup::new();
+            s.say_yes();
+            s.answer();
+            let body = pieces(&model("multi_material_prop"), 100);
+            let name = name.map_or_else(|| s.name(), String::from);
+            s.studio.person::<()>(&import(&name, &body));
+            let spot = s.spot();
+            s.studio.before_does(LOOK, 2, move || {
+                if new_yes {
+                    let model = Model::read(&fixture("multi_material_prop")).unwrap();
+                    spot.give(FILE, &model).unwrap();
+                } else {
+                    assert!(spot.take_back().unwrap());
+                }
+            });
+            s.run();
+            let heard = s.heard();
+            assert_eq!(heard.len(), 2, "{heard:?}");
+            assert!(heard[1].contains(told), "{heard:?}");
+            // The one that ended stays ended, and the new one isn't used up.
+            if new_yes {
+                assert_eq!(s.answer()["result"], "waiting_for_person");
+            } else {
+                assert_eq!(refused(&s.run()).1, "yes_ended");
+            }
+        }
+    }
+}
+
+/// The copy is found gone also when the file in the project has changed too.
+#[test]
+fn a_changed_file_hides_no_copy_that_is_gone() {
+    let s = Setup::new();
+    s.say_yes();
+    let copy = s.copy();
+    std::fs::remove_file(&copy).unwrap();
+    s.put("nested_parents");
+    assert_eq!(refused(&s.run()).1, "yes_ended");
+    s.put("multi_material_prop");
+    std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+    assert_eq!(refused(&s.run()).1, "yes_ended");
+}
+
+/// `asset approve-upload` shows this right before the person says yes. In real Studio it once called a
+/// character with the import's name an import (2026-12-23).
+#[test]
+fn what_a_person_hears_before_another_yes_is_true() {
+    let s = Setup::new();
+    let maybe = |part: &str| {
+        let said = s.heard();
+        assert!(
+            said[0].contains("may have been imported already"),
+            "{said:?}"
+        );
+        assert!(said[0].contains("another upload"), "{said:?}");
+        assert!(
+            said.len() == 2 && said[1].contains(part),
+            "{part}: {said:?}"
+        );
+        assert!(!said.concat().contains("the whole file was"), "{said:?}");
+    };
+    let whole = |id| pieces(&model("multi_material_prop"), id);
+    s.say_yes();
+    assert_eq!(s.heard(), Vec::<String>::new());
+    assert_eq!(s.answer()["result"], "waiting_for_person");
+    maybe("never recognized an import");
+    // It fits, but kept another name.
+    assert!(!s.heard()[1].contains("could be that import"));
+    s.studio.person::<()>(&import("Scene", &whole(100)));
+    assert_eq!(s.answer()["result"], "cant_tell");
+    maybe("never recognized an import");
+    maybe("something was in Studio that could be that import");
+    s.delete("Scene");
+    assert_eq!(s.answer()["result"], "nothing_arrived");
+    maybe("something was in Studio that could be that import");
+    // Another model gets the name.
+    let name = s.name();
+    s.studio
+        .person::<()>(&import(&name, &pieces(&model("lopsided_axes"), 300)));
+    assert_eq!(s.answer()["result"], "not_this_file");
+    maybe("or another model");
+    s.delete(&name);
+    let answer = s.answer();
+    assert_eq!(answer["result"], "gone");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(summary.contains("or another model"), "{summary}");
+    assert!(!summary.contains("This import was in"), "{summary}");
+    assert!(
+        summary.contains("never recognized it as the whole file"),
+        "{summary}"
+    );
+    assert!(!summary.contains("never the whole file"), "{summary}");
+    maybe("could be that import");
+    maybe("or another model");
+    // A part of the file.
+    s.studio.person::<()>(&import(&name, &whole(400)[1..]));
+    assert_eq!(s.answer()["result"], "partly_arrived");
+    maybe("didn't recognize it as the whole file");
+    let first = s.seen_at();
+    s.delete(&name);
+
+    // Now the real one. The time is its own, not that of the other model.
+    s.import("multi_material_prop", 500);
+    assert_eq!(s.answer()["result"], "arrived");
+    assert!(s.seen_at() > first);
+    let said = s.heard();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("was imported already. "), "{said:?}");
+    assert!(said[1].contains("the whole file was seen"), "{said:?}");
+    assert!(said[1].contains(&shown_time(&s.seen_at())), "{said:?}");
+    s.delete(&name);
+    assert_eq!(s.answer()["result"], "gone");
+    assert_eq!(s.heard(), said);
+    // Another yes forgets nothing.
+    s.say_yes();
+    s.say_yes();
+    assert_eq!(s.heard(), said);
+}
+
+/// An older import explains nothing about a newer one, so the person hears of each, the newest first.
+#[test]
+fn no_import_hides_another_one() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+    s.delete(&s.name());
+
+    s.say_yes();
+    s.answer();
+    let name = s.name();
+    s.studio
+        .person::<()>(&import(&name, &pieces(&model("lopsided_axes"), 200)));
+    assert_eq!(s.answer()["result"], "not_this_file");
+    s.delete(&name);
+
+    // This one is real, and kept the name that Studio fills in.
+    s.say_yes();
+    s.answer();
+    let body = pieces(&model("multi_material_prop"), 300);
+    s.studio.person::<()>(&import("Scene", &body));
+    assert_eq!(s.answer()["result"], "cant_tell");
+
+    let said = s.heard();
+    assert!(said[0].contains("maybe more often"), "{said:?}");
+    assert_eq!(said.len(), 4, "{said:?}");
+    let kinds = ["never recognized", "or another model", "the whole file was"];
+    for (line, kind) in said[1..].iter().zip(kinds) {
+        assert!(line.contains(kind), "{kind}: {said:?}");
+    }
+    for _ in 0..2 {
+        s.say_yes();
+        assert_eq!(s.heard(), said);
+    }
+}
+
+/// Every check before the import gives the steps again, and the person can press Import after any of them.
+#[test]
+fn the_last_time_that_steps_were_given_is_kept() {
+    let s = Setup::new();
+    let noted = || s.spot().find().unwrap().unwrap().import.unwrap();
+    s.say_yes();
+    s.answer();
+    let first = noted();
+    assert_eq!(first.last_given.as_ref(), Some(&first.since));
+    let mut before = first.clone();
+    let whole = pieces(&model("multi_material_prop"), 100);
+    for result in ["nothing_arrived", "cant_tell"] {
+        if result == "cant_tell" {
+            s.studio.person::<()>(&import("Scene", &whole));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let answer = s.answer();
+        assert_eq!(answer["result"], result);
+        assert!(!answer["steps"].as_array().unwrap().is_empty());
+        let now = noted();
+        assert_eq!(now.since, first.since);
+        assert!(now.last_given > before.last_given, "{result}");
+        before = now;
+    }
+    // No steps are given once it was seen.
+    s.studio
+        .person::<()>(&format!("workspace.Scene.Name = {:?}", s.name()));
+    assert_eq!(s.answer()["result"], "arrived");
+    assert_eq!(noted().last_given, before.last_given);
+}
+
+/// A whole import can look unlike the file. Then nobody is told that less was uploaded.
+#[test]
+fn an_import_that_isnt_recognized_isnt_called_incomplete() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let name = s.name();
+    let mut body = pieces(&model("multi_material_prop"), 100);
+    // Every part of the file, and one that the person added.
+    body.push(pieces(&model("lopsided_axes"), 200).remove(0));
+    s.studio.person::<()>(&import(&name, &body));
+    let answer = s.answer();
+    assert_eq!(answer["result"], "not_this_file");
+    let found = &answer["found"];
+    assert_eq!(found["parts_matched"], found["parts_in_file"]);
+    let mut told = s.heard();
+
+    s.studio.person::<()>("reopen()");
+    let elsewhere = json!({ "studio_id": "<studio-id-2>", "file": FILE });
+    for (result, reason) in [
+        (s.run(), "place_closed"),
+        (s.with(elsewhere), "another_studio"),
+    ] {
+        assert_eq!(refused(&result).1, reason);
+        told.push(result.errors[0].message.clone());
+        let said = told.last().unwrap();
+        assert!(
+            said.contains("may be this import or another model"),
+            "{said}"
+        );
+        assert!(!said.contains("This import was seen"), "{said}");
+    }
+    for said in &told[1..] {
+        assert!(said.contains("recognize"), "{said}");
+        for wrong in ["wasn't", "never the whole", "only a part", "finished"] {
+            assert!(!said.contains(wrong), "{wrong}: {said}");
+        }
+    }
 }
 
 /// This one refusal names the copy, for the person to know which file not to import.
@@ -833,6 +1185,14 @@ fn two_agents_at_once_use_one_yes() {
             assert_eq!(refused(result).1, "yes_changed");
             assert!(result.errors[0].retriable);
         }
+    }
+    // Once the steps were given, checks at the same moment all get their answer.
+    let checks: Vec<OperationResult> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4).map(|_| scope.spawn(|| s.run())).collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    for check in &checks {
+        assert_eq!(answer(check)["result"], "nothing_arrived");
     }
     s.import("multi_material_prop", 100);
     assert_eq!(s.answer()["result"], "arrived");

@@ -216,7 +216,7 @@
           ]
         },
         "state": {
-          "description": "`ready`, or `starting` while Studio is still starting.",
+          "description": "`ready`, `starting` while Studio is still starting, or `not_answering`: it is open, but it\nis busy or frozen. A newer daemon may say something else; only `ready` means ready.",
           "type": "string"
         },
         "studio_id": {
@@ -255,7 +255,7 @@
       ]
     },
     "Readiness": {
-      "description": "Whether an operation can run now (spec §13.2), as `studio.probe` reports it for Studio's\noperations; operations that need no Studio are `ready` whenever the daemon answers.",
+      "description": "Whether an operation can run now (spec §13.2). `connect` repeats what `studio.probe` says of the\nchosen Studio; `doctor` corrects it for the remembered one (decision 0008 rule 9). Operations that\nneed no Studio are `ready` whenever the daemon answers.",
       "oneOf": [
         {
           "description": "`ready`: it can run now.",

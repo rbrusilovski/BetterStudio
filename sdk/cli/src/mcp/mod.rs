@@ -17,6 +17,7 @@
 //!   the status is `failed` (rule 14). Some clients (Claude Code) show only the text of an
 //!   error, so the text carries what the model needs: each error's code, a conflict report's
 //!   reason, property values and `next`, and a front door error's `details.readback`.
+//!   A skill's page is text alone (decision 0019 rule 11).
 //!
 //! A tool's run is cancelled when the client cancels its request or closes stdin, and a client that
 //! gives a progress token hears every few seconds that it still runs (decision 0017).
@@ -38,7 +39,7 @@ use betterstudio_protocol::{AccessLevel, ErrorCode, OperationDescriptor, Operati
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
-    FrontDoorError, Invocation, exit, project_folder, summarize, summarize_for,
+    FrontDoorError, Invocation, asked_descriptor, exit, project_folder, summarize, summarize_for,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -53,6 +54,7 @@ use tokio::sync::{Mutex, watch};
 
 use crate::args::McpArgs;
 use crate::op::{describe_text, find};
+use crate::skills::SKILL_PAGES;
 use session::{Daemon, Waiter, agent_name};
 use tools::{DESCRIBE, DescribeCall, FamilyCall, arguments, exposed};
 
@@ -267,7 +269,7 @@ impl Server {
                 Some(json!({ "operations": names })),
             ));
         };
-        let invocation = match self.invocation(&call, &descriptor) {
+        let invocation = match self.invocation(&call, &descriptor, daemon.operations()) {
             Ok(invocation) => invocation,
             Err(err) => return Ok(front_door_error(&err)),
         };
@@ -294,7 +296,8 @@ impl Server {
     fn invocation(
         &self,
         call: &FamilyCall,
-        descriptor: &betterstudio_protocol::OperationDescriptor,
+        descriptor: &OperationDescriptor,
+        all: &[OperationDescriptor],
     ) -> Result<(Invocation, Filled), FrontDoorError> {
         let mut invocation = Invocation::new(
             &call.operation,
@@ -306,12 +309,13 @@ impl Server {
         if invocation.names_studio() {
             return Ok((invocation, Filled::Given));
         }
-        let choice = if studio::fills_studio_id(descriptor) {
+        let taker = asked_descriptor(&invocation, Some(descriptor), all);
+        let choice = if taker.is_some_and(studio::fills_studio_id) {
             studio::read_choice(&self.folder)?
         } else {
             None
         };
-        let filled = studio::fill_studio_id(&mut invocation, Some(descriptor), choice.as_ref());
+        let filled = studio::fill_studio_id(&mut invocation, taker, choice.as_ref());
         Ok((invocation, filled))
     }
 
@@ -365,6 +369,9 @@ fn envelope_result(
     choose_again: bool,
     descriptor: &OperationDescriptor,
 ) -> CallToolResult {
+    if let Some(page) = skill_page(&raw.result) {
+        return page;
+    }
     let summary = summarize_for(&raw.result, Some(descriptor));
     let mut content = vec![ContentBlock::text(summary)];
     if choose_again {
@@ -378,6 +385,22 @@ fn envelope_result(
     // The envelope exactly as the daemon sent it; `call_raw` already parsed this text.
     result.structured_content = Some(serde_json::from_str(&raw.text).unwrap_or(Value::Null));
     result
+}
+
+/// A skill's page as text alone (decision 0019 rule 11): every client shows that to its agent, and the
+/// page is sent once. Warnings come before it, because it says that all below is the skill's own
+/// text. None for any other result, such as an error.
+fn skill_page(result: &OperationResult) -> Option<CallToolResult> {
+    if !SKILL_PAGES.contains(&result.operation.name.as_str()) {
+        return None;
+    }
+    let page = result.output.as_ref()?["text"].as_str()?;
+    let warnings = result.warnings.iter();
+    let warnings = warnings.map(|warning| format!("Warning: {}", warning.message));
+    let texts = warnings.chain([page.to_string()]);
+    Some(CallToolResult::success(
+        texts.map(ContentBlock::text).collect(),
+    ))
 }
 
 /// Whether a result is an MCP error: exactly when its status is `failed`. A `partially_applied`
@@ -590,6 +613,23 @@ async fn close(daemon: &Mutex<Daemon>) {
 
 #[cfg(test)]
 mod tests {
+    /// The page says that all below is the skill's own text, so nothing of ours comes after it.
+    #[test]
+    fn a_skills_page_is_the_last_text() {
+        let result = r#"{"envelope_version":1,"operation":{"name":"skills.read","version":1},
+            "status":"succeeded","acknowledgement":"none","output":{"text":"The page."},
+            "warnings":[{"message":"one"},{"message":"two"}]}"#;
+        let result = betterstudio_protocol::OperationResult::from_json(result).unwrap();
+        let page = super::skill_page(&result).unwrap();
+        assert!(page.structured_content.is_none());
+        let texts = page
+            .content
+            .iter()
+            .map(|block| &block.as_text().unwrap().text);
+        let texts: Vec<_> = texts.collect();
+        assert_eq!(texts, ["Warning: one", "Warning: two", "The page."]);
+    }
+
     /// A client may show an agent only these, not the tool's description, so they too say that
     /// a record's text isn't BetterStudio speaking (decision 0012 rule 16).
     #[test]

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterstudio_protocol::{
     OperationDescriptor, OperationError, OperationName, OperationVersion, SideEffects,
 };
-use betterstudio_skill_package::{Package, SkillTool};
+use betterstudio_skill_package::{Package, SkillTool, why_no_skill_runs};
 
 use crate::problem::{missing, refused};
 
@@ -29,6 +29,8 @@ pub struct ToolChoice {
     pub version: OperationVersion,
     /// Whether the skill was tested with it. If not, the tool's author says that it still fits.
     pub tested: bool,
+    /// Whether it changes something, so that only `skills.run_change` runs it.
+    pub changes: bool,
 }
 
 /// What a skill finds on this computer.
@@ -87,7 +89,11 @@ impl Computer {
     /// The version of the tool to run: the latest one it was tested with, or else a later one that
     /// still fits. What the tool needs and changes is compared here again, because a skill may
     /// have been installed before this BetterStudio had that version.
-    fn tool(&self, tool: &SkillTool, package: &Package) -> Result<ToolChoice, OperationError> {
+    pub(crate) fn tool(
+        &self,
+        tool: &SkillTool,
+        package: &Package,
+    ) -> Result<ToolChoice, OperationError> {
         let name = tool.name.as_str();
         let here = || (self.operations.iter()).filter(|d| d.name.as_str() == name);
         let newest = |d: &&OperationDescriptor| d.version;
@@ -125,18 +131,18 @@ impl Computer {
                 ),
             ));
         };
-        let Some(facts) = &chosen.tool else {
+        let Some(facts) = chosen.tool.as_ref().filter(|_| chosen.is_a_tool()) else {
             return Err(refused(
                 "not_a_tool",
                 format!("it runs `{name}`, which isn't a toolkit tool, so no skill may run it"),
             ));
         };
-        if chosen.side_effects != SideEffects::ReadOnly {
+        if let Some(why) = why_no_skill_runs(chosen) {
             return Err(refused(
-                "changes_something",
+                "never_for_a_skill",
                 format!(
-                    "it runs the tool `{name}`, which changes something, and no skill can run such \
-                     a tool yet: a version of the skill that only names it in `mentions` can be used"
+                    "it runs the tool `{name}`, which {why}, so no skill can run it: use a version \
+                     of the skill that only names it in `mentions`"
                 ),
             ));
         }
@@ -170,6 +176,7 @@ impl Computer {
         Ok(ToolChoice {
             version: chosen.version,
             tested: tested.is_some(),
+            changes: chosen.side_effects != SideEffects::ReadOnly,
         })
     }
 }

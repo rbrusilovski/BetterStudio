@@ -37,10 +37,11 @@ impl Output {
         let _ = out.flush();
     }
 
-    /// Prints human text on stdout; nothing with `--json`.
+    /// Prints human text on stdout, with a line feed at the end if it has none; nothing with
+    /// `--json`.
     pub fn human(&self, text: &str) {
         if !self.json {
-            self.line(text.trim_end_matches('\n'));
+            self.line(text.strip_suffix('\n').unwrap_or(text));
         }
     }
 

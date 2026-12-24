@@ -168,6 +168,7 @@ fn tools_are_listed_and_described_on_both_sides() {
         "asset.check",
         "asset.import",
         "asset.import_by_hand",
+        "knowledge.check",
         "mesh.inspect",
         "rig.inspect",
         "studio.capture",
@@ -263,6 +264,95 @@ fn mesh_inspect_says_what_to_do_without_a_blender() {
         let mcp = world.env.mcp(world.project.path(), &[]).await;
         let call = json!({ "operation": "mesh.inspect", "input": input });
         assert_eq!(structured(&mcp.call("tools", call).await), given);
+        mcp.close().await;
+    });
+}
+
+/// Whether Blender ran in a sandbox is said on both sides, in answers, errors and reused answers.
+#[test]
+fn mesh_inspect_says_on_both_sides_that_there_was_no_sandbox() {
+    let mut world = World::new();
+    let home = tempfile::tempdir().unwrap();
+    // On the same disk as the stand-in, so that a link will do.
+    let blender = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let program = blender.path().join("blender.exe");
+    std::fs::hard_link(
+        env!("CARGO_BIN_EXE_betterstudio-cli-fake-blender"),
+        &program,
+    )
+    .unwrap();
+    let set = |name: &str, text: &str| std::fs::write(blender.path().join(name), text).unwrap();
+    set("version", "Blender 5.2.5 LTS\n\tbuild hash: aaaa\n");
+    let scene = json!({ "found": {
+        "scene": "Scene", "other_scenes": [], "in_no_scene": [],
+        "units": { "system": "METRIC", "scale_length": 1.0, "length_unit": "METERS" },
+        "objects": [], "object_types": {}, "modifier_types": {},
+    }});
+    set("result.json", &scene.to_string());
+    write_choice(&choice_file(home.path()), &program).unwrap();
+    for name in ["HOME", "USERPROFILE"] {
+        world.env.set(name, home.path());
+    }
+    let _daemon = Foreground::start(&world.env);
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/blender/nested_parents.blend"
+    );
+    std::fs::copy(fixture, world.project.path().join("a.blend")).unwrap();
+    let folder = world.project.path().to_str().unwrap();
+    let ask = |input: &Value| {
+        let text = input.to_string();
+        let args = [
+            "tool",
+            "run",
+            "mesh.inspect",
+            "--project",
+            folder,
+            "--input",
+            &text,
+            "--json",
+        ];
+        world.env.cli(&args).json()
+    };
+    let none = json!({ "on": false, "reason": "not_on_this_system" });
+    let warned = |given: &Value| {
+        let first = given["warnings"][0]["message"].as_str().unwrap();
+        assert!(first.contains("without a sandbox"), "{given}");
+        assert!(first.ends_with("strangers."), "it is cut off: {first}");
+    };
+    let is_reused = |given: &Value| given["output"]["reused"] == json!(true);
+
+    runtime().block_on(async {
+        let mcp = world.env.mcp(world.project.path(), &[]).await;
+        let ask_mcp = async |input: &Value| {
+            let call = json!({ "operation": "mesh.inspect", "input": input });
+            structured(&mcp.call("tools", call).await)
+        };
+        // A new answer from each side, and then each again.
+        let inputs = [
+            json!({ "file": "a.blend" }),
+            json!({ "file": "a.blend", "objects": ["x"] }),
+        ];
+        let given = [
+            ask(&inputs[0]),
+            ask_mcp(&inputs[1]).await,
+            ask(&inputs[1]),
+            ask_mcp(&inputs[0]).await,
+        ];
+        for given in &given {
+            assert_eq!(given["output"]["answer"]["sandbox"], none, "{given}");
+            warned(given);
+        }
+        assert_eq!(given.each_ref().map(is_reused), [false, false, true, true]);
+
+        set("crash", "");
+        let input = json!({ "file": "a.blend", "uv_coordinates": true });
+        for given in [ask(&input), ask_mcp(&input).await] {
+            let details = &given["errors"][0]["details"];
+            assert_eq!(details["reason"], "blender_crashed", "{given}");
+            assert_eq!(details["sandbox"], none, "{given}");
+            warned(&given);
+        }
         mcp.close().await;
     });
 }

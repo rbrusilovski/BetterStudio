@@ -326,6 +326,46 @@ impl Handler for Changes {
     }
 }
 
+/// Runs `test.changes` as its own work, as `skills.run_change` runs a tool, once its gate opens. It
+/// has longer itself.
+struct ForASkill(Arc<Gate>);
+
+/// How `test.changes` is run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum By {
+    Itself,
+    ASkill,
+}
+
+impl Handler for ForASkill {
+    type Input = Empty;
+    type Output = Value;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "test.for_a_skill",
+            version: 1,
+            description: "Runs another tool.",
+            side_effects: betterstudio_protocol::SideEffects::ChangesProject,
+            duration: DurationClass::Minutes,
+            cost: "None.",
+            needs_editor: false,
+            deadline_seconds: Some(10 * CHANGES_SECONDS),
+        }
+    }
+
+    fn tool(&self) -> Option<betterstudio_protocol::ToolFacts> {
+        let tool = Long(Arc::default(), Arc::default());
+        Some(tool.info().facts())
+    }
+
+    fn run(&self, ctx: &Context<'_>, _: Empty) -> Result<Outcome<Value>, OperationError> {
+        self.0.enter();
+        let operation = serde_json::from_value(json!({ "name": "test.changes", "version": 1 }));
+        ctx.run_another(operation.unwrap(), json!({}), json!({ "for": "a skill" }))
+    }
+}
+
 /// A client whose `test.changes` is at its gate.
 struct AtItsGate {
     client: Client,
@@ -333,11 +373,12 @@ struct AtItsGate {
     sent: Arc<Mutex<Vec<bool>>>,
     server: TestServer,
     project: TempDir,
+    by: By,
     _release: ReleaseOnDrop,
 }
 
 impl AtItsGate {
-    async fn start(sends_first: bool) -> Self {
+    async fn start(sends_first: bool, by: By) -> Self {
         let gate = Arc::new(Gate::default());
         let sent = Arc::new(Mutex::new(Vec::new()));
         let mut registry = Registry::builtin();
@@ -346,14 +387,29 @@ impl AtItsGate {
             sends_first,
             sent: Arc::clone(&sent),
         });
+        let before = Arc::new(Gate::default());
+        let _release_before = ReleaseOnDrop(Arc::clone(&before));
+        registry.add(ForASkill(Arc::clone(&before)));
         let server = TestServer::start_with(registry, ChannelOptions::default()).await;
         let project = project_dir(AccessLevel::ReadWrite);
         let mut client = connect(&server, &hello(&project, AccessLevel::ReadWrite))
             .await
             .unwrap();
-        let request = client.request("test.changes", 1, json!({}));
+        let name = match by {
+            By::Itself => "test.changes",
+            By::ASkill => "test.for_a_skill",
+        };
+        let request = client.request(name, 1, json!({}));
         send(&mut client, &[serde_json::to_value(request).unwrap()]).await;
-        gate.wait_entered().await;
+        if by == By::ASkill {
+            // The tool starts while this thread is held. So where the test has one thread, the
+            // channel always hears of the start after the test has moved the clock.
+            before.wait_entered().await;
+            before.release();
+            gate.wait_entered_blocking();
+        } else {
+            gate.wait_entered().await;
+        }
         Self {
             client,
             _release: ReleaseOnDrop(Arc::clone(&gate)),
@@ -361,6 +417,7 @@ impl AtItsGate {
             sent,
             server,
             project,
+            by,
         }
     }
 
@@ -378,7 +435,13 @@ impl AtItsGate {
         let result = String::from_utf8(result.expect("an answer")).unwrap();
         let result = OperationResult::from_json(&result).unwrap();
         assert_eq!(first_error(&result), code, "{result:?}");
-        assert!(result.errors[0].message.contains("changed nothing"));
+        let message = &result.errors[0].message;
+        assert!(message.contains("changed nothing"));
+        // Whoever ran it hears of the tool and its limit.
+        assert!(message.starts_with("test.changes "), "{message}");
+        assert!(code == ErrorCode::Cancelled || message.contains(" 60 s limit"));
+        let output = (self.by == By::ASkill).then(|| json!({ "for": "a skill" }));
+        assert_eq!(result.output, output);
         self.gate.release();
         let started = Instant::now();
         while self.sent.lock().unwrap().is_empty() {
@@ -396,30 +459,39 @@ impl AtItsGate {
 async fn a_cancelled_tool_is_given_up_only_before_it_sends_its_change() {
     // The cancel comes once the tool is at its gate. Sent with the request, it could end the run
     // before a slow machine got there.
-    let mut run = AtItsGate::start(true).await;
-    send(&mut run.client, &[cancel()]).await;
-    let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
-    let early = run.client.connection().read_result();
-    let early = tokio::time::timeout(most, early).await;
-    assert!(early.is_err(), "it is still at work");
-    run.answers_for_itself().await;
+    let one = async |by| {
+        let mut run = AtItsGate::start(true, by).await;
+        send(&mut run.client, &[cancel()]).await;
+        let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
+        let early = run.client.connection().read_result();
+        let early = tokio::time::timeout(most, early).await;
+        assert!(early.is_err(), "it is still at work: {by:?}");
+        run.answers_for_itself().await;
 
-    let mut run = AtItsGate::start(false).await;
-    send(&mut run.client, &[cancel()]).await;
-    run.gives_up(ErrorCode::Cancelled).await;
+        let mut run = AtItsGate::start(false, by).await;
+        send(&mut run.client, &[cancel()]).await;
+        run.gives_up(ErrorCode::Cancelled).await;
+    };
+    tokio::join!(one(By::Itself), one(By::ASkill));
 }
 
-/// Stops tokio's clock and moves it to when `test.changes`, which is at `gate`, is late. The clock
+/// Stops tokio's clock and moves it to when `test.changes`, which is at its gate, is late. The clock
 /// stands still until the gate opens. In the end it does by itself, so that no test hangs.
-async fn make_late(gate: &Arc<Gate>) {
-    let gate = Arc::clone(gate);
+async fn make_late(run: &AtItsGate) {
+    let gate = Arc::clone(&run.gate);
     std::thread::spawn(move || {
         std::thread::sleep(TIMEOUT);
         gate.release();
     });
     tokio::time::pause();
     // A little more, because the clock counts in whole milliseconds.
-    let limit = Duration::from_secs(CHANGES_SECONDS.into());
+    // For a skill, the time is that of any tool: its limit, and what it gets to stop in.
+    let more = if run.by == By::ASkill {
+        STOP_SECONDS
+    } else {
+        0
+    };
+    let limit = Duration::from_secs((CHANGES_SECONDS + more).into());
     tokio::time::advance(limit + Duration::from_millis(100)).await;
 }
 
@@ -427,20 +499,23 @@ async fn make_late(gate: &Arc<Gate>) {
 /// doesn't matter how slow the machine is.
 #[tokio::test]
 async fn a_late_tool_is_given_up_only_before_it_sends_its_change() {
-    let run = AtItsGate::start(true).await;
-    let hello = hello(&run.project, AccessLevel::ReadOnly);
-    let mut other = connect(&run.server, &hello).await.unwrap();
-    make_late(&run.gate).await;
-    // By the time another client has its answer, the daemon has seen that the run is late.
-    let info = other.request("project.info", 1, json!({}));
-    other.call(&info).await.unwrap();
-    tokio::time::resume();
-    run.answers_for_itself().await;
+    for by in [By::Itself, By::ASkill] {
+        let run = AtItsGate::start(true, by).await;
+        let hello = hello(&run.project, AccessLevel::ReadOnly);
+        let mut other = connect(&run.server, &hello).await.unwrap();
+        make_late(&run).await;
+        // By the time another client has its answer, the daemon has seen that the run is late.
+        let info = other.request("project.info", 1, json!({}));
+        other.call(&info).await.unwrap();
+        tokio::time::resume();
+        run.answers_for_itself().await;
 
-    let run = AtItsGate::start(false).await;
-    // If it isn't given up, its own answer comes in the end, and fails the test.
-    make_late(&run.gate).await;
-    run.gives_up(ErrorCode::Timeout).await;
+        let run = AtItsGate::start(false, by).await;
+        // If it isn't given up, its own answer comes in the end, and fails the test.
+        make_late(&run).await;
+        run.gives_up(ErrorCode::Timeout).await;
+        tokio::time::resume();
+    }
 }
 
 /// The dispatcher doesn't answer in its place either, however long it really took.
@@ -473,9 +548,7 @@ fn a_tool_that_sent_its_change_and_ran_past_its_limit_answers_for_itself() {
         "operation": { "name": "test.changes", "version": 1 },
     });
     std::thread::spawn(move || {
-        while gate.state.lock().unwrap().0 == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        gate.wait_entered_blocking();
         // More than the 0.5 s that no run is called late for.
         std::thread::sleep(Duration::from_millis(600));
         gate.release();

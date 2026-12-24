@@ -42,6 +42,8 @@ Read-only commands (they change nothing and never start the daemon):
   knowledge search <question>  Find what the accepted Roblox docs, and what BetterStudio
                          measured in Studio, say about a plain question
   knowledge read <page>  Read a page that a search found
+  knowledge check <file>  Find made-up, misplaced and outdated Roblox names in a script,
+                         without running it
   knowledge status       Show this computer's knowledge snapshot and check it for damage
   knowledge leaks        Look for text copied from the snapshot before you commit or publish
   daemon status          Show whether the daemon runs, its version and who is connected
@@ -53,6 +55,12 @@ Read-only commands (they change nothing and never start the daemon):
   tool run <name>        Run a tool; a very big answer is saved in .betterstudio/answers/
   skills list            List the project's skills and the ones it could install
   skills inspect <id>    Show one skill: what it needs, may run and draws on
+  skills use <id>        Start using a skill for a job: prints what to do
+  skills read <use> <path>  Print another part of a skill in use
+  skills run <use> <tool>  Run a tool that only reads, for a skill in use
+  skills report <use>    Show what each page and tool of a use cost in tokens
+  skills index           Show the list of the project's skills for its AGENTS.md, for agents
+                         without BetterStudio's MCP server
   skills check <folder>  Check a skill package you are writing
 
 Commands that change something:
@@ -72,12 +80,15 @@ Commands that change something:
                          with --folder one of your own (asks first)
   skills rollback <id>   Go back to the version from before a skill's last update
   skills remove <id>     Take a skill out of the project
+  skills index --write   Put that list in the project's AGENTS.md; later changes to the skills
+                         keep it up to date
   knowledge fetch        Download the accepted Roblox docs and build this computer's
                          knowledge snapshot from them
   knowledge remove-engine-data  Take Roblox's engine data out of the snapshot and
                          keep it out
   op run --write <name>  Run an operation, letting it change the project or Studio
   tool run --write <name>  The same for a tool, such as asset.import
+  skills run-change <use> <tool>  The same for a tool of a skill in use
   mcp                    Serve the operations to an MCP client (such as Claude Code) over
                          stdin and stdout; starts the daemon if needed
 
@@ -286,6 +297,12 @@ pub enum KnowledgeCommand {
     /// [read-only] Read a page of this computer's snapshot, a part at a time. Exits 7 without a
     /// usable snapshot.
     Read(ReadArgs),
+    /// [read-only] Find the uses of Roblox's API in one Luau script that are mistakes or outdated
+    /// by this computer's snapshot: names that are made up, on the wrong type, or not for this kind
+    /// of script. The script is
+    /// never run, and what its text can't settle is called unsure. Uses no internet. Exits 0
+    /// whatever it finds, 2 for a file it can't check, and 7 without a usable snapshot.
+    Check(CheckArgs),
     /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
     /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1
     /// when there is none or it is damaged.
@@ -342,6 +359,45 @@ pub struct ReadArgs {
     /// Where to begin, in characters.
     #[arg(long, value_name = "N")]
     pub from: Option<u32>,
+}
+
+/// `knowledge check`'s arguments.
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// The script's file.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+    /// What kind of script it is. Without this, the file's name tells where it runs, but not whether
+    /// it is a plugin's: then what only plugins may use is unsure.
+    #[arg(long, value_name = "KIND", value_enum)]
+    pub kind: Option<CheckKind>,
+    /// Which finding to begin with, to see more of them.
+    #[arg(long, value_name = "N")]
+    pub from: Option<u32>,
+}
+
+/// The kinds of script, by what they may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CheckKind {
+    /// A Script that runs on the server
+    Server,
+    /// A LocalScript, or a Script that runs on the client
+    Client,
+    /// A ModuleScript, which runs wherever it is required
+    Module,
+    /// Any script of a Studio plugin
+    Plugin,
+}
+
+impl From<CheckKind> for betterstudio_knowledge::check::ScriptKind {
+    fn from(kind: CheckKind) -> Self {
+        match kind {
+            CheckKind::Server => Self::Server,
+            CheckKind::Client => Self::Client,
+            CheckKind::Module => Self::Module,
+            CheckKind::Plugin => Self::Plugin,
+        }
+    }
 }
 
 /// The parts of a lookup that can be long.
@@ -441,7 +497,8 @@ pub enum AssetCommand {
     /// a person only: it shows what is uploaded, asks in a terminal, and has no flag to skip that. (It
     /// can't stop an agent that opens a terminal of its own: docs/upload-by-hand.md.) It uploads
     /// nothing. It keeps the file and your yes in .betterstudio/imports/ in your home folder,
-    /// and asset.import_by_hand then gives the steps to import it in Studio yourself.
+    /// and asset.import_by_hand then gives the steps to import it in Studio yourself. With --take-back, it
+    /// ends an earlier yes for the file instead.
     ApproveUpload(ApproveUploadArgs),
 }
 
@@ -450,6 +507,12 @@ pub enum AssetCommand {
 pub struct ApproveUploadArgs {
     /// The .glb file, in the project.
     pub file: String,
+    /// Take back the yes you gave this file before, instead of giving one. It never counts again. What
+    /// BetterStudio knows of earlier imports is kept. Name the file as it was when you said yes, in the
+    /// same project folder. If you pressed Import, let your agent check what arrived first: afterwards
+    /// it can't.
+    #[arg(long)]
+    pub take_back: bool,
     #[command(flatten)]
     pub project: ProjectArgs,
 }
@@ -580,6 +643,26 @@ pub enum SkillsCommand {
     /// tools it may run, its sources and their licenses. It doesn't have to be installed. Never
     /// starts the daemon.
     Inspect(SkillsInspectArgs),
+    /// [read-only] Start using one of the project's skills for a job. Prints its entry page, which
+    /// says what to do and which parts to read when, and the use's ID. The use keeps this exact
+    /// version, whatever the project does meanwhile, until 7 days after its last command. Never
+    /// starts the daemon.
+    Use(SkillsUseArgs),
+    /// [read-only] Print another part of a skill in use. One use may read about 4,000 tokens of entry
+    /// pages and workflows and 6,000 of other parts, and each reading counts. Never starts the
+    /// daemon.
+    Read(SkillsReadArgs),
+    /// [read-only] Run a tool that only reads, for a skill in use, and name the skill and its
+    /// version with the answer. Only a tool that the skill declares, with all that the tool needs
+    /// and can leave behind. Ctrl-C cancels it. Never starts the daemon.
+    Run(SkillsRunArgs),
+    /// [changes something] Run a tool that changes the project or Studio, such as asset.import, for
+    /// a skill in use. Only a tool that the skill declares, with all that it needs and changes, and
+    /// never one that leads to an upload or can't be undone. Never starts the daemon.
+    RunChange(SkillsRunArgs),
+    /// [read-only] Show which pages a use of a skill has read and which tools it called, about how many
+    /// tokens each cost and which versions it keeps. Never starts the daemon.
+    Report(SkillsReportArgs),
     /// [changes something] Install a skill: records its exact version and checksum in
     /// betterstudio.lock.json, which belongs in Git, and keeps a copy in .betterstudio/skills/. If
     /// the project has the skill already, puts that version's files back. A skill from a folder
@@ -599,6 +682,11 @@ pub enum SkillsCommand {
     /// [changes something] Take a skill out of the project's betterstudio.lock.json. Refused while
     /// another skill needs it. Never starts the daemon.
     Remove(SkillsRemoveArgs),
+    /// [read-only] Show the list of the project's skills for the AGENTS.md in its main folder, for
+    /// agents that don't have BetterStudio's MCP server. [changes something] with --write: puts it
+    /// in that file, between two marker lines, and later changes to the skills keep it up to date.
+    /// Nothing outside those lines is ever changed. Needs no daemon.
+    Index(SkillsIndexArgs),
     /// [read-only] Check the skill package in a folder, as installing would, for whoever writes it.
     /// Exits 2 and names the file and the field if something is wrong. It never prints the
     /// package's own text, installs nothing, runs nothing and needs no daemon.
@@ -617,6 +705,61 @@ pub struct SkillsListArgs {
 pub struct SkillsInspectArgs {
     /// The skill's ID, from `skills list`.
     pub id: String,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills use`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsUseArgs {
+    /// The skill's ID, from `skills list`.
+    pub id: String,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills read`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsReadArgs {
+    /// The use's ID, from `skills use`.
+    #[arg(value_name = "USE")]
+    pub use_id: String,
+    /// The part's path, as the skill's pages write it.
+    pub path: String,
+    /// Read a part of this skill instead, which the used one needs.
+    #[arg(long, value_name = "ID")]
+    pub skill: Option<String>,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills run`'s and `skills run-change`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsRunArgs {
+    /// The use's ID, from `skills use`.
+    #[arg(value_name = "USE")]
+    pub use_id: String,
+    /// The tool's name, as the skill's page gives it.
+    pub tool: String,
+    /// Run it for this skill instead, which the used one needs and which declares it.
+    #[arg(long, value_name = "ID")]
+    pub skill: Option<String>,
+    /// The tool's input, as for `tool run`.
+    #[arg(long, value_name = "JSON|FILE")]
+    pub input: Option<String>,
+    /// Only check the input, and run or change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills report`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsReportArgs {
+    /// The use's ID, from `skills use`.
+    #[arg(value_name = "USE")]
+    pub use_id: String,
     #[command(flatten)]
     pub project: ProjectArgs,
 }
@@ -688,6 +831,16 @@ pub struct SkillsRemoveArgs {
     pub project: ProjectArgs,
 }
 
+/// `skills index`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsIndexArgs {
+    /// Put the list in the project's AGENTS.md, or bring the one there up to date.
+    #[arg(long)]
+    pub write: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
 /// `skills check`'s arguments.
 #[derive(Debug, Args)]
 pub struct SkillsCheckArgs {
@@ -739,7 +892,7 @@ mod tests {
         assert!(all.len() >= 7, "{all:?}");
         for (path, about) in all {
             let (r, c) = (listed(read_only, &path), listed(changes, &path));
-            if path == "op run" || path == "tool run" {
+            if ["op run", "tool run", "skills index"].contains(&path.as_str()) {
                 // Read-only by default, changing with --write: listed once in each group.
                 assert_eq!((r, c), (1, 1), "{path}");
                 assert!(about.contains("[read-only]") && about.contains("[changes something]"));

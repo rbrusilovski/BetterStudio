@@ -50,7 +50,7 @@ Only the tools that read `.blend` files need it. Install Blender 5.2 or later fr
 betterstudio blender use "<path to the Blender program or app>"
 ```
 
-[`toolkit/README.md`](../toolkit/README.md) says how Blender is chosen and run.
+Blender doesn't run in a sandbox yet, on any system, and each answer says so (`sandbox`). A `.blend` made to break Blender could reach your files and the network, so be careful with files from strangers. [`toolkit/README.md`](../toolkit/README.md) says what is protected, and how Blender is chosen and run.
 
 ## Get the Roblox knowledge
 
@@ -58,7 +58,7 @@ betterstudio blender use "<path to the Blender program or app>"
 betterstudio knowledge fetch
 ```
 
-This downloads the Roblox docs and other sources that [decision 0016](decisions/0016-outside-sources.md) accepts, at the commits this version pins, and builds this computer's copy of them (about 35 MB) outside every project. Run it once per computer, and again when `betterstudio knowledge status` says it is out of date. It uses the `curl` that Windows and macOS come with. `betterstudio knowledge lookup <name>` then looks up any Roblox API by its exact name, with no internet, and `betterstudio knowledge search "<question>"` finds what the docs, and our own tests in Studio, say about a plain question. Agents can do both through BetterStudio. Never commit anything from it: see [`knowledge/README.md`](../knowledge/README.md).
+This downloads the Roblox docs and other sources that [decision 0016](decisions/0016-outside-sources.md) accepts, at the commits this version pins, and builds this computer's copy of them (about 35 MB) outside every project. Run it once per computer, and again when `betterstudio knowledge status` says it is out of date. It uses the `curl` that Windows and macOS come with. `betterstudio knowledge lookup <name>` then looks up any Roblox API by its exact name, with no internet, and `betterstudio knowledge search "<question>"` finds what the docs, and our own tests in Studio, say about a plain question. `betterstudio knowledge check <file>` finds made-up, misplaced and outdated Roblox names in a script. Agents can do all three through BetterStudio. Never commit anything from it: see [`knowledge/README.md`](../knowledge/README.md).
 
 ## Register the MCP server in Claude Code
 

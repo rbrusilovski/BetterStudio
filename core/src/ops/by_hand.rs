@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::ops::asset::{NEEDS, unreadable, until_cancelled};
 use crate::tools::{Tool, ToolInfo, ToolRun, check_file, refuse_field};
 use steps::{ACCOUNT, Setting, settings};
-use yes::{Import, Model, Seen, Spot, Yes, Yeses};
+use yes::{Import, Model, Seen, Spot, Yes, Yeses, yes_changed};
 
 /// What the check can't see, for every answer that has one.
 const NOT_COMPARED: &str = "Not compared: where the parts are and which way they face, what is in the \
@@ -50,13 +50,13 @@ pub enum ByHandResult {
     NothingArrived,
     /// The file is in the place, and what was compared matches. Only this is done.
     Arrived,
-    /// This import arrived, but isn't what is in the file.
+    /// A model with this import's name is there, but doesn't match what is in the file.
     NotThisFile,
     /// Only a part of the file arrived.
     PartlyArrived,
     /// Something that fits arrived, but nobody can tell that it is this file.
     CantTell,
-    /// This import had arrived, and isn't in the place any more.
+    /// This import, or another model with its name, was in the place, and isn't any more.
     Gone,
 }
 
@@ -180,12 +180,20 @@ impl Tool for ImportByHand {
             let why = "No person has said yes to this file yet.";
             return Err(no_yes(&input.file, &now?, "no_yes", why));
         };
+        let ended = |now: &Model| {
+            let why = "The person's yes for this file has ended: they took it back, or its copy of the \
+                       file is gone. It never counts again.";
+            copy_still_known(no_yes(&input.file, now, "yes_ended", why), &yes)
+        };
+        let model = || spot.model(&yes).map_err(|err| copy_still_known(err, &yes));
+        let Some(approved) = model()? else {
+            return Err(ended(&now?));
+        };
         let same = matches!(&now, Ok(model) if model.file.sha256 == yes.sha256);
         if !same && !yes.is_under_way() {
             let why = "The file has changed since the person said yes, and a yes is for one version of it.";
             return Err(no_yes(&input.file, &now?, "file_changed", why));
         }
-        let approved = (spot.model(&yes)).map_err(|err| copy_still_known(err, &yes))?;
         run.check_time()?;
 
         let host = ctx.daemon().studio();
@@ -206,13 +214,16 @@ impl Tool for ImportByHand {
             None => {
                 let mark = uuid::Uuid::new_v4().to_string();
                 let before = until_cancelled(ctx, NAME, adapter.before_import(sid, &mark))?;
+                let now = rfc3339(SystemTime::now());
                 let import = Import {
                     studio_id: sid.clone(),
                     place: before.place,
                     mark,
                     known: before.ids,
-                    since: rfc3339(SystemTime::now()),
+                    since: now.clone(),
+                    last_given: Some(now),
                     seen: None,
+                    maybe: None,
                 };
                 note(&spot, &yes, &import)?;
                 asked.waiting(&import)
@@ -237,13 +248,25 @@ impl Tool for ImportByHand {
                         meshes: Vec::new(),
                     });
                     seen.remember(&found);
-                    if yes.import.as_ref() != Some(&import) {
-                        note(&spot, &yes, &import)?;
+                }
+                if import.seen.is_none() {
+                    let now = rfc3339(SystemTime::now());
+                    if matches!(found.result, ArrivedResult::CantTell(_)) {
+                        import.maybe.get_or_insert_with(|| now.clone());
                     }
+                    // The answer gives the steps again.
+                    import.last_given = Some(now);
+                }
+                if yes.import.as_ref() != Some(&import) {
+                    note(&spot, &yes, &import)?;
                 }
                 asked.found(&import, found)
             }
         };
+        // It may have been taken back while this waited for Studio.
+        if !answer.steps.is_empty() && model()?.is_none() {
+            return Err(ended(&approved));
+        }
         if !same {
             run.warn(
                 "The file in the project has changed or can't be read any more since the person said \
@@ -369,16 +392,18 @@ fn check_studio(import: &Import, studio_id: &str) -> Result<(), OperationError> 
 
 /// What is still known of an import whose place was closed.
 fn was_seen(seen: &Seen) -> String {
-    let how = if seen.whole {
-        "whole"
+    let what = if seen.whole {
+        format!("This import was seen there, whole, at {} or later", seen.at)
     } else {
-        "but never whole"
+        format!(
+            "A model with this import's name was first seen there at {}, and BetterStudio never \
+             recognized it as the whole file, so it may be this import or another model",
+            seen.at
+        )
     };
     format!(
-        "it can't be looked at again. This import was seen there, {how}, first at {}. Whether it is \
-         still there isn't known. Importing it again is another upload, and needs a new yes from the \
-         person",
-        seen.at
+        "it can't be looked at again. {what}. Whether it is still there isn't known. Importing it again \
+         is another upload, and needs a new yes from the person"
     )
 }
 
@@ -399,15 +424,11 @@ fn still_known(mut err: OperationError, import: &Import) -> OperationError {
     err
 }
 
-/// The copy alone doesn't tell that it was imported already.
+/// A refused yes or copy alone doesn't tell that the file was imported already.
 fn copy_still_known(mut err: OperationError, yes: &Yes) -> OperationError {
-    let seen = yes.import.as_ref().and_then(|import| import.seen.as_ref());
-    if let Some(seen) = seen {
-        let at = &seen.at;
-        err.message += &format!(
-            " It was imported already, and first seen in Studio at {at}: importing it again is another \
-             upload."
-        );
+    if let Some(what) = yes.may_be_imported() {
+        let each = yes.each_import().join(" ");
+        err.message += &format!(" {what} The latest first: {each}");
     }
     err
 }
@@ -419,16 +440,7 @@ fn note(spot: &Spot, yes: &Yes, import: &Import) -> Result<(), OperationError> {
     if spot.change(yes, &now)? {
         return Ok(());
     }
-    Err(OperationError {
-        code: ErrorCode::CapabilityUnavailable,
-        message:
-            "Another agent used the person's yes for this file just now, or the person gave a \
-                  new one. Run this again to see where the import stands."
-                .into(),
-        resource: None,
-        details: Some(json!({ "reason": "yes_changed" })),
-        retriable: true,
-    })
+    Err(yes_changed())
 }
 
 /// What a run is about, for its answer.
@@ -491,10 +503,20 @@ impl Asked<'_> {
         };
         let (matched, all) = (found.parts_matched, found.parts_in_file);
         let (result, summary) = match (&found.result, &import.seen) {
+            (ArrivedResult::NothingArrived, Some(seen)) if !seen.whole => (
+                ByHandResult::Gone,
+                format!(
+                    "A model with this import's name was in the place, first seen at {}. \
+                     BetterStudio never recognized it as the whole file, and it can't be found there \
+                     any more. It may have been this import or another model. Ask the person. \
+                     If they pressed Import, what was uploaded is still on Roblox. {AGAIN}",
+                    seen.at
+                ),
+            ),
             (ArrivedResult::NothingArrived, Some(seen)) => (
                 ByHandResult::Gone,
                 format!(
-                    "This import was in the place, first seen at {}, but it can't be found there any \
+                    "This import was in the place, seen at {} or later, but it can't be found there any \
                      more. It was deleted, or the import was undone. The meshes that had an asset ID \
                      are still on Roblox. Or it was renamed and put in another import's model: then \
                      the person names it {name:?} again, and you run this again. {AGAIN}",
@@ -570,9 +592,10 @@ impl Asked<'_> {
             (ArrivedResult::NotThisFile, _) => (
                 ByHandResult::NotThisFile,
                 format!(
-                    "What arrived in {place} doesn't match this file: {matched} of {all} parts were \
-                     found, and `differences` says what is wrong. It may have been imported with other \
-                     settings, or somebody changed it since. Tell the person. {AGAIN}"
+                    "What is in {place} doesn't match this file: {matched} of {all} parts were found, \
+                     and `differences` says what is wrong. It may have been imported with other settings, \
+                     or somebody changed it since, or it is another model with that name. Tell the \
+                     person. {AGAIN}"
                 ),
             ),
         };
@@ -625,7 +648,7 @@ impl Asked<'_> {
                 format!(
                     "What is new in {place} fits this file, but isn't a model whose name ends as in \
                      {name:?}, so it may be another file that looks like it. Or the name in Studio's \
-                     import window wasn't replaced: Studio fills in one such as \"Scene\".{several}"
+                     import window wasn't replaced: Studio fills in that of the scene in the file, often \"Scene\".{several}"
                 ),
                 format!(
                     "If they are sure that they imported this file, they name the model {name:?} themselves"

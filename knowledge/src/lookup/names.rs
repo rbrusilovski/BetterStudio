@@ -85,6 +85,8 @@ pub(crate) struct Names {
     /// What each operator takes: left and right. Empty without engine data.
     operands: HashMap<At, (String, String)>,
     engine_data: bool,
+    /// Names that several types have.
+    several_types: HashSet<String>,
     /// Every character that a name has.
     letters: HashSet<char>,
 }
@@ -243,6 +245,13 @@ impl Names {
                 short,
             });
         }
+        let mut types = HashSet::new();
+        for (at, name) in names.all.iter().enumerate() {
+            let called = name.name.trim();
+            if name.owner == at && !types.insert(called) {
+                names.several_types.insert(called.to_string());
+            }
+        }
         names.read_engine_data(snapshot)?;
         names.read_given(snapshot)?;
         Ok(names)
@@ -344,7 +353,7 @@ impl Names {
     }
 
     /// Whether `class` gives out services.
-    fn provides(&self, class: At) -> bool {
+    pub fn provides(&self, class: At) -> bool {
         let named = |at: At, name: &str| self.all[at].kind == "class" && self.all[at].name == name;
         named(class, WHOLE_GAME)
             || named(class, PROVIDER)
@@ -356,7 +365,7 @@ impl Names {
 
     /// Whether `service` counts as one of `giver`'s: its page names it, or it is the whole game's
     /// and no other page, nor the service's own, says something else.
-    fn gives(&self, giver: At, service: At) -> bool {
+    pub fn gives(&self, giver: At, service: At) -> bool {
         let names = |at: &At| self.given.get(at).is_some_and(|of| of.contains(&service));
         names(&giver)
             || (self.all[giver].name == WHOLE_GAME
@@ -366,6 +375,40 @@ impl Names {
 
     pub fn get(&self, at: At) -> &Name {
         &self.all[at]
+    }
+
+    /// Whether the snapshot still has the engine data: without it nobody knows what a class
+    /// inherits.
+    pub fn has_engine_data(&self) -> bool {
+        self.engine_data
+    }
+
+    /// The type of a global variable, as the reference writes it.
+    pub fn type_of_variable(&self, variable: At) -> Option<&str> {
+        self.variables.get(&variable).map(String::as_str)
+    }
+
+    /// Whether the reference marks a class as a service.
+    pub fn is_service(&self, class: At) -> bool {
+        self.services.contains(&class)
+    }
+
+    /// Whether `class` is the one that gives out services by their names.
+    pub fn is_provider(&self, class: At) -> bool {
+        self.all[class].name == PROVIDER
+    }
+
+    /// The service called `name` that `giver` gives out.
+    pub fn service_of(&self, giver: At, name: &str) -> Option<At> {
+        let named = self.types(Some("class"), name).into_iter();
+        let mut services = named.filter(|at| self.is_service(*at) && self.gives(giver, *at));
+        services.next().filter(|_| self.provides(giver))
+    }
+
+    /// What an operator takes, left and right.
+    pub fn operands_of(&self, operator: At) -> Option<(&str, &str)> {
+        let (left, right) = self.operands.get(&operator)?;
+        Some((left, right))
     }
 
     /// Everything there is, in the snapshot's order.
@@ -401,7 +444,7 @@ impl Names {
                 Some((left, right)) => format!("{left} {} {right}", name.name),
                 None => format!("{}.{}", owner.name, name.name),
             },
-            _ if self.types(None, name.name.trim()).len() > 1 => {
+            _ if self.several_types.contains(name.name.trim()) => {
                 let word = prefix(&name.kind).unwrap_or_default();
                 format!("{word}.{}", name.name)
             }
@@ -441,7 +484,7 @@ impl Names {
     }
 
     /// The types called `name`: classes, datatypes, enums, libraries and lists of globals.
-    fn types(&self, kind: Option<&str>, name: &str) -> Vec<At> {
+    pub fn types(&self, kind: Option<&str>, name: &str) -> Vec<At> {
         let named = self.full.get(name).into_iter().flatten().copied();
         named
             .filter(|at| self.all[*at].owner == *at)
@@ -463,7 +506,7 @@ impl Names {
     }
 
     /// `member` on `owner`, or on the nearest class it inherits from.
-    fn member(&self, owner: At, sign: char, member: &str) -> Vec<Hit> {
+    pub fn member(&self, owner: At, sign: char, member: &str) -> Vec<Hit> {
         let on = |class: At| -> Vec<At> {
             let own = self.members(class).iter().copied();
             own.filter(|at| self.all[*at].short == member).collect()
@@ -486,7 +529,7 @@ impl Names {
     }
 
     /// The sign between a type and this member, where the reference writes one.
-    fn sign(&self, at: At) -> Option<char> {
+    pub fn sign(&self, at: At) -> Option<char> {
         let name = &self.all[at];
         let rest = name.name.strip_prefix(&self.all[name.owner].name)?;
         rest.chars().next().filter(|sign| ".:".contains(*sign))
@@ -516,24 +559,9 @@ impl Names {
             }
             _ => text,
         };
-        let mut readings = vec![Reading { kind: None, text }];
-        if let Some((word, rest)) = text.split_once('.')
-            && let Some((_, kind)) = KINDS.iter().find(|(name, _)| *name == word)
-            && !rest.is_empty()
-        {
-            readings.push(Reading {
-                kind: Some(kind),
-                text: rest,
-            });
-        }
-        let hits = self.hits(&readings);
-        if !hits.is_empty() {
-            let why = self.same_as_a_variable(text, &hits);
-            return self.found(text, hits, why);
-        }
-        let through = readings.iter().find_map(|reading| self.through(*reading));
-        if let Some(resolved) = through {
-            return resolved;
+        let readings = Self::readings(text);
+        if let Some(there) = self.there(text, &readings) {
+            return there;
         }
         if let Some((left, operator, right)) = operation(text) {
             return self.operators(left, operator, right);
@@ -557,6 +585,40 @@ impl Names {
             Some((owner, sign, member)) => self.missing_member(reading.kind, owner, sign, member),
             None => self.missing_name(reading),
         }
+    }
+
+    /// What has exactly the name `asked`, such as `Widget.Speed`, or `Speed` where only one type
+    /// has it. This is much quicker than [`Names::resolve`], which also looks for what is meant
+    /// when nothing has it.
+    pub fn exactly(&self, asked: &str) -> Vec<Hit> {
+        match self.there(asked, &Self::readings(asked)) {
+            Some(there) => there.hits,
+            None => self.on_one_type(asked),
+        }
+    }
+
+    /// The ways to read `text`: as a name, and with a word such as `Class.` in front of one.
+    fn readings(text: &str) -> Vec<Reading<'_>> {
+        let mut readings = vec![Reading { kind: None, text }];
+        if let Some((word, rest)) = text.split_once('.')
+            && let Some((_, kind)) = KINDS.iter().find(|(name, _)| *name == word)
+            && !rest.is_empty()
+        {
+            readings.push(Reading {
+                kind: Some(kind),
+                text: rest,
+            });
+        }
+        readings
+    }
+
+    fn there(&self, text: &str, readings: &[Reading<'_>]) -> Option<Resolved> {
+        let hits = self.hits(readings);
+        if !hits.is_empty() {
+            let why = self.same_as_a_variable(text, &hits);
+            return Some(self.found(text, hits, why));
+        }
+        readings.iter().find_map(|reading| self.through(*reading))
     }
 
     /// Text with a character that plain names never have. A few of Roblox's properties have spaces
@@ -917,14 +979,14 @@ impl Names {
     }
 
     /// Everything called exactly `name`: types, then members and globals.
-    fn called(&self, name: &str) -> Vec<At> {
+    pub fn called(&self, name: &str) -> Vec<At> {
         let mut found = self.types(None, name);
         found.extend(self.short.get(name).into_iter().flatten());
         found
     }
 
     /// Whether objects of `owner` have a member called `member`.
-    fn has(&self, owner: At, member: &str) -> bool {
+    pub fn has(&self, owner: At, member: &str) -> bool {
         self.with_inherited(owner)
             .any(|at| self.short(at) == member)
     }
@@ -972,13 +1034,13 @@ impl Names {
         self.short.contains_key(last) || self.full.contains_key(last)
     }
 
-    fn lacks_a_parent(&self, class: At) -> bool {
+    pub fn lacks_a_parent(&self, class: At) -> bool {
         let mut line = std::iter::once(class).chain(self.ancestors(class));
         line.any(|class| self.orphans.contains(&class))
     }
 
     /// The global variable called `name`.
-    fn variable(&self, name: &str) -> Option<At> {
+    pub fn variable(&self, name: &str) -> Option<At> {
         let named = self.full.get(name).into_iter().flatten().copied();
         let mut named = named.filter(|at| {
             let global = &self.all[*at];
@@ -1014,14 +1076,7 @@ impl Names {
                 ..Resolved::new(Status::NotInReference)
             },
             1 => Resolved {
-                hits: named
-                    .into_iter()
-                    .map(|at| Hit {
-                        at,
-                        inherited_by: None,
-                        hides: self.hidden_by(at),
-                    })
-                    .collect(),
+                hits: self.on_one_type(reading.text),
                 ..Resolved::new(Status::Found)
             },
             _ => Resolved {
@@ -1029,6 +1084,21 @@ impl Names {
                 ..Resolved::new(Status::Several)
             },
         }
+    }
+
+    /// The members called `short` without their type, when only one type has any.
+    fn on_one_type(&self, short: &str) -> Vec<Hit> {
+        let named = self.short.get(short).into_iter().flatten();
+        let places: HashSet<At> = named.clone().map(|at| self.all[*at].owner).collect();
+        if places.len() != 1 {
+            return Vec::new();
+        }
+        let hit = |at: &At| Hit {
+            at: *at,
+            inherited_by: None,
+            hides: self.hidden_by(*at),
+        };
+        named.map(hit).collect()
     }
 
     /// Types spelled nearly like `owner`, with `member` where they have it.

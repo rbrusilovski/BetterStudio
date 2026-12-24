@@ -32,18 +32,22 @@ mod computer;
 mod copies;
 mod files;
 mod fit;
+mod index;
 mod moves;
 mod plan;
 mod problem;
 mod shelf;
 mod store;
+mod uses;
 
 pub use approvals::Approvals;
 pub use computer::{Computer, Offer, ToolChoice};
 #[cfg(feature = "test-support")]
 pub use files::test_steps;
 pub use fit::INSTRUCTION_TOKENS;
+pub use index::{AGENTS_FILE, INDEX_UNCONFIRMED, Indexed};
 pub use shelf::Shelf;
 #[cfg(feature = "test-support")]
 pub use shelf::TEST_SKILLS_ENV;
 pub use store::{Done, Opened, Skill, State, Store, UNCONFIRMED, What};
+pub use uses::{AllowedTool, CalledTool, OTHER_TOKENS, Page, SentPage, UseReport};

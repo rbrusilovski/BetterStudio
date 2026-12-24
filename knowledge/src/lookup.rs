@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use betterstudio_protocol::time::{has_rfc3339_shape, rfc3339};
 use betterstudio_skill_package::tokens;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -119,7 +120,7 @@ pub struct Lookup {
 }
 
 /// Which snapshot answered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SnapshotUsed {
     /// The Studio build Roblox's reference is for.
     pub studio_build: String,
@@ -131,11 +132,19 @@ pub struct SnapshotUsed {
     pub fetched_at: String,
     /// Whether it is from the commits this BetterStudio pins.
     pub up_to_date: bool,
-    /// What to do when it isn't.
+    /// Whether its content is what this BetterStudio expects, or passed the comparison with the
+    /// copy before it on this computer.
+    pub checked: bool,
+    /// Whether that commit is more than 60 days old by this computer's clock. Left out when the
+    /// clock doesn't fit the snapshot's dates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<bool>,
+    /// What is wrong with the snapshot, and what to do: it isn't up to date, isn't checked, is old,
+    /// or nobody can tell how old it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     /// What can't be answered, because the engine data was removed from this computer.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
 }
 
@@ -363,7 +372,7 @@ struct Member {
 }
 
 /// One file the answer is from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     /// Its path in Roblox's engine reference, or "the whole engine reference" for names that
     /// aren't in it as asked. Any other page: its id in the snapshot.
@@ -514,6 +523,67 @@ impl Reader {
             })
         })
     }
+}
+
+/// A snapshot whose commit is older than this gets a warning.
+const MOST_DAYS: u32 = 60;
+const DAY: Duration = Duration::from_hours(24);
+
+/// Whether `commit_date` is more than [`MOST_DAYS`] before `now`. Nothing when that can't be told:
+/// a clock that is more than a day before the commit or the fetch is wrong, or was wrong then. A
+/// day, because some computers keep local time as if it were UTC.
+fn is_old(commit_date: &str, fetched_at: &str, now: SystemTime) -> Option<bool> {
+    // Without the fraction, times written this way sort by date.
+    let seconds = |time: &str| time.get(..19).map(String::from);
+    let is_time = |time: &&str| has_rfc3339_shape(time) && time.ends_with('Z');
+    let commit = seconds(Some(commit_date).filter(is_time)?)?;
+    let fetched = seconds(Some(fetched_at).filter(is_time)?)?;
+    let latest = seconds(&rfc3339(now.checked_add(DAY)?))?;
+    if commit > latest || fetched > latest {
+        return None;
+    }
+    let oldest = now.checked_sub(DAY * MOST_DAYS)?;
+    Some(commit < seconds(&rfc3339(oldest))?)
+}
+
+const NO_AGE: &str = "Nobody can tell how old this snapshot is: this computer's clock is earlier \
+     than its dates. Set the clock right";
+
+/// What to say about a snapshot that isn't as it should be. It names no number of days, so that an
+/// answer doesn't change every day.
+fn warning(up_to_date: bool, checked: bool, old: Option<bool>) -> Option<String> {
+    let mut says = Vec::new();
+    if !up_to_date {
+        says.push(format!(
+            "It is out of date: this BetterStudio pins other commits or reads them in \
+             another way. {FETCH_AGAIN}."
+        ));
+    }
+    if !checked {
+        says.push(
+            "It is unchecked: this BetterStudio doesn't know its content, and no comparison passed \
+             here."
+                .into(),
+        );
+    }
+    match (old, up_to_date) {
+        (Some(false), _) => {}
+        (Some(true), _) => says.push(format!(
+            "It is old: more than {MOST_DAYS} days by this computer's clock, so Roblox can have \
+             changed things.{}",
+            if up_to_date {
+                " A newer BetterStudio may bring a newer one."
+            } else {
+                ""
+            }
+        )),
+        // The advice to fetch is there already.
+        (None, false) => says.push(format!("{NO_AGE} before you fetch.")),
+        (None, true) => says.push(format!("{NO_AGE}. If this stays: {FETCH_AGAIN}.")),
+    }
+    // The first sentence says what "it" is. The one about the clock always does.
+    let says = says.join(" ").replacen("It is", "This snapshot is", 1);
+    (!says.is_empty()).then_some(says)
 }
 
 /// The engine reference of one checked snapshot.
@@ -787,7 +857,7 @@ impl Reference {
 
     /// Whether everything with exactly this name is deprecated.
     pub(crate) fn is_deprecated(&self, name: &str) -> Result<bool> {
-        let hits = self.names.resolve(name).hits;
+        let hits = self.names.exactly(name);
         for hit in &hits {
             if !facts::deprecated(&self.snapshot, &self.names.get(hit.at).id)? {
                 return Ok(false);
@@ -936,19 +1006,18 @@ impl Reference {
     pub(crate) fn used(&self) -> Result<SnapshotUsed> {
         let manifest = self.snapshot.manifest();
         let source = self.reference_source()?;
+        let up_to_date = self.is_up_to_date();
+        let checked = manifest.is_checked();
+        let old = is_old(&source.commit_date, &source.fetched_at, SystemTime::now());
         Ok(SnapshotUsed {
             studio_build: manifest.studio_build.clone(),
             content_id: manifest.content_id.clone(),
             commit_date: source.commit_date.clone(),
             fetched_at: source.fetched_at.clone(),
-            up_to_date: self.is_up_to_date(),
-            warning: (!self.is_up_to_date()).then(|| {
-                format!(
-                    "This snapshot is out of date: it isn't from the commits this BetterStudio \
-                     pins, so nobody has checked what is in it, and another computer can answer \
-                     differently. {FETCH_AGAIN}."
-                )
-            }),
+            up_to_date,
+            checked,
+            old,
+            warning: warning(up_to_date, checked, old),
             missing: if manifest.engine_data {
                 Vec::new()
             } else {
@@ -1191,5 +1260,72 @@ fn only_its_name(shown: Match) -> Match {
         roblox_says: RobloxSays::default(),
         members: Vec::new(),
         children: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMIT: &str = "2026-12-22T10:07:51Z";
+    const FETCHED: &str = "2026-12-23T08:00:00.250Z";
+
+    /// This many days after `COMMIT`'s own second (1,797,934,071 s after 1970), and seconds.
+    fn after(days: i64, seconds: i64) -> SystemTime {
+        let at = 1_797_934_071 + days * 86_400 + seconds;
+        SystemTime::UNIX_EPOCH + Duration::from_secs(at.try_into().unwrap())
+    }
+
+    #[test]
+    fn a_copy_is_old_after_sixty_days_and_a_clock_that_cant_be_right_is_noticed() {
+        assert_eq!(rfc3339(after(0, 0)), "2026-12-22T10:07:51.000Z");
+        for (what, now, old) in [
+            ("just fetched", after(1, 0), Some(false)),
+            ("60 days", after(60, 0), Some(false)),
+            ("a second more", after(60, 1), Some(true)),
+            ("years", after(4_000, 0), Some(true)),
+            // Within a day of the fetch, as where the clock keeps local time.
+            ("a little early", after(0, 0), Some(false)),
+            ("before the fetch", after(-1, 0), None),
+            ("a year early", after(-365, 0), None),
+            ("never set", SystemTime::UNIX_EPOCH, None),
+            ("past the year 9999", after(3_000_000, 0), None),
+        ] {
+            assert_eq!(is_old(COMMIT, FETCHED, now), old, "{what}");
+        }
+        // Fetched while the clock was years ahead: one of the two is wrong.
+        assert_eq!(
+            is_old(COMMIT, "2031-01-01T00:00:00.000Z", after(9, 0)),
+            None
+        );
+        // Fetched while it was behind: the commit's own date still tells.
+        let behind = "2020-01-01T00:00:00.000Z";
+        assert_eq!(is_old(COMMIT, behind, after(9, 0)), Some(false));
+        assert_eq!(is_old(COMMIT, behind, after(90, 0)), Some(true));
+        for bad in ["", "2026", "2026-12-22T10:07:51+09:00", "ééééééééééé"] {
+            assert_eq!(is_old(bad, FETCHED, after(9, 0)), None, "{bad}");
+            assert_eq!(is_old(COMMIT, bad, after(9, 0)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn each_thing_wrong_with_a_snapshot_is_said_by_itself() {
+        assert_eq!(warning(true, true, Some(false)), None);
+        for (up_to_date, checked, old, says) in [
+            (false, true, Some(false), "is out of date"),
+            (true, false, Some(false), "is unchecked"),
+            (true, true, Some(true), "is old"),
+            (true, true, None, "how old this snapshot is"),
+        ] {
+            let one = warning(up_to_date, checked, old).unwrap();
+            for other in [
+                "is out of date",
+                "is unchecked",
+                "is old",
+                "how old this snapshot is",
+            ] {
+                assert_eq!(one.contains(other), other == says, "{one}");
+            }
+        }
     }
 }

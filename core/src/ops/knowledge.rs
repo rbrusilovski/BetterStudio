@@ -1,26 +1,36 @@
 //! `knowledge.lookup`, `knowledge.search` and `knowledge.read` (roadmap 2D): what Roblox's engine
 //! reference says about an exact name, what the accepted sources and our own findings say about a
 //! plain question, and a page of those sources, all from this computer's snapshot.
+//! `knowledge.check` (roadmap 2F): which uses of Roblox's API in a script are mistakes by it.
+//!
+//! A script can take any amount of work, so `knowledge.check` runs in a program of its own and is
+//! registered as a tool, which can be cancelled (decision 0017).
 //!
 //! **They only read.** The snapshot comes from `betterstudio knowledge fetch`, which a person runs
 //! in a terminal: nothing here may reach the internet (decision 0006 rule 8), so without a
 //! snapshot that can be trusted this fails with `capability_unavailable` and says what to run.
 //! The daemon's own `BETTERSTUDIO_KNOWLEDGE_DIR`, when set, says where the snapshot is.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use betterstudio_knowledge::check::{self, Checked, Failed, Input, KnownKind};
 use betterstudio_knowledge::error::Error;
 use betterstudio_knowledge::lookup::{Lookup, Query, Reader, Refused};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::search::{PageQuery, PageText, Question, SearchAnswer};
-use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
+use betterstudio_protocol::{
+    DurationClass, ErrorCode, OperationError, SideEffects, TOOL_ANSWER_BYTES, ToolFacts, ToolLimits,
+};
 use serde_json::json;
 
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
+use crate::tools::{self, CANCEL_REQUESTED, Runs, STOP_SECONDS};
 
 /// Adds the `knowledge.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
-    // One for all three: it holds what was checked and indexed.
+    // One for all of them: it holds what was checked and indexed.
     let reader = Arc::new(Reader::default());
     registry.add(KnowledgeLookup {
         reader: Arc::clone(&reader),
@@ -29,6 +39,9 @@ pub(crate) fn register(registry: &mut Registry) {
         reader: Arc::clone(&reader),
     });
     registry.add(KnowledgeRead { reader });
+    registry.add(KnowledgeCheck {
+        runs: registry.runs(),
+    });
 }
 
 /// `knowledge.lookup`: names in Roblox's engine reference.
@@ -125,23 +138,117 @@ impl Handler for KnowledgeRead {
     }
 }
 
+/// `knowledge.check`: the uses of Roblox's API in one script.
+#[derive(Debug)]
+struct KnowledgeCheck {
+    runs: Runs,
+}
+
+impl Handler for KnowledgeCheck {
+    type Input = Input;
+    type Output = Checked;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "knowledge.check",
+            version: 1,
+            description: "Finds made-up, misplaced and outdated Roblox names in one Luau script, \
+                          and names it may not use, without running it. Give its path in the \
+                          project or its text, and `kind` where the file's name doesn't tell it, \
+                          above all for a plugin. A finding \
+                          is a mistake, outdated or unsure: unsure means that the text can't \
+                          settle it, so don't change the script for that alone. No finding \
+                          doesn't show that the script works.",
+            side_effects: SideEffects::ReadOnly,
+            duration: DurationClass::Instant,
+            cost: "Reads this computer's copy of the reference, never the internet.",
+            needs_editor: false,
+            deadline_seconds: Some(check::MOST_SECONDS + STOP_SECONDS),
+        }
+    }
+
+    fn tool(&self) -> Option<ToolFacts> {
+        Some(ToolFacts {
+            needs: Vec::new(),
+            changes: Vec::new(),
+            limits: ToolLimits {
+                time_seconds: check::MOST_SECONDS,
+                file_bytes: Some(check::LONGEST_SCRIPT as u64),
+                answer_bytes: TOOL_ANSWER_BYTES,
+            },
+        })
+    }
+
+    fn run(&self, ctx: &Context<'_>, input: Input) -> Result<Outcome<Checked>, OperationError> {
+        let ends = Instant::now() + Duration::from_secs(check::MOST_SECONDS.into());
+        tools::refuse_what_no_tool_takes(ctx)?;
+        let _place = (self.runs).take(ctx.project_session()?.project_id(), ends, ctx.stop)?;
+        let (script, kind) = match (input.path, input.text) {
+            (Some(path), None) => {
+                // By the name that was asked for. A link can lead to a file with another.
+                let kind = KnownKind::of_file(input.kind, Path::new(&path));
+                let path = ctx.resolve_path(&path)?;
+                (check::read(path.path()).map_err(refuse)?, kind)
+            }
+            (None, Some(text)) => (
+                text,
+                KnownKind {
+                    said: input.kind,
+                    by_name: None,
+                },
+            ),
+            _ => {
+                return Err(refuse(Refused::Query(
+                    "give either the script's `path` or its `text`".into(),
+                )));
+            }
+        };
+        let from = input.from.unwrap_or(0) as usize;
+        let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
+        check::check_apart(&place, &script, kind, from, ctx.stop)
+            .map(Outcome::output)
+            .map_err(|failed| match failed {
+                Failed::Refused(refused) => refuse(refused),
+                Failed::Stopped { all_gone } => {
+                    let why = ctx.stop.asked().unwrap_or(CANCEL_REQUESTED);
+                    tools::cancelled("knowledge.check", why, all_gone)
+                }
+                Failed::Unfinished {
+                    code,
+                    reason,
+                    message,
+                    retriable,
+                    all_gone,
+                } => OperationError {
+                    code,
+                    message,
+                    resource: None,
+                    details: Some(json!({ "reason": reason, "all_gone": all_gone })),
+                    retriable,
+                },
+            })
+    }
+}
+
 /// Answers from this computer's snapshot, or says why that can't be done.
 fn from_place<T>(
     read: impl FnOnce(&Place) -> Result<T, Refused>,
 ) -> Result<Outcome<T>, OperationError> {
     let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
-    read(&place)
-        .map(Outcome::output)
-        .map_err(|refused| match refused {
-            Refused::Query(message) => OperationError {
-                code: ErrorCode::InvalidRequest,
-                message,
-                resource: None,
-                details: Some(json!({ "reason": "bad_query" })),
-                retriable: false,
-            },
-            Refused::Snapshot(err) => unavailable(&err),
-        })
+    read(&place).map(Outcome::output).map_err(refuse)
+}
+
+fn refuse(refused: Refused) -> OperationError {
+    match refused {
+        Refused::Query(message) => OperationError {
+            code: ErrorCode::InvalidRequest,
+            message,
+            resource: None,
+            details: Some(json!({ "reason": "bad_query" })),
+            retriable: false,
+        },
+        Refused::Snapshot(err) => unavailable(&err),
+    }
 }
 
 /// There is no snapshot to answer from. An agent gets no guess, and no path of this computer.
@@ -210,6 +317,6 @@ mod tests {
         }
         used.sort();
         used.dedup();
-        assert_eq!(used, ["error", "lookup", "place", "search"]);
+        assert_eq!(used, ["check", "error", "lookup", "place", "search"]);
     }
 }

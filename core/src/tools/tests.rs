@@ -249,12 +249,13 @@ fn a_tool_says_what_it_needs_changes_and_may_use() {
     // The output schema covers both ways an answer comes.
     let output = &d.output_schema["properties"];
     assert!(output["answer"].is_object() && output["saved"].is_object());
-    // An operation that isn't a tool says nothing new.
+    // An operation that isn't a tool says nothing new, but for the two that run one for a skill.
     for d in Registry::builtin().list() {
-        let is_tool = d.name.as_str().starts_with("asset.");
-        assert_eq!(d.tool.is_some(), is_tool, "{}", d.name);
+        let is_tool = d.name.as_str().starts_with("asset.") || d.name.as_str() == "knowledge.check";
+        assert_eq!(d.is_a_tool(), is_tool, "{}", d.name);
+        let runs_one = ["skills.run", "skills.run_change"].contains(&d.name.as_str());
         let listed = serde_json::to_value(&d).unwrap();
-        assert_eq!(listed.get("tool").is_some(), is_tool);
+        assert_eq!(listed.get("tool").is_some(), is_tool || runs_one);
     }
 }
 
@@ -818,4 +819,37 @@ fn a_tool_fits_only_an_earlier_version_of_itself() {
     for wrong in [0, 3, 4] {
         assert!(std::panic::catch_unwind(|| fits(Some(wrong))).is_err());
     }
+}
+
+/// Whoever answers for a run says whether its Blender was in a sandbox, however long the rest is.
+#[test]
+fn an_error_says_which_sandbox_blender_ran_in_whoever_gives_it() {
+    let world = World::new();
+    let request = json!({
+        "envelope_version": 1,
+        "project": world.session.project_id(),
+        "session": world.session.id(),
+        "operation": { "name": "test.letters", "version": 3 },
+        "input": { "letters": 1 },
+    });
+    let request = request.to_string();
+    let given_up = |sandbox| {
+        let call = world.dispatcher.tool_run(request.as_bytes()).unwrap();
+        call.gate.label(sandbox);
+        world.dispatcher.given_up(call, &Stop::default())
+    };
+    let details = |result: &OperationResult| result.errors[0].details.clone().unwrap();
+    let without = given_up(None);
+    assert_eq!(details(&without).get("sandbox"), None);
+    assert_eq!(without.warnings, []);
+    let without = given_up(Some(SandboxLabel::NOT_ON_THIS_SYSTEM));
+    assert_eq!(without.warnings, [warning(NO_SANDBOX)]);
+    let mut result = given_up(Some(SandboxLabel::NOT_CONFIRMED));
+    let label = json!({ "on": false, "reason": "not_confirmed" });
+    assert_eq!(details(&result)["sandbox"], label);
+
+    let many = vec!["x"; TOOL_ANSWER_BYTES as usize];
+    result.errors[0].details.as_mut().unwrap()["many"] = json!(many);
+    let expected = json!({ "reason": "details_too_big", "sandbox": label });
+    assert_eq!(details(&fit(result)), expected);
 }

@@ -11,6 +11,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 pub mod args;
 pub mod asset;
 pub mod blender;
+pub mod check;
 pub mod connect;
 pub mod daemon;
 pub mod doctor;
@@ -27,6 +28,7 @@ pub mod sync;
 
 use std::process::ExitCode;
 
+use betterstudio_protocol::{SKILLS_RUN, SKILLS_RUN_CHANGE};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -80,6 +82,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Knowledge(KnowledgeCommand::Lookup(args)) => lookup::run(out, args),
         Command::Knowledge(KnowledgeCommand::Search(args)) => search::search(out, args),
         Command::Knowledge(KnowledgeCommand::Read(args)) => search::read(out, args),
+        Command::Knowledge(KnowledgeCommand::Check(args)) => check::run(out, &args),
         Command::Knowledge(KnowledgeCommand::Status) => knowledge::status(out),
         Command::Knowledge(KnowledgeCommand::Leaks(args)) => knowledge::leaks(out, &args),
         Command::Knowledge(KnowledgeCommand::Fetch(args)) => knowledge::fetch(out, &args),
@@ -101,6 +104,14 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Skills(SkillsCommand::Check(args)) => skills::check(out, args),
         Command::Skills(SkillsCommand::List(args)) => skills::list(out, args).await,
         Command::Skills(SkillsCommand::Inspect(args)) => skills::inspect(out, args).await,
+        Command::Skills(SkillsCommand::Use(args)) => skills::start_use(out, args).await,
+        Command::Skills(SkillsCommand::Read(args)) => skills::read(out, args).await,
+        Command::Skills(SkillsCommand::Run(args)) => op::run_for_skill(out, SKILLS_RUN, args).await,
+        Command::Skills(SkillsCommand::RunChange(args)) => {
+            op::run_for_skill(out, SKILLS_RUN_CHANGE, args).await
+        }
+        Command::Skills(SkillsCommand::Report(args)) => skills::report_use(out, args).await,
+        Command::Skills(SkillsCommand::Index(args)) => skills::index(out, &args),
         Command::Skills(SkillsCommand::Install(args)) => skills::install(out, args).await,
         Command::Skills(SkillsCommand::Update(args)) => skills::update(out, args).await,
         Command::Skills(SkillsCommand::Rollback(args)) => skills::rollback(out, args).await,
@@ -162,5 +173,11 @@ mod tests {
                 d.version.get()
             );
         }
+        // `connect` and `doctor` ask for the probe without reading its descriptor first.
+        let probe = operations
+            .iter()
+            .find(|d| d.name.as_str() == "studio.probe");
+        let wait = betterstudio_sdk::frontdoor::read_timeout(probe);
+        assert_eq!(crate::doctor::PROBE_WAIT, wait);
     }
 }

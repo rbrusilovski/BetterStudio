@@ -3,9 +3,10 @@
 //!
 //! `cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored`
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use betterstudio_knowledge::archive;
+use betterstudio_knowledge::check::{Finding, KnownKind, Reason, Verdict};
 use betterstudio_knowledge::download::{Curl, Download as _};
 use betterstudio_knowledge::leaks::Index;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Query, Reader, Reference, Status};
@@ -1168,4 +1169,321 @@ fn a_real_page_with_one_side_brings_the_others() {
         let shown = shown.unwrap_or_else(|| panic!("{question}"));
         assert!(shown.positions.len() > 1, "{question}");
     }
+}
+
+/// Everything a check finds in `script`, and how many uses it judged and didn't.
+fn check(reference: &Reference, script: &str) -> (Vec<Finding>, u32, u32) {
+    let mut all = Vec::new();
+    let mut from = 0;
+    loop {
+        let checked = reference.check(script, KnownKind::default(), from).unwrap();
+        all.extend(checked.findings);
+        match checked.more {
+            Some(more) => from = more.from as usize,
+            None => return (all, checked.judged, checked.not_judged),
+        }
+    }
+}
+
+/// The Luau code blocks of a page, without what stands in front of each line of one in a list.
+fn luau_blocks(page: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    // The fence it ends with, what stands before its lines, whether it is Luau, and its text.
+    let mut open: Option<(&str, &str, bool, String)> = None;
+    for line in page.split_inclusive('\n') {
+        let text = line.trim_start_matches([' ', '\t']);
+        let before = &line[..line.len() - text.len()];
+        let fence = ["```", "~~~"].into_iter().find(|f| text.starts_with(f));
+        match (&mut open, fence) {
+            (Some((of, ..)), Some(fence)) if *of == fence => {
+                let (_, _, is_luau, block) = open.take().unwrap();
+                if is_luau {
+                    blocks.push(block);
+                }
+            }
+            (Some((_, before, _, block)), _) => {
+                block.push_str(line.strip_prefix(*before).unwrap_or(line));
+            }
+            (None, Some(fence)) => {
+                let language = text
+                    .trim_start_matches(['`', '~'])
+                    .split_whitespace()
+                    .next();
+                let language = language.unwrap_or_default().to_lowercase();
+                let is_luau = ["lua", "luau"].contains(&&*language);
+                open = Some((fence, before, is_luau, String::new()));
+            }
+            (None, None) => {}
+        }
+    }
+    blocks
+}
+
+/// 2F, check 6: every Luau sample in the accepted sources. A builder has read each of these
+/// mistakes: they are all about names that the pinned reference really doesn't have. A new one has
+/// to be read before the number here changes.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn the_samples_have_only_the_mistakes_that_were_read() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let (mut judged, mut unsure) = (0, 0);
+    let mut counts: BTreeMap<(Verdict, Reason), u32> = BTreeMap::new();
+    let pages = strings(&db, "SELECT text FROM record ORDER BY id");
+    let mut blocks: Vec<String> = pages.iter().flat_map(|page| luau_blocks(page)).collect();
+    // What the reference says about an entry isn't in the text of its page.
+    let entries = "SELECT coalesce(summary, '') || char(10) || coalesce(description, '')
+        FROM symbol ORDER BY id";
+    for entry in strings(&db, entries) {
+        for block in luau_blocks(&entry) {
+            if !blocks.contains(&block) {
+                blocks.push(block);
+            }
+        }
+    }
+    for block in &blocks {
+        let (findings, sure, not) = check(&reference, block);
+        judged += sure;
+        unsure += not;
+        for finding in findings {
+            let key = (finding.verdict, finding.reason);
+            *counts.entry(key).or_default() += finding.times.unwrap_or(1);
+        }
+    }
+    let blocks = blocks.len();
+    println!("{blocks} blocks: {judged} uses judged, {unsure} not; {counts:?}");
+    let mistakes: u32 = (counts.iter())
+        .filter(|((verdict, _), _)| *verdict == Verdict::Mistake)
+        .map(|(_, many)| many)
+        .sum();
+    assert_eq!((blocks, mistakes), (2082, 84));
+    assert!(judged * 10 > (judged + unsure) * 6, "most uses are judged");
+}
+
+/// 2F, check 5: what Roblox's text says only works on one side. A builder has read each of these
+/// sentences: all of them say so. A new one has to be read before the number here changes.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn only_the_sentences_about_a_side_that_were_read_count() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let members = "SELECT kind || ' ' || name FROM symbol
+        WHERE kind IN ('class', 'property', 'event', 'method', 'callback') ORDER BY id";
+    let mut found = 0;
+    for entry in strings(&db, members) {
+        let (kind, name) = entry.split_once(' ').unwrap();
+        let script = match name.split_once(['.', ':']) {
+            None => format!("game:GetService('{name}')"),
+            Some((of, member)) if kind == "method" => {
+                format!("local it: {of} = ...\nit:{member}()")
+            }
+            Some((of, member)) if kind == "event" => {
+                format!("local it: {of} = ...\nprint(it.{member})")
+            }
+            Some((of, member)) => {
+                format!("local it: {of} = ...\nprint(it.{member})\nit.{member} = 1")
+            }
+        };
+        let (findings, ..) = check(&reference, &script);
+        let mut sides = (findings.iter()).filter(|f| f.reason == Reason::MaybeWrongSide);
+        if let Some(first) = sides.next() {
+            assert!(first.roblox_says.is_some(), "{entry}");
+            found += 1;
+        }
+    }
+    println!("{found} entries only work on one side");
+    assert_eq!(found, 124);
+}
+
+/// 2F, check 3: what is offered instead of something outdated. A builder has read each of these.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn only_the_replacements_that_were_read_are_offered() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let outdated = "SELECT s.kind || ' ' || s.name FROM symbol s
+        JOIN engine_data t ON t.symbol = s.id AND t.field = 'tags'
+            AND t.value LIKE '%\"Deprecated\"%'
+        JOIN symbol e ON e.record = s.record AND e.position = 0
+        WHERE s.kind != 'math_operation' ORDER BY s.id";
+    let (mut asked, mut offered) = (0, 0);
+    for entry in strings(&db, outdated) {
+        let (kind, name) = entry.split_once(' ').unwrap();
+        let script = match (kind, name.split_once(['.', ':'])) {
+            ("class", _) => format!("Instance.new('{name}')"),
+            ("enum", _) => format!("print(Enum.{name})"),
+            ("function" | "constructor" | "constant", _) => format!("print({name})"),
+            (_, Some((of, member))) if name.contains(':') => {
+                format!("local it: {of} = ...\nit:{member}()")
+            }
+            (_, Some((of, member))) => format!("local it: {of} = ...\nprint(it.{member})"),
+            _ => continue,
+        };
+        // The type above it can be outdated too.
+        let line = script.lines().count() as u32;
+        let (findings, ..) = check(&reference, &script);
+        let mut findings = findings.into_iter();
+        let Some(finding) = findings.find(|f| f.verdict == Verdict::Outdated && f.line == line)
+        else {
+            continue;
+        };
+        asked += 1;
+        offered += u32::from(finding.right_name.is_some());
+    }
+    println!("{asked} outdated entries, {offered} with a name to use instead");
+    // 10 more are only for Roblox's own scripts, which is a mistake.
+    assert_eq!((asked, offered), (485, 200));
+}
+
+/// 2F, checks 1, 2 and 4: a name the reference has is never called a mistake where it belongs, and
+/// the same one misspelled is never passed over. What only Roblox's own scripts may read is a
+/// mistake as that, all of it and nothing else (check 5), unless a child can have its name.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn no_real_name_is_a_mistake_and_none_misspelled_is_missed() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    let is_name = |name: &str| {
+        !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !["and", "or", "not", "end", "nil"].contains(&name)
+    };
+    let mut every: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let of_objects = "SELECT name FROM symbol
+        WHERE kind IN ('property', 'method', 'event', 'callback')
+            AND id NOT LIKE '%/libraries/%' ORDER BY name";
+    let of_types = "SELECT name FROM symbol
+        WHERE kind IN ('function', 'constructor', 'constant')
+            OR (kind = 'property' AND id LIKE '%/libraries/%') ORDER BY name";
+    let of_enums = "SELECT 'Enum.' || e.name || '.' || i.name FROM symbol i JOIN symbol e
+        ON e.record = i.record AND e.kind = 'enum' WHERE i.kind = 'enum_item' ORDER BY i.id";
+    for (sql, by_type) in [(of_objects, true), (of_types, false), (of_enums, false)] {
+        for full in strings(&db, sql) {
+            let Some(at) = full.rfind(['.', ':']) else {
+                continue;
+            };
+            let (owner, sign, name) = (&full[..at], &full[at..=at], &full[at + 1..]);
+            if !is_name(name) || !owner.split('.').all(is_name) {
+                continue;
+            }
+            let start = match by_type {
+                true => format!("local it: {owner} = ...\n"),
+                false => String::new(),
+            };
+            let on = if by_type { "it" } else { owner };
+            let use_of = match sign {
+                ":" => format!("{on}:{name}%()\n"),
+                _ => format!("print({on}.{name}%)\n"),
+            };
+            every.entry(start).or_default().push(use_of);
+        }
+    }
+    let security = "SELECT s.name || ' ' || e.value FROM symbol s
+        JOIN engine_data e ON e.symbol = s.id AND e.field = 'security'
+        JOIN engine_data t ON t.symbol = s.id AND t.field = 'tags'
+            AND t.value NOT LIKE '%\"NotScriptable\"%'";
+    let closed: BTreeSet<String> = (strings(&db, security).into_iter())
+        .filter_map(|entry| {
+            let (name, security) = entry.split_once(" {")?;
+            let security: Value = serde_json::from_str(&format!("{{{security}")).unwrap();
+            let open = ["None", "PluginSecurity", "LocalUserSecurity"];
+            let is_open = open.contains(&security["read"].as_str().unwrap());
+            (!is_open && !name.contains(' ')).then(|| name.to_string())
+        })
+        .collect();
+    let (mut uses, mut judged, mut missed) = (0, 0, 0);
+    let (mut wrong, mut not_for_scripts) = (Vec::new(), BTreeSet::new());
+    for (start, lines) in &every {
+        for lines in lines.chunks(200) {
+            uses += lines.len();
+            let right = start.clone() + &lines.concat().replace('%', "");
+            let (findings, sure, _) = check(&reference, &right);
+            judged += sure;
+            for found in findings {
+                if found.reason == Reason::NotForScripts {
+                    // `local it: Widget = ...`
+                    let owner = start.split([':', '=']).nth(1).unwrap_or_default().trim();
+                    let name = found.written.trim_start_matches("it.");
+                    not_for_scripts.insert(format!("{owner}.{name}"));
+                } else if found.verdict == Verdict::Mistake {
+                    wrong.push((found.written, found.reason));
+                }
+            }
+            let misspelled = start.clone() + &lines.concat().replace('%', "Zq");
+            let (findings, ..) = check(&reference, &misspelled);
+            let found: BTreeSet<u32> = (findings.iter())
+                .filter(|f| f.verdict != Verdict::Outdated)
+                .flat_map(|f| f.also_on.iter().copied().chain([f.line]))
+                .collect();
+            missed += lines.len().saturating_sub(found.len());
+        }
+    }
+    println!("{uses} real names, {judged} uses judged, {missed} misspelled ones missed");
+    assert!(
+        wrong.is_empty(),
+        "{} called mistakes: {wrong:?}",
+        wrong.len()
+    );
+    assert_eq!(not_for_scripts, closed);
+    assert!(uses > 8_000, "{uses}");
+    assert_eq!(missed, 0);
+}
+
+/// 2F, checks 1 and 2: a real name in the wrong place is never called made up. This one takes a
+/// minute with `--release`, and many without.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn a_real_name_in_the_wrong_place_is_never_called_made_up() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    let mut names: Vec<String> = strings(&db, "SELECT DISTINCT name FROM symbol")
+        .iter()
+        .map(|name| name.rsplit(['.', ':']).next().unwrap().to_string())
+        .filter(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !["and", "or", "not", "end", "nil"].contains(&&**name)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    let places = [
+        "Instance.new('Folder'):%()",
+        "workspace.ChildAdded:%()",
+        "Vector3.zero:%()",
+        "print(math.%)",
+        "print(Enum.PartType.%)",
+        "print(Enum.%)",
+        "local it: Enum.% = nil",
+        "local it: % = nil",
+        "game:GetService('%')",
+        "Instance.new('%')",
+        "print(CFrame.%)",
+        "%.new()",
+    ];
+    let mut counts: BTreeMap<(&str, String), usize> = BTreeMap::new();
+    for place in places {
+        for names in names.chunks(200) {
+            let lines: Vec<String> = names.iter().map(|name| place.replace('%', name)).collect();
+            let (findings, ..) = check(&reference, &lines.join("\n"));
+            for finding in findings {
+                let name = &names[finding.line as usize - 1];
+                assert_ne!(finding.reason, Reason::MadeUp, "{place} with {name}");
+                if finding.reason == Reason::Misplaced {
+                    let says = &finding.says;
+                    assert!(says.contains("elsewhere: `"), "{place} with {name}: {says}");
+                }
+                let key = (place, format!("{:?}", finding.reason));
+                *counts.entry(key).or_default() += 1;
+            }
+        }
+    }
+    println!(
+        "{} names in {} places: {counts:#?}",
+        names.len(),
+        places.len()
+    );
 }

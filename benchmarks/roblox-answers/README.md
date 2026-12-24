@@ -22,14 +22,23 @@ score report ~/private/run-1
 
 Run them from the repository's folder. `check` looks at the format and asks no model. `try-marker` shows whether the marker is any good. `report` can also print `--json`.
 
-- **`--pages`** is a list of the pages that really exist, one link on each line, for the commits the snapshot uses. Without it an invented link can't be told from a real one, so the report says so and gives no verdict. This makes one, and files that 0016 doesn't accept are skipped:
+- **`--pages`** is a list of the pages that really exist, one link on each line, for the commits the snapshot uses. Without it an invented link can't be told from a real one, so the report says so and gives no verdict. Make it just before the run, with a BetterStudio built from the same `main`:
 
   ```sh
-  pages() { curl -sL "https://codeload.github.com/$1/tar.gz/$2" | tar tz | sed "s|^[^/]*/|https://github.com/$1/blob/$2/|"; }
-  pages Roblox/creator-docs COMMIT > ~/private/pages.txt
+  pages() (
+    set -o pipefail
+    curl -fsSL "https://codeload.github.com/$1/tar.gz/$2" | tar tz \
+      | sed "s|^[^/]*/|https://github.com/$1/blob/$2/|" || echo "$1 FAILED: make the list again" >&2
+  )
+  {
+    betterstudio knowledge status \
+      | sed -nE 's/^ +([^ ]+\/[^ ]+) at ([0-9a-f]{40}) .*/\1 \2/p' \
+      | while read -r repository commit; do pages "$repository" "$commit"; done
+    pages rbrusilovski/BetterStudio main
+  } > ~/private/pages.txt
   ```
 
-  Then the same for the other repositories, with `>>`, and for `rbrusilovski/BetterStudio main`, whose own findings are linked there.
+  `knowledge status` names the six repositories of the snapshot with their commits, and our own findings are in the seventh. Files that 0016 doesn't accept are skipped. If a line says `FAILED`, the list is too short. `ask` refuses a scored set when nothing on the list is in one of the accepted folders, but it can't see that a part is missing.
 - **`--lookup`** is a Claude Code MCP configuration naming one server: the lookup. Use full paths in it. `--lookup-tool` names the tools the model may use, so nothing else that server offers is allowed. (`betterstudio mcp` is that server, and its tool is `knowledge`.) Without it, only the side without the lookup is asked. The configuration is compared when a run goes on, but the snapshot behind it isn't, so **don't update the snapshot during a run**.
 - **Who pays.** It refuses to start unless Claude Code is signed in to a Claude plan. Claude Code gets none of your environment variables except basics such as `PATH`, so an API key, another provider or another effort set there is ignored. Proxy settings are left out too, and so are `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN`: a sign-in that only works through one of those is refused, so sign in with `claude auth login`. A policy your organization manages still applies.
 - **`--max-usd`** has no default and can't be over 100. It counts what the whole run folder has cost, by Claude Code's own estimate. Before a call starts, the most it can cost is set aside and written in the log. If that doesn't fit, the call doesn't start. So the limit holds whatever `--jobs` is, except in the cases below where a call costs more than that.

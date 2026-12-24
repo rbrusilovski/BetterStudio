@@ -16,6 +16,7 @@ use betterstudio_knowledge::lookup::{
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::store::{DATABASE, MANIFEST};
 use betterstudio_knowledge::testing::World;
+use betterstudio_protocol::time::rfc3339;
 use betterstudio_skill_package::tokens;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1170,6 +1171,50 @@ fn a_snapshot_from_other_commits_says_so() {
     assert!(used.warning.unwrap().contains("knowledge fetch"));
     assert_eq!(used.commit_date, "2026-01-02T03:04:05Z");
     assert_eq!(used.content_id.len(), 64);
+}
+
+/// 2G's check 6: each label comes and goes by itself.
+#[test]
+fn an_old_an_unchecked_and_an_undatable_snapshot_say_so() {
+    let days = |days: u32| Duration::from_hours(24) * days;
+    let now = SystemTime::now();
+    for (commit, old, says) in [
+        (now - days(5), Some(false), None),
+        (now - days(59), Some(false), None),
+        (now - days(61), Some(true), Some("is old")),
+        // Only a clock that is behind can put a commit days ahead.
+        (now + days(5), None, Some("how old this snapshot is")),
+    ] {
+        let mut world = world();
+        world.sources.repositories[0].commit_date = rfc3339(commit);
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place::at(dir.path().join("knowledge")).unwrap();
+        world.fetch(&place).unwrap();
+        let reader = Reader::default();
+        let used = || look_up(&reader.open(&place).unwrap(), &["Widget"]).snapshot;
+        let first = used();
+        assert_eq!((first.old, first.checked), (old, false));
+        let warning = first.warning.unwrap();
+        assert!(warning.contains("is unchecked"), "{warning}");
+        for label in ["is old", "how old this snapshot is"] {
+            assert_eq!(warning.contains(label), says == Some(label), "{warning}");
+        }
+
+        // What a passed comparison will leave behind. It is no part of the content.
+        let folder = place.root().read_dir().unwrap();
+        let mut folder = folder.map(|entry| entry.unwrap().path());
+        let manifest = folder.find(|path| path.is_dir()).unwrap().join(MANIFEST);
+        let text = fs::read_to_string(&manifest).unwrap();
+        assert!(!text.contains("passed_comparison"), "{text}");
+        let passed = text.replacen('{', "{\"passed_comparison\":true,", 1);
+        fs::write(&manifest, passed).unwrap();
+        let after = used();
+        assert_eq!((after.old, after.checked), (old, true));
+        assert_eq!(after.content_id, first.content_id);
+        let warning = after.warning.unwrap();
+        assert!(!warning.contains("is unchecked"), "{warning}");
+        assert!(warning.contains("is out of date"), "{warning}");
+    }
 }
 
 #[test]

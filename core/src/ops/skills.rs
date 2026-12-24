@@ -6,8 +6,8 @@
 //! BetterStudio. A person installs or updates any other in a terminal, after seeing what it may do
 //! (`betterstudio skills install --folder`), which is no operation.
 //!
-//! What a package says is given only once the package is trusted, and then as data. Nothing here
-//! gives one of its pages.
+//! What a package says is given only once the package is trusted, and then as data. Its pages are
+//! given by `skill_uses`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,13 +17,16 @@ use betterstudio_adapter_studio::connection::launch::plan_from_env;
 use betterstudio_adapter_studio::connection::{LaunchCommand, LaunchPlan};
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, DurationClass, ErrorCode, EvidenceCheck,
-    EvidenceKind, EvidenceResult, OperationError, ResourceId, ResourceKind, ResourceRef,
+    EvidenceKind, EvidenceResult, OperationError, ResourceId, ResourceKind, ResourceRef, Revision,
     SideEffects, Tested, Warning,
 };
 use betterstudio_skill_package::{
     LOCK_FILE, OVERRIDES_FOLDER, Overrides, Package, SkillId, SkillVersion, Stage,
 };
-use betterstudio_skill_store::{Approvals, Computer, Done, Shelf, State, Store, ToolChoice, What};
+use betterstudio_skill_store::{
+    AGENTS_FILE, Approvals, Computer, Done, INDEX_UNCONFIRMED, Indexed, Shelf, State, Store,
+    ToolChoice, UNCONFIRMED, What,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -69,6 +72,8 @@ fn needs() -> BTreeMap<String, Option<String>> {
     BTreeMap::from([
         (STUDIO.into(), studio),
         (BLENDER.0.into(), blender::missing()),
+        #[cfg(feature = "test-support")]
+        (crate::tools::test_tool::NEED.0.into(), None),
     ])
 }
 
@@ -95,7 +100,7 @@ pub fn lock_file_refused(err: OperationError) -> OperationError {
 }
 
 /// Runs `work` with the project's skills, once the session may use the lock file.
-fn with_store<T>(
+pub(super) fn with_store<T>(
     ctx: &Context<'_>,
     work: impl FnOnce(&Store<'_>) -> Result<T, OperationError>,
 ) -> Result<T, OperationError> {
@@ -121,7 +126,7 @@ fn invalid(message: &str) -> OperationError {
     }
 }
 
-fn skill_id(text: &str) -> Result<SkillId, OperationError> {
+pub(super) fn skill_id(text: &str) -> Result<SkillId, OperationError> {
     SkillId::parse(text).ok_or_else(|| {
         invalid(
             "`id` is a skill's ID: 2 to 40 of `a-z 0-9 -`, starting with a letter. A skill in a \
@@ -621,6 +626,9 @@ pub struct SkillChangeOutput {
     /// back. Left out when it didn't change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_file: Option<ChangeState>,
+    /// The same for the list of skills in the project's `AGENTS.md`, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_file: Option<ChangeState>,
 }
 
 /// What `skills.update` and `skills.rollback` return.
@@ -632,6 +640,9 @@ pub struct SkillVersionsOutput {
     /// back. Left out when it didn't change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_file: Option<ChangeState>,
+    /// The same for the list of skills in the project's `AGENTS.md`, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_file: Option<ChangeState>,
 }
 
 /// What a change of versions did to one skill.
@@ -662,11 +673,11 @@ pub enum VersionChange {
     Nothing,
 }
 
-/// The lock file as a resource.
-fn lock_file() -> ResourceRef {
+/// A file in the project's main folder as a resource.
+fn file(name: &str) -> ResourceRef {
     ResourceRef {
         kind: ResourceKind::parse(FILE_KIND).expect("a valid kind"),
-        id: ResourceId::parse(LOCK_FILE).expect("a valid ID"),
+        id: ResourceId::parse(name).expect("a valid ID"),
     }
 }
 
@@ -682,8 +693,14 @@ fn about_unused<T>(output: T, unused: Option<String>) -> Outcome<T> {
     }
 }
 
+/// How far the change to each file got. None for one that didn't change.
+struct ChangedFiles {
+    lock: Option<ChangeState>,
+    agents: Option<ChangeState>,
+}
+
 /// The output of a change to one skill.
-fn one_skill(mut done: Vec<Done>, lock_file: Option<ChangeState>) -> SkillChangeOutput {
+fn one_skill(mut done: Vec<Done>, files: ChangedFiles) -> SkillChangeOutput {
     let done = done.remove(0);
     SkillChangeOutput {
         id: done.id.to_string(),
@@ -695,12 +712,13 @@ fn one_skill(mut done: Vec<Done>, lock_file: Option<ChangeState>) -> SkillChange
             What::Removed => SkillChange::Removed,
             What::Nothing | What::Updated | What::RolledBack => SkillChange::Nothing,
         },
-        lock_file,
+        lock_file: files.lock,
+        agents_file: files.agents,
     }
 }
 
 /// The output of a change of versions.
-fn versions(done: Vec<Done>, lock_file: Option<ChangeState>) -> SkillVersionsOutput {
+fn versions(done: Vec<Done>, files: ChangedFiles) -> SkillVersionsOutput {
     let skills = done.into_iter().map(|done| SkillVersionChange {
         id: done.id.to_string(),
         version: done.pin.version.to_string(),
@@ -714,15 +732,17 @@ fn versions(done: Vec<Done>, lock_file: Option<ChangeState>) -> SkillVersionsOut
     });
     SkillVersionsOutput {
         skills: skills.collect(),
-        lock_file,
+        lock_file: files.lock,
+        agents_file: files.agents,
     }
 }
 
 /// A change to the lock file as an operation's outcome. `done` has at least one skill, and all of
-/// them changed in the same step.
+/// them changed in the same step. `index` is what was then done to `AGENTS.md`.
 fn report<T>(
     done: Vec<Done>,
-    output: impl FnOnce(Vec<Done>, Option<ChangeState>) -> T,
+    index: Result<Option<Indexed>, OperationError>,
+    output: impl FnOnce(Vec<Done>, ChangedFiles) -> T,
     dry_run: bool,
 ) -> Outcome<T> {
     let many = done.len() > 1;
@@ -733,7 +753,11 @@ fn report<T>(
             false => text,
         })
     });
-    let sentences: Vec<_> = sentences.collect();
+    let warning = |message, name| Warning {
+        message,
+        resource: Some(file(name)),
+    };
+    let mut warnings: Vec<_> = sentences.map(|text| warning(text, LOCK_FILE)).collect();
     let before = done[0].before.as_deref().map(file_revision);
     let after = done[0].after.as_deref().map(file_revision);
     let state = if dry_run {
@@ -741,61 +765,138 @@ fn report<T>(
     } else {
         ChangeState::Verified
     };
-    let output = output(done, (before != after).then_some(state));
+    // How far the change to `AGENTS.md` got, with its revision if that is known.
+    let mut errors = Vec::new();
+    let agents = match index {
+        Ok(index) => index.and_then(|index| {
+            let before = index.before.as_deref().map(file_revision);
+            let after = file_revision(&index.after);
+            (before.as_ref() != Some(&after)).then_some((state, Some(after)))
+        }),
+        Err(err) if has_reason(&err, INDEX_UNCONFIRMED) => {
+            errors.push(err);
+            Some((ChangeState::Unknown, None))
+        }
+        Err(err) => {
+            warnings.push(warning(index_warning(&err, dry_run), AGENTS_FILE));
+            None
+        }
+    };
+    let lock_changed = before != after;
+    let files = ChangedFiles {
+        lock: lock_changed.then_some(state),
+        agents: agents.as_ref().map(|(state, _)| *state),
+    };
     let mut outcome = Outcome {
         revision_before: before.clone(),
-        warnings: (sentences.into_iter())
-            .map(|message| Warning {
-                message,
-                resource: Some(lock_file()),
-            })
-            .collect(),
-        ..Outcome::output(output)
+        warnings,
+        errors,
+        ..Outcome::output(output(done, files))
     };
-    if before == after {
-        return outcome;
-    }
-    outcome.changes.push(Change {
-        resource: lock_file(),
-        kind: match before {
+    let mut changed = |name, kind, state, revision: Option<Revision>, state_in_output| {
+        outcome.changes.push(Change {
+            resource: file(name),
+            kind,
+            state,
+            evidence_ids: Vec::new(),
+        });
+        if state == ChangeState::Verified {
+            outcome.acknowledgement = Acknowledgement::Readback;
+            let evidence = read_back(name, revision, state_in_output);
+            outcome.evidence.push(evidence);
+        }
+    };
+    if lock_changed {
+        let kind = match before {
             Some(_) => ChangeKind::Modified,
             None => ChangeKind::Created,
-        },
-        state,
-        evidence_ids: Vec::new(),
-    });
-    if !dry_run {
-        // The store gives the bytes it read back, and refuses if they aren't those it wrote.
-        let revision = json!({ "revision": after });
-        outcome.acknowledgement = Acknowledgement::Readback;
-        outcome.evidence.push(EvidenceDraft {
-            change: lock_file(),
-            kind: EvidenceKind::Readback,
-            tested: vec![Tested {
-                resource: lock_file(),
-                revision: after.clone(),
-                studio_id: None,
-                path: Some(LOCK_FILE.into()),
-            }],
-            checks: vec![EvidenceCheck {
-                name: "lock_file".into(),
-                result: EvidenceResult::Pass,
-                expected: Some(revision.clone()),
-                measured: Some(revision),
-                note: Some("the lock file was read back after it was replaced".into()),
-            }],
-            state_in_output: Some("/lock_file".into()),
-        });
+        };
+        changed(LOCK_FILE, kind, state, after.clone(), "/lock_file");
+    }
+    if let Some((state, revision)) = agents {
+        let kind = ChangeKind::Modified;
+        changed(AGENTS_FILE, kind, state, revision, "/agents_file");
+    }
+    // While a change is unknown, the last revision that is sure is the one before.
+    if lock_changed && !dry_run && outcome.errors.is_empty() {
         outcome.revision_after = after;
     }
     outcome
+}
+
+/// The record of a file that was read back after it was replaced. The store refuses if the bytes
+/// aren't those it wrote.
+fn read_back(name: &str, revision: Option<Revision>, state_in_output: &str) -> EvidenceDraft {
+    let measured = json!({ "revision": revision });
+    EvidenceDraft {
+        change: file(name),
+        kind: EvidenceKind::Readback,
+        tested: vec![Tested {
+            resource: file(name),
+            revision,
+            studio_id: None,
+            path: Some(name.into()),
+        }],
+        checks: vec![EvidenceCheck {
+            name: state_in_output.trim_start_matches('/').into(),
+            result: EvidenceResult::Pass,
+            expected: Some(measured.clone()),
+            measured: Some(measured),
+            note: Some(format!("{name} was read back after it was replaced")),
+        }],
+        state_in_output: Some(state_in_output.into()),
+    }
+}
+
+/// Brings the list of skills in the project's `AGENTS.md` up to date, if it has one. `allowed` is
+/// whether this caller may change that file, and `planned` as for [`Store::refresh_index`]. Do it
+/// also when the lock file didn't change: BetterStudio may have been stopped between the two before.
+pub fn refresh_index(
+    store: &Store<'_>,
+    allowed: Result<(), OperationError>,
+    planned: Option<&[u8]>,
+) -> Result<Option<Indexed>, OperationError> {
+    match allowed {
+        Ok(()) => store.refresh_index(planned),
+        Err(_) if !store.has_index() => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Added to why a change was refused, when the list is old. BetterStudio may have been stopped
+/// between the lock file and `AGENTS.md`, and the same `skills.remove` or `skills.rollback` is then
+/// refused.
+const OLD_INDEX: &str = ".\nThe list of skills in this project's AGENTS.md is out of date too: \
+                         `betterstudio skills index --write` puts it right";
+
+/// What to know when the list in `AGENTS.md` couldn't be brought up to date, or in a dry run
+/// wouldn't be.
+pub fn index_warning(err: &OperationError, dry_run: bool) -> String {
+    // It was written, so nothing else is true of it but what the error says.
+    if has_reason(err, INDEX_UNCONFIRMED) {
+        return err.message.clone();
+    }
+    let what = match dry_run {
+        true => "wouldn't be",
+        false => "wasn't",
+    };
+    format!(
+        "The list of skills in this project's {AGENTS_FILE} {what} brought up to date: {}. When that \
+         is put right, `betterstudio skills index --write` does it.",
+        err.message
+    )
+}
+
+fn has_reason(err: &OperationError, reason: &str) -> bool {
+    let details = err.details.as_ref();
+    details.is_some_and(|details| details["reason"] == reason)
 }
 
 /// Runs a change to the project's skills. A lock file that something else changed right after ours
 /// was written leaves the outcome unknown; after any other error nothing changed.
 fn change<T>(
     ctx: &Context<'_>,
-    output: impl FnOnce(Vec<Done>, Option<ChangeState>) -> T,
+    output: impl FnOnce(Vec<Done>, ChangedFiles) -> T,
     work: impl FnOnce(&Store<'_>) -> Result<Vec<Done>, OperationError>,
 ) -> Result<Outcome<T>, OperationError> {
     if ctx.request().expected_revision.is_some() {
@@ -804,16 +905,29 @@ fn change<T>(
              now, and does nothing if that changes meanwhile",
         ));
     }
+    let work = |store: &Store<'_>| {
+        let allowed = ctx.resolve_path(AGENTS_FILE).map(|_| ());
+        let done = work(store).map_err(|mut err| {
+            if !has_reason(&err, UNCONFIRMED) && allowed.is_ok() && store.index_is_old() {
+                err.message += OLD_INDEX;
+            }
+            err
+        })?;
+        // All of them changed in the same step.
+        let after = done[0].after.as_deref().unwrap_or_default();
+        let planned = ctx.dry_run().then_some(after);
+        let index = refresh_index(store, allowed, planned);
+        Ok((done, index))
+    };
     match with_store(ctx, work) {
-        Ok(done) => Ok(report(done, output, ctx.dry_run())),
+        Ok((done, index)) => Ok(report(done, index, output, ctx.dry_run())),
         Err(err) => {
-            let reason = err.details.as_ref().and_then(|d| d["reason"].as_str());
-            if reason != Some(betterstudio_skill_store::UNCONFIRMED) {
+            if !has_reason(&err, UNCONFIRMED) {
                 return Err(err);
             }
             Ok(Outcome {
                 changes: vec![Change {
-                    resource: lock_file(),
+                    resource: file(LOCK_FILE),
                     kind: ChangeKind::Modified,
                     state: ChangeState::Unknown,
                     evidence_ids: Vec::new(),
@@ -1026,6 +1140,59 @@ mod tests {
         assert!(!said(ErrorCode::PermissionDenied).contains(real));
     }
 
+    /// Something else writes `AGENTS.md` at each moment of a change. If what it says then isn't
+    /// known, the result says that (decision 0005 R12), as it does for the lock file.
+    #[test]
+    fn a_list_that_may_be_another_ones_is_an_unknown_change() {
+        use betterstudio_protocol::Status;
+        use betterstudio_skill_store::test_steps;
+        let list = "<!-- betterstudio-skills:start v1 -->\n<!-- betterstudio-skills:end -->\n";
+        let (mut unknown, mut step) = (0, 0);
+        loop {
+            let (dir, project) = project(AccessLevel::ReadWrite);
+            let lock = json!({
+                "format_version": 1,
+                "skills": { "some-skill": {
+                    "version": "1.0.0", "sha256": "0".repeat(64), "from": "betterstudio"
+                }},
+            });
+            std::fs::write(dir.path().join(LOCK_FILE), lock.to_string()).unwrap();
+            let agents = dir.path().join(AGENTS_FILE);
+            std::fs::write(&agents, list).unwrap();
+            let sessions = Arc::new(SessionTable::new());
+            let session = sessions.open(project, AccessLevel::ReadWrite, vec![], client());
+            let session = session.unwrap();
+            let dispatcher =
+                Dispatcher::new(Registry::builtin(), sessions, DEFAULT_IDEMPOTENCY_CAP);
+            let request = json!({
+                "envelope_version": 1,
+                "project": session.project_id(),
+                "session": session.id(),
+                "operation": { "name": "skills.remove", "version": 1 },
+                "input": { "id": "some-skill" },
+            });
+            let write = move || drop(std::fs::write(agents, "Theirs.\n"));
+            test_steps::at(step, test_steps::Then::Do(Box::new(write)));
+            let result = dispatcher.handle(&session, request.to_string().as_bytes());
+            if test_steps::clear() {
+                assert_eq!(result.status, Status::Succeeded, "{result:?}");
+                break;
+            }
+            let states: Vec<_> = result.changes.iter().map(|change| change.state).collect();
+            assert_eq!(states[0], ChangeState::Verified, "{result:?}");
+            if states.get(1) == Some(&ChangeState::Unknown) {
+                assert_eq!(result.status, Status::PartiallyApplied);
+                assert_eq!(result.errors.len(), 1, "{result:?}");
+                assert_eq!(result.revision_after, None);
+                let output = result.output.as_ref().unwrap();
+                assert_eq!(output["agents_file"], "unknown", "{output}");
+                unknown += 1;
+            }
+            step += 1;
+        }
+        assert!(cfg!(windows) || unknown > 0, "{step}");
+    }
+
     /// A session that may use only some of the project's files doesn't reach its skills, not even
     /// to look, and gets nothing changed.
     #[test]
@@ -1054,9 +1221,19 @@ mod tests {
             dispatcher.handle(&session, request.to_string().as_bytes())
         };
         let one = json!({ "id": "some-skill" });
+        let some_use = "00000000-0000-4000-8000-000000000000";
+        let some_run = json!({ "use": some_use, "tool": "mesh.inspect", "input": {} });
         for (name, input) in [
             ("skills.list", json!({})),
             ("skills.inspect", one.clone()),
+            ("skills.use", one.clone()),
+            (
+                "skills.read",
+                json!({ "use": some_use, "path": "SKILL.md" }),
+            ),
+            ("skills.report", json!({ "use": some_use })),
+            ("skills.run", some_run.clone()),
+            ("skills.run_change", some_run),
             ("skills.install", one.clone()),
             ("skills.update", json!({ "skills": [one] })),
             ("skills.rollback", json!({ "ids": ["some-skill"] })),

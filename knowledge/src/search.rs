@@ -17,7 +17,7 @@ mod findings;
 mod index;
 mod sides;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::lookup::{
     MOST_TOKENS, Reader, Reference, Refused, SnapshotUsed, Source, Status, Stream, WRAPPING, cost,
-    source_of,
+    fitting, source_of,
 };
 use crate::place::Place;
 use crate::store::{StoredRecord, damaged, unreadable};
@@ -58,8 +58,16 @@ const MOST_NAMES: usize = 5;
 const MOST_DEPRECATED: usize = 5;
 /// How many tokens of each passage to show when there is room.
 const USUAL_QUOTE: usize = 800;
-/// The most of a title that is shown, in characters.
+/// The most of a title that is shown, in characters and in tokens.
 const MOST_TITLE: usize = 300;
+const MOST_TITLE_TOKENS: usize = 150;
+/// The most tokens of one list of a question's own words that an answer repeats, such as those
+/// that a passage lacks. Forty words of English have about 100.
+const MOST_REPEATED: usize = 150;
+/// The most misspelled words that an answer says how it read.
+const MOST_READ_AS: usize = 10;
+/// The most tokens of one such word: in some languages a whole sentence is one.
+const LONGEST_REPEATED: usize = 20;
 /// Below this, a passage is left for the next answer rather than cut shorter.
 const LEAST_QUOTE: usize = 150;
 
@@ -198,7 +206,8 @@ pub struct Position {
 pub struct OurFinding {
     /// What was found.
     pub says: String,
-    /// The Studio build, system and date it was tested on.
+    /// The Studio build, system and date it was tested on, and whether that build is older than the
+    /// one the reference is for.
     pub as_of: String,
     /// What it applies to.
     pub applies_to: String,
@@ -382,6 +391,7 @@ impl Reader {
 struct Plan<'a> {
     hits: &'a [Hit],
     from: usize,
+    question: &'a str,
     question_sides: Vec<Side>,
     /// How many names were looked up.
     names: usize,
@@ -406,7 +416,7 @@ impl Reference {
         let mut answer = PageText {
             title: shortened(&page.title),
             whose: page.words.clone(),
-            as_of: as_of_page(page),
+            as_of: self.as_of(page),
             careful: careful_with(page),
             disagreements: self.disagreements(findings, &about_it, &mut sources)?,
             quote: String::new(),
@@ -433,10 +443,10 @@ impl Reference {
             )?);
         }
         let index = index.as_ref().expect("it was just made");
-        let question_sides = sides::named(&question.question);
+        let question_sides = sides::asked_about(&question.question);
         let from = question.from.unwrap_or(0) as usize;
         let question_says_nothing = index::says_nothing(&question.question);
-        let mut asked = self.names_in(&question.question, question_says_nothing);
+        let mut asked = self.names_in(index, &question.question, question_says_nothing)?;
         let not_looked_up = asked.split_off(asked.len().min(MOST_NAMES));
         let mut names = Vec::new();
         let mut entries = Vec::new();
@@ -459,7 +469,7 @@ impl Reference {
             left_out.push(format!(
                 "Only the first {MOST_NAMES} names were looked up, so whether the others exist \
                  isn't said here. Give them to `knowledge.lookup`: {}.",
-                in_code(&not_looked_up)
+                in_code(&repeated(&not_looked_up))
             ));
         }
         let (functions, types) = self.functions_and_types(&question.question);
@@ -477,9 +487,12 @@ impl Reference {
             types,
         };
         let other_side = |passage: &Passage| {
+            if question_sides.is_empty() {
+                return false;
+            }
             let about = match passage.spot {
                 Spot::Finding(at) => sides::named(&findings.findings[at].applies_to),
-                _ => sides::named(&whole(passage)),
+                _ => sides::about(&question.question, &passage.title.join("\n"), &passage.text),
             };
             sides::other(&question_sides, &about).is_some()
         };
@@ -529,6 +542,7 @@ impl Reference {
         let plan = Plan {
             hits: &passages,
             from,
+            question: &question.question,
             question_sides,
             names: names.len(),
             sources,
@@ -543,6 +557,7 @@ impl Reference {
             our_findings: Vec::new(),
             passages: Vec::new(),
             read_as: read_as
+                .take(MOST_READ_AS)
                 .map(|(asked, read_as)| ReadAs { asked, read_as })
                 .collect(),
             sources: Vec::new(),
@@ -550,6 +565,7 @@ impl Reference {
             left_out: None,
             snapshot: self.used()?,
         };
+        let build = &self.snapshot.manifest().studio_build;
         // The entries of the names go first, and stay.
         let least = LEAST_PASSAGES.max(plan.names.min(MOST_PASSAGES));
         let (mut show, mut room) = (MOST_PASSAGES, USUAL_QUOTE);
@@ -563,7 +579,10 @@ impl Reference {
                     _ => {}
                 }
             }
-            answer.our_findings = measured.iter().map(|finding| finding.shown()).collect();
+            answer.our_findings = measured
+                .iter()
+                .map(|finding| finding.shown(build))
+                .collect();
             let shown = plan.hits.iter().skip(from).take(answer.passages.len());
             let shown: Vec<&Passage> = shown.map(|hit| index.passage(hit.at)).collect();
             let about_it = taking_part(findings, &asked, &measured, &shown);
@@ -701,7 +720,8 @@ impl Reference {
         }
         let speaks_of = sides::named(&self::whole(passage));
         let mut careful = careful_with(&stored);
-        if let Some((asked, only)) = sides::other(&plan.question_sides, &speaks_of) {
+        let about = sides::about(plan.question, &passage.title.join("\n"), &passage.text);
+        if let Some((asked, only)) = sides::other(&plan.question_sides, &about) {
             careful.push(format!(
                 "The question is about {}, and this only names {}.",
                 asked.in_words(),
@@ -717,11 +737,11 @@ impl Reference {
         let mut found = Found {
             title: shortened(&passage.title.join(" > ")),
             whose: passage.words.clone(),
-            as_of: as_of_page(&stored),
+            as_of: self.as_of(&stored),
             source: String::new(),
             speaks_of,
             careful,
-            lacks: hit.missing.clone(),
+            lacks: repeated(&hit.missing),
             quote,
             read_on: None,
             look_up: None,
@@ -733,13 +753,7 @@ impl Reference {
                     from: number(*from),
                 });
             }
-            Spot::Entry { name, .. } => {
-                found.as_of = format!(
-                    "Roblox's reference for Studio {}",
-                    self.snapshot.manifest().studio_build
-                );
-                found.look_up = Some(name.clone());
-            }
+            Spot::Entry { name, .. } => found.look_up = Some(name.clone()),
             Spot::Finding(_) | Spot::Disagreement(_) => {}
         }
         found.source = source_of(stored, |_| false).file;
@@ -767,7 +781,7 @@ impl Reference {
     /// The API names in a question.
     /// Everyday words such as `Studio` and `Once` only count when nothing else is in it, or
     /// when they are written as code.
-    fn names_in(&self, question: &str, says_nothing: bool) -> Vec<String> {
+    fn names_in(&self, index: &Index, question: &str, says_nothing: bool) -> Result<Vec<String>> {
         let mut names = api_names(question, false);
         for word in question.split(|c: char| !c.is_ascii_alphanumeric()) {
             names.extend(self.names.type_in_other_capitals(word));
@@ -775,7 +789,7 @@ impl Reference {
         // `Touched` alone can also be the first word of a sentence, or anybody's name. Items of
         // enums have too many ordinary names, such as `I` and `Windows`.
         let in_backticks = question.split('`').skip(1).step_by(2);
-        let capitalized = capitalized(question).into_iter();
+        let capitalized = self.capitalized(index, question)?.into_iter();
         let capitalized = capitalized.filter(|word| says_nothing || !index::is_ignored(word));
         for word in capitalized.chain(in_backticks) {
             if self.names.has_more_than_items(word) {
@@ -784,7 +798,55 @@ impl Reference {
         }
         let mut seen = HashSet::new();
         names.retain(|name| seen.insert(name.clone()));
-        names
+        Ok(names)
+    }
+
+    /// The single words with a capital in a question. One that begins a sentence doesn't count,
+    /// unless it is the whole question. Two in a row can be the name of something else, such as
+    /// `Open Cloud`: when Roblox's pages write them so, and the second isn't a member of the first.
+    fn capitalized<'a>(&self, index: &Index, question: &'a str) -> Result<Vec<&'a str>> {
+        let trimmed = |piece: &'a str| piece.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let pieces: Vec<&str> = question.split_whitespace().collect();
+        if let [alone] = pieces.as_slice()
+            && !trimmed(alone).is_empty()
+        {
+            return Ok(vec![trimmed(alone)]);
+        }
+        let begins = |at: usize| at == 0 || pieces[at - 1].ends_with(['.', '?', '!', ':']);
+        // Each pair is looked for in the pages, so the same one only once.
+        let mut looked_up: HashMap<(&str, &str), bool> = HashMap::new();
+        let mut in_a_name = vec![false; pieces.len()];
+        for (at, pair) in pieces.windows(2).enumerate() {
+            // In quotes, in brackets or with `'s`, but nothing between the two.
+            let first = pair[0].trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+            let second = pair[1].split(|c: char| !c.is_ascii_alphanumeric()).next();
+            let second = second.unwrap_or_default();
+            if !has_one_capital(first) || !has_one_capital(second) {
+                continue;
+            }
+            let are_one_name = match looked_up.get(&(first, second)) {
+                Some(known) => *known,
+                None => {
+                    let member = self.names.exactly(&format!("{first}.{second}"));
+                    let with_a_type = self.names.is_type(first) || self.names.is_type(second);
+                    member.is_empty() && index.is_a_name(first, second, with_a_type)?
+                }
+            };
+            looked_up.insert((first, second), are_one_name);
+            in_a_name[at] |= are_one_name;
+            in_a_name[at + 1] |= are_one_name;
+        }
+        let mut words = Vec::new();
+        for (at, piece) in pieces.iter().enumerate() {
+            let word = trimmed(piece);
+            let is_word = word.chars().all(|c| c.is_ascii_alphanumeric());
+            let capital = word.starts_with(|c: char| c.is_ascii_uppercase());
+            let is_name = is_word && capital && !begins(at) && !in_a_name[at];
+            if is_name && self.names.has_more_than_items(word) {
+                words.push(word);
+            }
+        }
+        Ok(words)
     }
 
     /// The names of one function or tool in a question, and the types in its `Type.Member`s.
@@ -802,6 +864,19 @@ impl Reference {
             }
         }
         (functions, types)
+    }
+
+    /// The Studio build that `stored` is for, or the date of a page that states none.
+    fn as_of(&self, stored: &StoredRecord) -> String {
+        if stored.kind == "engine" {
+            let build = &self.snapshot.manifest().studio_build;
+            return format!("Roblox's reference for Studio {build}");
+        }
+        let date = stored.source.commit_date.split('T').next();
+        format!(
+            "The page as it was on {}. It states no Studio build.",
+            date.unwrap_or_default()
+        )
     }
 
     /// What one side says where the snapshot has it, as somebody compared it.
@@ -823,6 +898,7 @@ impl Reference {
         about_it: &[usize],
         sources: &mut Vec<Source>,
     ) -> Result<Vec<Disagreement>> {
+        let build = &self.snapshot.manifest().studio_build;
         let mut shown = Vec::new();
         for listed in about_it.iter().map(|at| &findings.disagreements[*at]) {
             let mut disagreement = Disagreement {
@@ -834,7 +910,7 @@ impl Reference {
             for position in &listed.positions {
                 match position {
                     Listed::Ours { finding } => {
-                        let shown = findings.get(finding).shown();
+                        let shown = findings.get(finding).shown(build);
                         disagreement.positions.push(Position {
                             whose: "ours".into(),
                             says: shown.says,
@@ -849,7 +925,7 @@ impl Reference {
                         Some(stored) => {
                             let text = self.text_under(theirs, &stored)?;
                             let same = sha256_hex(text.as_bytes()) == theirs.sha256;
-                            let position = position_of(theirs, &stored, same);
+                            let position = position_of(theirs, &stored, self.as_of(&stored), same);
                             disagreement.positions.push(position);
                             let written = |covers: &str| covers != "code samples";
                             add_source(sources, source_of(stored, written));
@@ -898,11 +974,11 @@ fn taking_part(
     part.map(|(at, _)| at).collect()
 }
 
-fn position_of(theirs: &Theirs, stored: &StoredRecord, same: bool) -> Position {
+fn position_of(theirs: &Theirs, stored: &StoredRecord, as_of: String, same: bool) -> Position {
     Position {
         whose: stored.words.clone(),
         says: theirs.says.clone(),
-        as_of: as_of_page(stored),
+        as_of,
         applies_to: theirs.applies_to.clone(),
         link: stored.link.clone(),
         source: Some(source_of(stored.clone(), |_| false).file),
@@ -930,11 +1006,31 @@ fn add_source(sources: &mut Vec<Source>, source: Source) {
 }
 
 pub(crate) fn shortened(title: &str) -> String {
-    let mut short: String = title.chars().take(MOST_TITLE).collect();
-    if short.len() < title.len() {
-        short.push('…');
+    let start = title.char_indices().nth(MOST_TITLE);
+    let start = &title[..start.map_or(title.len(), |(at, _)| at)];
+    let short = fitting(start, MOST_TITLE_TOKENS);
+    let cut = if short.len() < title.len() { "…" } else { "" };
+    format!("{short}{cut}")
+}
+
+/// As many of `words`, each cut where it is very long, as an answer has room for. An `…` alone says
+/// that there were more.
+fn repeated(words: &[String]) -> Vec<String> {
+    let mut room = MOST_REPEATED;
+    let mut kept = Vec::new();
+    for word in words {
+        let mut start = fitting(word, LONGEST_REPEATED).to_string();
+        if start.len() < word.len() {
+            start.push('…');
+        }
+        let Some(left) = room.checked_sub(cost(&start)) else {
+            kept.push("…".to_string());
+            break;
+        };
+        room = left;
+        kept.push(start);
     }
-    short
+    kept
 }
 
 fn in_code(names: &[String]) -> String {
@@ -944,7 +1040,7 @@ fn in_code(names: &[String]) -> String {
 
 /// What `page` says under `heading`, or before its first one where that is empty.
 fn under(page: &str, heading: &str) -> String {
-    let parts = index::sections(page).into_iter();
+    let parts = index::sections("", page).into_iter();
     let under = parts.filter(|part| part.headings.last().map_or("", String::as_str) == heading);
     let text: String = under.map(|part| part.text).collect();
     text.trim().to_string()
@@ -953,14 +1049,6 @@ fn under(page: &str, heading: &str) -> String {
 /// Everything a passage says, its headings included.
 fn whole(passage: &Passage) -> String {
     format!("{}\n{}", passage.title.join("\n"), passage.text)
-}
-
-fn as_of_page(page: &StoredRecord) -> String {
-    let date = page.source.commit_date.split('T').next();
-    format!(
-        "The page as it was on {}. It states no Studio build.",
-        date.unwrap_or_default()
-    )
 }
 
 fn careful_with(page: &StoredRecord) -> Vec<String> {
@@ -1018,8 +1106,9 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
         && plan.from == 0
     {
         says.push(format!(
-            "Only \"{word}\" was looked for: the question's other words are too common to find \
-             anything by."
+            "Only \"{}\" was looked for: the question's other words are too common to find \
+             anything by.",
+            repeated(std::slice::from_ref(word)).join("")
         ));
     }
     if !answer.disagreements.is_empty() {
@@ -1036,25 +1125,19 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
         ));
     }
     if !unknown.is_empty() {
-        let unknown: Vec<String> = unknown.iter().map(|word| format!("\"{word}\"")).collect();
+        let unknown = repeated(unknown).into_iter();
+        let unknown: Vec<String> = unknown.map(|word| format!("\"{word}\"")).collect();
         says.push(format!("In none of the sources: {}.", unknown.join(", ")));
     }
     says.join(" ")
 }
 
-/// The single words with a capital that don't begin a sentence.
-fn capitalized(text: &str) -> Vec<&str> {
-    let mut words = Vec::new();
-    let mut begins = true;
-    for piece in text.split_whitespace() {
-        let word = piece.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        let is_word = word.chars().all(|c| c.is_ascii_alphanumeric());
-        if is_word && word.starts_with(|c: char| c.is_ascii_uppercase()) && !begins {
-            words.push(word);
-        }
-        begins = piece.ends_with(['.', '?', '!', ':']);
-    }
-    words
+/// Whether `word` is written like `Word`.
+fn has_one_capital(word: &str) -> bool {
+    let small = |c: char| c.is_ascii_lowercase();
+    word.starts_with(|c: char| c.is_ascii_uppercase())
+        && word.len() > 1
+        && word[1..].chars().all(small)
 }
 
 /// Names such as `run_all`, which tools have and Roblox's API doesn't.

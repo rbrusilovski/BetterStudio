@@ -248,6 +248,21 @@ fn script_write(content: &str, revision: &str) -> Case {
     case
 }
 
+/// A script with a mistake by the made-up reference.
+const WRONG: &str = "local widget: Widgit = make()\n";
+
+/// The made-up snapshot is from January 2026, not from the pinned commits, and nobody checked it.
+/// Every answer must say all three (roadmap 2G, check 6).
+fn says_what_is_wrong(snapshot: &Value) {
+    for (field, value) in [("up_to_date", false), ("checked", false), ("old", true)] {
+        assert_eq!(snapshot[field], value, "{snapshot}");
+    }
+    let warning = snapshot["warning"].as_str().unwrap();
+    for label in ["is out of date", "is unchecked", "is old"] {
+        assert!(warning.contains(label), "{warning}");
+    }
+}
+
 /// Cuts the end off a made-up knowledge snapshot.
 fn damage(place: &Place) {
     let mut entries = std::fs::read_dir(place.root()).unwrap();
@@ -556,6 +571,57 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             );
         }
 
+        // A use of a skill. Its pages go out as text alone, the same text on both sides.
+        let small = json!({ "id": "small-fixture", "version": "0.1.0" });
+        cli_run(
+            &env,
+            folder,
+            &ops,
+            &Case::new("skills.install", small),
+            true,
+        );
+        let start = Case::new("skills.use", json!({ "id": "small-fixture" }));
+        let page_of = async |case: &Case| {
+            let args = json!({ "operation": case.operation, "input": case.input });
+            let result = mcp.call("skills", args).await;
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+            assert_eq!(result.structured_content, None, "it is sent once");
+            assert_eq!(result.content.len(), 1, "{result:?}");
+            result.content[0].as_text().unwrap().text.clone()
+        };
+        let cli = cli_run(&env, folder, &ops, &start, false)["output"].clone();
+        let its_use = cli["use"].as_str().unwrap();
+        let over_mcp = page_of(&start).await;
+        let line = over_mcp.lines().next().unwrap();
+        let other = line.rsplit(' ').next().unwrap().trim_end_matches('.');
+        assert_ne!(other, its_use);
+        assert_eq!(
+            over_mcp.replace(other, its_use),
+            cli["text"].as_str().unwrap()
+        );
+        let read = |path: &str| Case::new("skills.read", json!({ "use": its_use, "path": path }));
+        let entry = read("SKILL.md");
+        let cli = cli_run(&env, folder, &ops, &entry, false)["output"].clone();
+        assert_eq!(page_of(&entry).await, cli["text"].as_str().unwrap());
+        let got = sides.compare(&read("gone.md"), false, "no part", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        let gone = Case::new("skills.use", json!({ "id": "nobody" }));
+        sides.compare(&gone, false, "no skill", c).await;
+        let report = Case::new("skills.report", json!({ "use": its_use }));
+        let got = sides.compare(&report, false, "three pages", c).await;
+        let pages = got["output"]["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 3, "{got}");
+        assert_eq!(pages[1]["tokens"], cli["tokens"]);
+
+        // A tool that the skill didn't declare. Runs that start are in `skill_runs.rs`.
+        for (operation, changes) in [("skills.run", false), ("skills.run_change", true)] {
+            let input = json!({ "use": its_use, "tool": "mesh.inspect", "input": {} });
+            let run = Case::new(operation, input);
+            let got = sides.compare(&run, changes, "undeclared", c).await;
+            let details = &got["errors"][0]["details"];
+            assert_eq!(details["reason"], "undeclared_tool", "{got}");
+        }
+
         // asset.import and asset.check (roadmap 2E): what is answered without Studio.
         let fixture = "/../../fixtures/glb/nested_parents.glb";
         let fixture = env!("CARGO_MANIFEST_DIR").to_string() + fixture;
@@ -666,6 +732,13 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         );
         let said = got["errors"][0]["message"].as_str().unwrap();
         assert!(said.contains("betterstudio knowledge fetch"), "{said}");
+        let check = |input| Case::new("knowledge.check", input);
+        let case = check(json!({ "text": WRONG }));
+        let got = sides.compare(&case, false, "no snapshot", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "no_snapshot",
+            "{got}"
+        );
         World::new().fetch(&knowledge).unwrap();
         for (names, status) in [
             (&["Widget"][..], "found"),
@@ -677,6 +750,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         ] {
             let got = sides.compare(&lookup(names), false, status, c).await;
             assert_eq!(got["output"]["answers"][0]["status"], status, "{got}");
+            says_what_is_wrong(&got["output"]["snapshot"]);
             assert_eq!(got["output"]["snapshot"]["studio_build"], "0.1.2.3");
             let mut args = vec!["knowledge", "lookup", "--json"];
             args.extend(names);
@@ -718,6 +792,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             let got = sides.compare(&case, false, args[1], c).await;
             assert_eq!(got["status"], "succeeded", "{got}");
             assert_eq!(got["output"]["status"], status, "{got}");
+            says_what_is_wrong(&got["output"]["snapshot"]);
             let run = env.cli(&["knowledge", args[0], "--json", args[1]]);
             assert_eq!(run.code, 0, "{run:?}");
             assert_eq!(run.json(), got["output"], "{args:?}");
@@ -729,7 +804,87 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             let got = sides.compare(&wrong, false, "a wrong request", c).await;
             assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
         }
+        // One script, by its file and as text (roadmap 2F, check 10).
+        std::fs::write(folder.join("wrong.luau"), WRONG).unwrap();
+        for input in [
+            json!({ "path": "wrong.luau" }),
+            json!({ "text": WRONG, "kind": "module" }),
+        ] {
+            let got = sides.compare(&check(input), false, "a script", c).await;
+            assert_eq!(got["status"], "succeeded", "{got}");
+            says_what_is_wrong(&got["output"]["snapshot"]);
+            assert_eq!(got["output"]["snapshot"]["studio_build"], "0.1.2.3");
+            assert_eq!(got["output"]["findings"][0]["reason"], "made_up", "{got}");
+            let file = folder.join("wrong.luau");
+            let run = env.cli(&["knowledge", "check", "--json", file.to_str().unwrap()]);
+            assert_eq!(run.code, 0, "{run:?}");
+            assert_eq!(run.json(), got["output"]);
+        }
+        // What kind of script it is comes from its name, or from whoever asks (check 5).
+        let sets = "local widget: Widget = ...\nwidget.Blueprint = 1\n";
+        std::fs::write(folder.join("sets.server.luau"), sets).unwrap();
+        for (input, more, kind, reason) in [
+            (
+                json!({ "path": "sets.server.luau" }),
+                &[][..],
+                "server",
+                "not_for_scripts",
+            ),
+            (
+                json!({ "path": "sets.server.luau", "kind": "plugin" }),
+                &["--kind", "plugin"],
+                "plugin",
+                "maybe_not_allowed",
+            ),
+            (
+                json!({ "text": sets, "kind": "client" }),
+                &["--kind", "client"],
+                "client",
+                "not_for_scripts",
+            ),
+        ] {
+            let got = sides.compare(&check(input), false, "its kind", c).await;
+            assert_eq!(got["output"]["kind"], kind, "{got}");
+            assert_eq!(got["output"]["findings"][0]["reason"], reason, "{got}");
+            let file = folder.join("sets.server.luau");
+            let args = ["knowledge", "check", "--json", file.to_str().unwrap()];
+            let run = env.cli(&[&args[..], more].concat());
+            assert_eq!(run.json(), got["output"]);
+        }
+        // A link is asked for by its own name.
+        #[cfg(unix)]
+        {
+            let link = folder.join("link.client.luau");
+            std::os::unix::fs::symlink(folder.join("sets.server.luau"), &link).unwrap();
+            let input = json!({ "path": "link.client.luau" });
+            let got = sides.compare(&check(input), false, "a link", c).await;
+            assert_eq!(got["output"]["kind"], "client", "{got}");
+            let run = env.cli(&["knowledge", "check", "--json", link.to_str().unwrap()]);
+            assert_eq!(run.json(), got["output"]);
+        }
+        for (input, code) in [
+            (json!({}), "invalid_request"),
+            (json!({ "text": WRONG, "kind": "robot" }), "invalid_request"),
+            (
+                json!({ "path": "wrong.luau", "text": WRONG }),
+                "invalid_request",
+            ),
+            (json!({ "path": "nowhere.luau" }), "invalid_request"),
+            (json!({ "path": "../wrong.luau" }), "path_outside_project"),
+            (json!({ "text": WRONG, "from": 99 }), "invalid_request"),
+        ] {
+            let got = sides
+                .compare(&check(input), false, "a script it can't check", c)
+                .await;
+            assert_eq!(got["errors"][0]["code"], code, "{got}");
+        }
         damage(&knowledge);
+        let case = check(json!({ "text": WRONG }));
+        let got = sides.compare(&case, false, "damaged", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "damaged_snapshot",
+            "{got}"
+        );
         let got = sides.compare(&ask("a widget"), false, "damaged", c).await;
         assert_eq!(
             got["errors"][0]["details"]["reason"], "damaged_snapshot",

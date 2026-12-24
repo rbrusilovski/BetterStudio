@@ -15,18 +15,18 @@ use std::io::Read;
 
 use betterstudio_protocol::channel::is_control_operation;
 use betterstudio_protocol::{
-    AccessLevel, ErrorCode, OperationDescriptor, OperationList, Request, SideEffects, Status,
-    ToolFact, ToolLimits,
+    AccessLevel, ErrorCode, OperationDescriptor, OperationList, Request, SKILLS_RUN_CHANGE,
+    SideEffects, Status, ToolFact, ToolLimits,
 };
 use betterstudio_sdk::client::{Client, ClientError, ControlClient, RawResult};
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
-    FrontDoorError, Invocation, exit, open_control, open_session, project_folder, read_timeout,
-    readback, running, summarize, summarize_for,
+    FrontDoorError, Invocation, asked_descriptor, exit, open_control, open_session, project_folder,
+    read_timeout, readback, running, summarize, summarize_for,
 };
 use serde_json::{Value, json};
 
-use crate::args::{DescribeArgs, ProjectArgs, RunArgs, ToolRunArgs};
+use crate::args::{DescribeArgs, ProjectArgs, RunArgs, SkillsRunArgs, ToolRunArgs};
 use crate::daemon::address;
 use crate::output::{Output, client_name};
 
@@ -154,7 +154,7 @@ pub async fn list_tools(out: Output) -> u8 {
         Ok(list) => list,
         Err(err) => return out.fail(&err),
     };
-    list.operations.retain(|d| d.tool.is_some());
+    list.operations.retain(|d| d.is_a_tool());
     if out.json {
         out.json(&list);
         return exit::SUCCESS;
@@ -234,7 +234,7 @@ async fn describe_one(out: Output, args: DescribeArgs, only_tools: bool) -> u8 {
         };
         return out.fail(&err);
     };
-    if only_tools && descriptor.tool.is_none() {
+    if only_tools && !descriptor.is_a_tool() {
         return out.fail(&not_a_tool(&args.name));
     }
     if out.json {
@@ -393,17 +393,45 @@ pub(crate) async fn run_change(
     dry_run: bool,
     project: ProjectArgs,
 ) -> u8 {
-    let args = RunArgs {
+    run(out, for_command(name, input, dry_run, true, project)).await
+}
+
+fn for_command(
+    name: &str,
+    input: &Value,
+    dry_run: bool,
+    write: bool,
+    project: ProjectArgs,
+) -> RunArgs {
+    RunArgs {
         name: name.into(),
         version: None,
         input: Some(input.to_string()),
         dry_run,
         expected_revision: None,
         idempotency_key: None,
-        write: true,
+        write,
         project,
+    }
+}
+
+/// Runs a tool for a skill, with `name`, which is one of the two operations that do.
+pub(crate) async fn run_for_skill(out: Output, name: &str, args: SkillsRunArgs) -> u8 {
+    // As `tool run` reads it.
+    let input = match read_input(args.input.as_deref(), true) {
+        Ok(input) => input,
+        Err(err) => return out.fail(&err),
     };
-    run(out, args).await
+    let mut all = json!({ "use": args.use_id, "tool": args.tool, "input": input });
+    if let Some(skill) = args.skill {
+        all["skill"] = json!(skill);
+    }
+    let write = name == SKILLS_RUN_CHANGE;
+    run(
+        out,
+        for_command(name, &all, args.dry_run, write, args.project),
+    )
+    .await
 }
 
 async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, FrontDoorError> {
@@ -435,7 +463,7 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     let list = list_in_session(&mut client).await?;
     let descriptor = find(&list, &args.name, args.version).cloned();
     if let Some(d) = &descriptor {
-        if only_tools && d.tool.is_none() {
+        if only_tools && !d.is_a_tool() {
             return Err(not_a_tool(&args.name));
         }
         invocation.version = d.version;
@@ -446,15 +474,16 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     let changing =
         granted == AccessLevel::ReadWrite && descriptor.as_ref().is_some_and(changes_something);
 
+    let asked = asked_descriptor(&invocation, descriptor.as_ref(), &list.operations);
     let mut filled = Filled::Given;
     if !invocation.names_studio() {
-        let needs = descriptor.as_ref().is_some_and(studio::fills_studio_id);
+        let needs = asked.is_some_and(studio::fills_studio_id);
         let choice = if needs {
             studio::read_choice(&folder)?
         } else {
             None
         };
-        filled = studio::fill_studio_id(&mut invocation, descriptor.as_ref(), choice.as_ref());
+        filled = studio::fill_studio_id(&mut invocation, asked, choice.as_ref());
     }
     if filled == Filled::NoChoice {
         out.note(studio::CHOOSE_FIRST);
@@ -466,8 +495,9 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     // sends it again. A read stays exit 3.
     // Wait as long as the daemon may take: the operation's deadline plus 10 s (rule 18).
     let answer = match &descriptor {
-        Some(tool) if tool.tool.is_some() => {
-            run_until_ctrl_c(out, &mut client, &request, tool, changing).await?
+        Some(own) if own.tool.is_some() => {
+            let tool = asked.unwrap_or(own);
+            run_until_ctrl_c(out, &mut client, &request, own, tool, changing).await?
         }
         _ => {
             let wait = read_timeout(descriptor.as_ref());
@@ -495,13 +525,14 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     Ok(exit::exit_code(&raw.result))
 }
 
-/// Runs a tool, saying on stderr every few seconds that it still runs. Ctrl-C cancels it, and its
+/// Runs `tool`, by itself or for a skill through the operation `own`, saying on stderr every few seconds that it still runs. Ctrl-C cancels it, and its
 /// result then says how it ended (decision 0017); a second Ctrl-C leaves without that. If this
 /// program is ended in any other way, its connection closes, which cancels the tool too.
 async fn run_until_ctrl_c(
     out: Output,
     client: &mut Client,
     request: &Request,
+    own: &OperationDescriptor,
     tool: &OperationDescriptor,
     changing: bool,
 ) -> Result<Result<RawResult, ClientError>, FrontDoorError> {
@@ -524,7 +555,7 @@ async fn run_until_ctrl_c(
     let tell = async |progress: running::Progress| out.note(&progress.to_string());
     tokio::select! {
         biased;
-        answer = running::call_tool(client, request, tool, cancel, tell) => Ok(answer),
+        answer = running::call_tool(client, request, own, tool, cancel, tell) => Ok(answer),
         () = again => {
             let mut message = format!(
                 "left before the daemon said how {name} ended; leaving cancels it, if it was still \
@@ -534,7 +565,7 @@ async fn run_until_ctrl_c(
                 message.push_str(&format!(
                     ", but {}. Before trying it again, {}.",
                     readback::what_may_be(name),
-                    readback::unknown_outcome_hint(name, &request.input)
+                    readback::unknown_outcome_hint(own.name.as_str(), &request.input)
                 ));
             }
             Err(FrontDoorError {

@@ -1,0 +1,201 @@
+//! `betterstudio knowledge check` (roadmap 2F): which uses of Roblox's API in a script are
+//! mistakes. It gives the same answer as the daemon's `knowledge.check`, from the same code and
+//! under the same limits, but needs no daemon and no project.
+//!
+//! What the script has is shown after `written:`, with every control and invisible character as
+//! `\u{…}`.
+
+use std::fmt::Write as _;
+use std::pin::pin;
+use std::sync::{Arc, mpsc};
+use std::thread;
+
+use betterstudio_knowledge::check::{self, Checked, Failed, Finding, KnownKind, Verdict};
+use betterstudio_knowledge::lookup::Refused;
+use betterstudio_knowledge::place::Place;
+use betterstudio_protocol::ErrorCode;
+use betterstudio_protocol::ids::escape_invisible;
+use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
+use betterstudio_toolkit::process::Stop;
+use serde_json::json;
+
+use crate::args::CheckArgs;
+use crate::lookup::{lines, show_or_fail, snapshot, sources};
+use crate::output::Output;
+
+/// `knowledge check`. Exits 0 whenever the script could be checked, whatever was found.
+pub fn run(out: Output, args: &CheckArgs) -> u8 {
+    let from = args.from.unwrap_or(0) as usize;
+    let place = Place::of_this_user().map_err(Refused::Snapshot);
+    let script = place.and_then(|place| Ok((place, check::read(&args.file)?)));
+    let checked = script.map_err(Failed::Refused).and_then(|(place, script)| {
+        let kind = KnownKind::of_file(args.kind.map(Into::into), &args.file);
+        check::check_apart(&place, &script, kind, from, &stopped_by_ctrl_c())
+    });
+    show_or_fail(out, checked.map_err(why), text)
+}
+
+/// Ctrl-C reaches only this program, so it has to pass it on: the one that checks would work on. When
+/// this returns, it listens.
+fn stopped_by_ctrl_c() -> Arc<Stop> {
+    let stop = Arc::new(Stop::default());
+    let asked = Arc::clone(&stop);
+    let (listens, listening) = mpsc::channel();
+    thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let Ok(runtime) = runtime else { return };
+        let pressed = runtime.block_on(async {
+            let mut pressed = pin!(tokio::signal::ctrl_c());
+            // It listens from the first time it is asked.
+            tokio::select! {
+                biased;
+                pressed = &mut pressed => return pressed,
+                () = std::future::ready(()) => {}
+            }
+            let _ = listens.send(());
+            pressed.await
+        });
+        if pressed.is_ok() {
+            asked.ask("cancel_requested");
+        }
+    });
+    // It fails when nothing can listen. Then Ctrl-C ends this program at once.
+    let _ = listening.recv();
+    stop
+}
+
+fn why(failed: Failed) -> FrontDoorError {
+    match failed {
+        Failed::Refused(refused) => crate::lookup::why(refused),
+        Failed::Stopped { all_gone } => FrontDoorError {
+            code: ErrorCode::Cancelled,
+            message: "the check was stopped, so it gives no result".into(),
+            exit: exit::FAILED,
+            details: Some(json!({ "reason": "cancel_requested", "all_gone": all_gone })),
+        },
+        Failed::Unfinished {
+            code,
+            reason,
+            message,
+            all_gone,
+            ..
+        } => FrontDoorError {
+            code,
+            message,
+            exit: match code {
+                ErrorCode::InvalidRequest => exit::INVALID,
+                _ => exit::FAILED,
+            },
+            details: Some(json!({ "reason": reason, "all_gone": all_gone })),
+        },
+    }
+}
+
+fn text(checked: &Checked) -> String {
+    let mut text = format!("{}\n\n", escape_invisible(&checked.says));
+    let _ = match checked.kind {
+        Some(kind) => writeln!(text, "Judged as: {}\n", kind.as_str()),
+        None => writeln!(text, "Judged as: not known, --kind can tell\n"),
+    };
+    for place in &checked.unread {
+        let why = escape_invisible(&place.why);
+        let _ = writeln!(text, "Line {} can't be read: {why}.", place.line);
+    }
+    if !checked.unread.is_empty() {
+        text.push('\n');
+    }
+    for finding in &checked.findings {
+        show(&mut text, finding);
+        text.push('\n');
+    }
+    if let Some(more) = &checked.more {
+        let _ = writeln!(
+            text,
+            "There is more: --from {} (of {})\n",
+            more.from, more.of
+        );
+    }
+    text.push_str("Not checked:\n");
+    for what in &checked.not_checked {
+        let _ = writeln!(text, "  {what}");
+    }
+    text.push('\n');
+    text.push_str(&sources(&checked.sources));
+    text.push_str(&snapshot(&checked.snapshot));
+    text
+}
+
+fn show(text: &mut String, finding: &Finding) {
+    let verdict = match finding.verdict {
+        Verdict::Mistake => "mistake",
+        Verdict::Outdated => "outdated",
+        Verdict::Unsure => "unsure",
+    };
+    let reason = serde_json::to_value(finding.reason).unwrap_or_default();
+    let _ = writeln!(
+        text,
+        "{}:{} {verdict} ({})\n  written: {}\n  {}",
+        finding.line,
+        finding.column,
+        reason.as_str().unwrap_or_default(),
+        escape_invisible(&finding.written),
+        escape_invisible(&finding.says),
+    );
+    let mut line = |label: &str, value: &str| {
+        let _ = writeln!(text, "  {label}: {}", lines(value, 4));
+    };
+    if let Some(name) = &finding.right_name {
+        line("Use instead", name);
+    }
+    if !finding.close_names.is_empty() {
+        line("Spelled alike", &finding.close_names.join(", "));
+    }
+    if let Some(says) = &finding.roblox_says {
+        line("Roblox says", says);
+    }
+    if let Some(times) = finding.times {
+        let also: Vec<String> = finding.also_on.iter().map(u32::to_string).collect();
+        let also = match also.is_empty() {
+            true => String::new(),
+            false => format!(", also on line {}", also.join(", ")),
+        };
+        line("In the script", &format!("{times} times{also}"));
+    }
+    if let Some(link) = &finding.link {
+        line("Source", link);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use betterstudio_knowledge::check::Reason;
+
+    use super::*;
+
+    /// A script, or a crafted snapshot, could hold characters that turn a terminal's text around.
+    #[test]
+    fn every_field_of_a_finding_is_shown_escaped() {
+        let hostile = || "a\u{202e}\u{1b}b".to_string();
+        let finding = Finding {
+            verdict: Verdict::Mistake,
+            reason: Reason::MadeUp,
+            line: 1,
+            column: 2,
+            written: hostile(),
+            says: hostile(),
+            right_name: Some(hostile()),
+            close_names: vec![hostile()],
+            roblox_says: Some(hostile()),
+            link: Some(hostile()),
+            times: Some(3),
+            also_on: vec![4, 5],
+        };
+        let mut text = String::new();
+        show(&mut text, &finding);
+        assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
+        assert_eq!(text.matches("202e").count(), 6, "{text}");
+        assert!(text.contains("3 times, also on line 4, 5"), "{text}");
+    }
+}
