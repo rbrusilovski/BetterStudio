@@ -509,7 +509,7 @@ impl Store<'_> {
         }
         let waiting = self.waiting_changes(&now);
         let operations = &self.computer.operations;
-        let mut planner = Planner::new(&project, &waiting, self.shelf, operations, None);
+        let mut planner = Planner::new(&project, &waiting, self.shelf, operations, None, None);
         match planner.way(&aim) {
             Ok(steps) if how == How::FromFolder => format!(". {}", fit::first_do(&steps)),
             Ok(steps) => match steps.len() {

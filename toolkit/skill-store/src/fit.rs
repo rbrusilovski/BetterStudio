@@ -22,10 +22,10 @@ use crate::shelf::Shelf;
 /// The most tokens of instructions in one use (0019 rule 9).
 pub const INSTRUCTION_TOKENS: usize = 4000;
 /// The most that BetterStudio adds around a page (the format page).
-const AROUND_A_PAGE: usize = 250;
+pub(crate) const AROUND_A_PAGE: usize = 250;
 /// The most problems given of the skills that a skill needs, and the most names in a message. Its
 /// own problems are all given.
-const MOST: usize = 10;
+pub(crate) const MOST: usize = 10;
 
 /// One skill of the project, as far as it can be read here.
 #[derive(Debug, Clone)]
@@ -339,7 +339,7 @@ impl<'a> Fit<'a> {
             let why = member.package.as_ref().err()?;
             (new != Some(id)).then(|| unread(id, why))
         });
-        let mut planner = Planner::new(&view, waiting, shelf, &computer.operations, closed);
+        let mut planner = Planner::new(&view, waiting, shelf, &computer.operations, new, closed);
         let mut own = BTreeMap::new();
         let mut planned = BTreeSet::new();
         for (&id, here) in &view {
@@ -562,7 +562,7 @@ impl<'a> Fit<'a> {
         // It counts as one that isn't there, so its changes wait too.
         let mut waiting = self.waiting.clone();
         waiting.insert(id.clone(), self.set[id].changes.clone());
-        let mut planner = Planner::new(&others, &waiting, self.shelf, self.operations, None);
+        let mut planner = Planner::new(&others, &waiting, self.shelf, self.operations, None, None);
         match planner.plan(other, false, &[need]) {
             Ok(plan) => match &plan[..] {
                 [package] => format!(". Install this one instead: {}", command(package)),

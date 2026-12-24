@@ -101,6 +101,10 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Skills(SkillsCommand::Check(args)) => skills::check(out, args),
         Command::Skills(SkillsCommand::List(args)) => skills::list(out, args).await,
         Command::Skills(SkillsCommand::Inspect(args)) => skills::inspect(out, args).await,
+        Command::Skills(SkillsCommand::Use(args)) => skills::start_use(out, args).await,
+        Command::Skills(SkillsCommand::Read(args)) => skills::read(out, args).await,
+        Command::Skills(SkillsCommand::Report(args)) => skills::report_use(out, args).await,
+        Command::Skills(SkillsCommand::Index(args)) => skills::index(out, &args),
         Command::Skills(SkillsCommand::Install(args)) => skills::install(out, args).await,
         Command::Skills(SkillsCommand::Update(args)) => skills::update(out, args).await,
         Command::Skills(SkillsCommand::Rollback(args)) => skills::rollback(out, args).await,
@@ -162,5 +166,11 @@ mod tests {
                 d.version.get()
             );
         }
+        // `connect` and `doctor` ask for the probe without reading its descriptor first.
+        let probe = operations
+            .iter()
+            .find(|d| d.name.as_str() == "studio.probe");
+        let wait = betterstudio_sdk::frontdoor::read_timeout(probe);
+        assert_eq!(crate::doctor::PROBE_WAIT, wait);
     }
 }

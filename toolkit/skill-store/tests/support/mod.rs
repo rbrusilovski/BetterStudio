@@ -25,6 +25,7 @@ pub struct Make {
     pub id: String,
     pub version: String,
     pub status: &'static str,
+    pub use_when: String,
     /// The lists of `skill.toml`, as TOML, such as `conflicts` and `["other"]`.
     pub lists: BTreeMap<&'static str, String>,
     /// Whole tables, as TOML.
@@ -40,6 +41,7 @@ pub fn make(id: &str, version: &str) -> Make {
         id: id.into(),
         version: version.into(),
         status: "preview",
+        use_when: format!("{SECRET} use_when."),
         lists: BTreeMap::new(),
         tables: String::new(),
         body: String::new(),
@@ -103,10 +105,10 @@ impl Make {
     /// Each file's path and text.
     fn files(&self) -> Vec<(&'static str, String)> {
         let mut toml = format!(
-            "format_version = 1\nid = {:?}\nversion = {:?}\nstatus = {:?}\n",
-            self.id, self.version, self.status
+            "format_version = 1\nid = {:?}\nversion = {:?}\nstatus = {:?}\nuse_when = {:?}\n",
+            self.id, self.version, self.status, self.use_when
         );
-        for name in ["use_when", "not_when", "description", "outputs"] {
+        for name in ["not_when", "description", "outputs"] {
             toml += &format!("{name} = \"{SECRET} {name}.\"\n");
         }
         for name in [

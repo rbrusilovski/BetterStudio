@@ -11,14 +11,19 @@ use betterstudio_adapter_studio::test_support::{self, call, cut_next_call, linge
 use betterstudio_protocol::ErrorCode;
 use serde_json::Map;
 
-use crate::support::{LogDir, adapter_with_timeout, fake_args, fake_bin};
+use crate::support::{LogDir, PATIENT, adapter_with_timeout, fake_args, fake_bin};
 
 pub fn connection(scenario: &str, log: &LogDir) -> Connection {
+    connection_with_timeout(scenario, log, PATIENT)
+}
+
+/// [`connection`], with this cap on each `tools/call`.
+fn connection_with_timeout(scenario: &str, log: &LogDir, call_timeout: Duration) -> Connection {
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
         LaunchCommand::program(fake_bin()).with_args(fake_args(scenario, log)),
     ));
-    config.call_timeout = Duration::from_secs(2);
-    config.init_timeout = Duration::from_secs(5);
+    config.call_timeout = call_timeout;
+    config.init_timeout = PATIENT;
     Connection::new(config)
 }
 
@@ -48,10 +53,36 @@ async fn connects_once_and_reuses_the_connection() {
     assert!(c.shutdown().await.exited);
 }
 
+/// On macOS a server could keep the pipe of a program that starts just then.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_starts_only_when_nothing_else_does() {
+    use betterstudio_toolkit::process::{LONGEST_TURN, one_at_a_time};
+
+    let log = LogDir::new();
+    let c = connection("normal", &log);
+    let started = log.path().to_path_buf();
+    let (begun, wait) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        let since = Instant::now();
+        one_at_a_time(|| {
+            begun.send(()).unwrap();
+            std::thread::sleep(LONGEST_TURN / 4);
+            // Unless this thread was held up for so long that its turn was over.
+            started.exists() && since.elapsed() < LONGEST_TURN
+        })
+    });
+    wait.recv().unwrap();
+    list(&c).await.unwrap();
+    assert!(!other.join().unwrap(), "it started during another start");
+    assert_eq!(log.pids().len(), 1, "it logs that it started");
+    assert!(c.shutdown().await.exited);
+}
+
 #[tokio::test]
 async fn a_hung_call_times_out_and_the_child_is_stopped() {
     let log = LogDir::new();
-    let c = connection("hang", &log);
+    let c = connection_with_timeout("hang", &log, Duration::from_secs(2));
     // Start it first so the timing below covers only the call.
     c.server_info().await.unwrap();
     let pid = c.pid().await.unwrap();
@@ -193,7 +224,7 @@ async fn shutdown_cuts_a_call_in_flight_short_and_is_final() {
     let caller = std::sync::Arc::clone(&c);
     let call = tokio::spawn(async move { list(&caller).await });
     // Wait until the call is in flight.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENT;
     while log.count("tools/call list_roblox_studios") == 0 {
         assert!(Instant::now() < deadline, "the call never arrived");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -236,12 +267,12 @@ async fn a_request_waiting_for_a_server_to_start_keeps_its_deadline() {
         LaunchCommand::program(fake_bin()).with_args(fake_args("slow_start_ms=3000", &log)),
     ));
     config.call_timeout = Duration::from_secs(10);
-    config.init_timeout = Duration::from_secs(5);
+    config.init_timeout = PATIENT;
     config.min_call_time = Duration::from_secs(1);
     let c = Connection::new(config);
     let first = list(&c);
     let second = async {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + PATIENT;
         while log.count("initialize") == 0 {
             assert!(Instant::now() < until, "the server never started");
             tokio::time::sleep(Duration::from_millis(10)).await;

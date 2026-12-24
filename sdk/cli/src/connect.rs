@@ -16,13 +16,14 @@ use betterstudio_core::project::{InitOptions, Project, ProjectError};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, STUDIO_CHOICE_FORMAT_VERSION, SideEffects, Status, StudioChoice,
 };
-use betterstudio_sdk::client::Client;
+use betterstudio_sdk::client::{Client, ClientError};
 use betterstudio_sdk::frontdoor::reports::{ConnectReport, ListedStudio, ProbeView, Readiness};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, open_session, project_folder, studio};
 use serde_json::json;
 
 use crate::args::{ConnectArgs, MaxAccess};
 use crate::daemon::{address, ensure_daemon};
+use crate::doctor::{PROBE_WAIT, WAIT_FOR_STUDIO};
 use crate::output::{Output, client_name};
 
 /// `betterstudio connect`.
@@ -221,7 +222,7 @@ async fn connect(
 
     // 5. Probe the chosen Studio (one undo waypoint in it) and remember the choice.
     out.human(&format!(
-        "Probing Studio {} (this adds one undo waypoint in that Studio)...",
+        "Probing Studio {} (this adds one undo waypoint in that Studio, if it answers)...",
         chosen.studio_id
     ));
     let probed = call(
@@ -237,7 +238,17 @@ async fn connect(
         .as_ref()
         .and_then(|part| part.value.as_ref())
         .and_then(|v| v["place_name"].as_str())
-        .map(str::to_string);
+        .map(str::to_string)
+        // One that doesn't answer still has the place it had: a Studio's id changes with its place.
+        .or_else(|| {
+            let before = studio::read_choice(folder).ok().flatten()?;
+            before
+                .place_name
+                .filter(|_| before.studio_id == chosen.studio_id)
+        });
+    report.studios = detail.studios().to_vec();
+    let mut listed = report.studios.iter();
+    let silent = listed.any(|s| s.studio_id == chosen.studio_id && s.state == "not_answering");
     let choice = StudioChoice {
         format_version: STUDIO_CHOICE_FORMAT_VERSION,
         studio_id: chosen.studio_id.clone(),
@@ -268,7 +279,13 @@ async fn connect(
             None => text.push_str(&format!("  {:<24} {status}\n", o.operation)),
         }
     }
-    text.push_str("Run `betterstudio doctor` any time to see what's ready.");
+    if silent {
+        text.push_str(&format!(
+            "That Studio isn't answering, so nothing can be done in it now: {WAIT_FOR_STUDIO}."
+        ));
+    } else {
+        text.push_str("Run `betterstudio doctor` any time to see what's ready.");
+    }
     out.human(&text);
     Ok(())
 }
@@ -279,10 +296,8 @@ async fn call(
     input: serde_json::Value,
 ) -> Result<betterstudio_protocol::OperationResult, FrontDoorError> {
     let request = client.request(name, 1, input);
-    let result = client
-        .call(&request)
-        .await
-        .map_err(|err| FrontDoorError::client(&err))?;
+    let answer = client.call_raw_within(&request, PROBE_WAIT).await;
+    let result = answer.map_err(|err| cut_off(&err))?.result;
     if result.status != Status::Succeeded {
         let first = result.errors.first();
         return Err(FrontDoorError {
@@ -296,6 +311,18 @@ async fn call(
         });
     }
     Ok(result)
+}
+
+/// What to say when the daemon didn't answer. A stopping one finishes what it is doing and then
+/// closes its connections without a word, so the next request here finds only that.
+fn cut_off(err: &ClientError) -> FrontDoorError {
+    let mut said = FrontDoorError::client(err);
+    if matches!(err, ClientError::Closed | ClientError::Io(_)) {
+        said.message.push_str(
+            ", as it does when it is being stopped. Nothing was chosen; run connect again",
+        );
+    }
+    said
 }
 
 fn probe_view(
@@ -333,6 +360,16 @@ fn list_ids(studios: &[ListedStudio]) -> String {
         .join(", ")
 }
 
+/// What the list of Studios says beside one that isn't ready.
+fn state_note(state: &str) -> &'static str {
+    match state {
+        "ready" => "",
+        "starting" => "  (still starting)",
+        "not_answering" => "  (not answering now)",
+        _ => "  (not ready)",
+    }
+}
+
 /// A numbered list on the terminal; the person picks one, even when only one is open.
 fn pick(studios: &[ListedStudio]) -> Result<ListedStudio, FrontDoorError> {
     eprintln!("Open Studios:");
@@ -345,11 +382,7 @@ fn pick(studios: &[ListedStudio]) -> Result<ListedStudio, FrontDoorError> {
                 .as_ref()
                 .map(|n| format!("  {n}"))
                 .unwrap_or_default(),
-            if s.state == "ready" {
-                ""
-            } else {
-                "  (still starting)"
-            }
+            state_note(&s.state)
         );
     }
     let answer = ask(&format!(
@@ -363,4 +396,17 @@ fn pick(studios: &[ListedStudio]) -> Result<ListedStudio, FrontDoorError> {
         .and_then(|i| studios.get(i))
         .cloned()
         .ok_or_else(|| FrontDoorError::invalid("no Studio was chosen; nothing was written"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_ready_studio_is_listed_without_a_note() {
+        assert_eq!(state_note("ready"), "");
+        assert!(state_note("starting").contains("still starting"));
+        assert!(state_note("not_answering").contains("not answering"));
+        assert!(state_note("something a newer daemon says").contains("not ready"));
+    }
 }

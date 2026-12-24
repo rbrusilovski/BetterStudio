@@ -10,7 +10,6 @@
 //! Every name beside the skills' folders starts with a dot, which no skill's ID does, so none can
 //! ever be taken for the other.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -22,10 +21,8 @@ use uuid::Uuid;
 use crate::files::{self, Turn, Unfinished};
 use crate::problem::{failed, of, refused};
 
-const CONFIG_DIR: &str = ".betterstudio";
+pub(crate) const CONFIG_DIR: &str = ".betterstudio";
 const FOLDER: &str = "skills";
-const NEW: &str = ".new-";
-const LOCK: &str = ".lock";
 /// More than 100 files with the longest paths.
 const MOST_LIST_BYTES: usize = 64 * 1024;
 
@@ -68,21 +65,12 @@ impl Copies {
 
     /// Starts a change: makes the folder, waits for its turn and removes what a stopped change left.
     pub fn turn(&self) -> Result<Turn, OperationError> {
-        let made = self.folder.parent().map_or(Ok(()), files::make_folder);
-        made.and_then(|()| files::make_folder(&self.folder))
-            .map_err(|err| failed("the project's folder for skills can't be used", &err))?;
-        let turn = files::turn(&self.folder.join(LOCK), files::WAIT)?;
-        for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with(NEW) {
-                files::remove(&entry.path());
-            }
-        }
-        Ok(turn)
+        files::start(&self.folder, "the project's folder for skills")
     }
 
     /// A name for something half made.
     pub fn new_name(&self) -> PathBuf {
-        self.folder.join(format!("{NEW}{}", Uuid::new_v4()))
+        files::new_name(&self.folder)
     }
 
     /// Whether nothing has the copy's name.

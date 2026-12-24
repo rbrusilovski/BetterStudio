@@ -106,11 +106,11 @@ For a prop to keep. Studio's own importer uploads the meshes and pictures, so a 
 | `waiting_for_person`, `nothing_arrived` | It is the person's turn |
 | `arrived` | All of the file is there. Only this has `done: true` |
 | `partly_arrived` | Parts or pictures are missing |
-| `not_this_file` | This import arrived, but doesn't match the file: other settings, or somebody changed it |
+| `not_this_file` | A model with this import's name is there, but doesn't match the file: other settings, somebody changed it, or it is another model |
 | `cant_tell` | Something fits, but doesn't have this import's name, so it may be another file. Or it has the name, but no new mesh, or is inside another model, or too little else could be compared. The answer says which, and what to ask the person. Never rename or move the model yourself |
-| `gone` | It had arrived, and isn't there any more |
+| `gone` | This import, or another model with its name, was there, and isn't any more. The answer says which |
 
-The copy to import has a name of its own (`model_name`), and the person gives the model that name in Studio's import window, where Studio fills in another one, such as `Scene`. Only a model whose name ends in the same tag, which is in no other model, and whose meshes have Roblox asset IDs that weren't in the place before, counts as arrived. Another prop that comes in the meantime is listed in `also_there` and ends nothing. Once the import was seen whole, it is known by its own meshes, so the person can rename or move it. A model with another import's tag is never taken for it, not even one with the same asset IDs. Parts that aren't anchored give a warning, and the import still counts as arrived.
+The copy to import has a name of its own (`model_name`), and the person gives the model that name in Studio's import window, where Studio fills in that of the scene in the file, often `Scene`. Only a model whose name ends in the same tag, which is in no other model, and whose meshes have Roblox asset IDs that weren't in the place before, counts as arrived. Another prop that comes in the meantime is listed in `also_there` and ends nothing. Once the import was seen whole, it is known by its own meshes, so the person can rename or move it. A model with another import's tag is never taken for it, not even one with the same asset IDs. Parts that aren't anchored give a warning, and the import still counts as arrived.
 
 What else is new is told from what was there when the steps were given. So the place has to stay open from the steps to the check: after that nobody can tell what is new (`place_closed`, `another_studio`). It never moves, changes or deletes a model. What Studio arranged differently from the file, such as names, is listed and is no fault.
 

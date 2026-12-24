@@ -18,6 +18,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use betterstudio_toolkit::process::one_at_a_time;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
@@ -254,7 +255,7 @@ impl Git {
         for name in CLEARED_ENV {
             command.env_remove(name);
         }
-        let mut child = match command.spawn() {
+        let mut child = match one_at_a_time(|| command.spawn()) {
             Ok(child) => child,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Err(GitUnavailable::GitMissing);

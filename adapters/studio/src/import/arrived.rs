@@ -4,7 +4,7 @@
 //! What arrived has to pass two checks. The person imports a copy of the file whose name ends in a tag
 //! made for that one import, and gives the model that name in Studio's import window: so a model whose
 //! name ends in it, and that is in no other model, is this import and not one that only looks like it.
-//! Studio itself would name it otherwise, such as `Scene`. And the asset IDs in the place are noted
+//! Studio itself would name it after the scene in the file, often `Scene`. And the asset IDs in the place are noted
 //! before the person gets the steps, and only a part whose mesh has another one counts afterwards. So
 //! nothing that was there before, and no local build, can be taken for it.
 //!

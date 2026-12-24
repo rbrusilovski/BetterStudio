@@ -3,6 +3,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use betterstudio_toolkit::process::one_at_a_time;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use serde_json::Value;
@@ -17,14 +18,13 @@ async fn rmcp_client(
     rmcp::service::RunningService<rmcp::RoleClient, ()>,
     tokio::process::Child,
 ) {
-    let mut child = tokio::process::Command::new(fake_bin())
-        .args(fake_args(scenario, log))
+    let mut fake = tokio::process::Command::new(fake_bin());
+    fake.args(fake_args(scenario, log))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("start the fake");
+        .kill_on_drop(true);
+    let mut child = one_at_a_time(|| fake.spawn()).expect("start the fake");
     let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let client = tokio::time::timeout(Duration::from_secs(10), ().serve(io))
         .await

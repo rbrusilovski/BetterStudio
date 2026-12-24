@@ -547,7 +547,25 @@ fn changes_that_wait_for_a_skill_count_for_an_install_and_for_advice() {
         "{err:?}"
     );
 
+    // An update that needs it is told the version they fit too.
+    world.change("alpha", &replace(FACTS, &["Old.\n"], "Ours.\n"));
+    let alone = make("grows", "1.0.0");
+    let grown = make("grows", "2.0.0").needs("alpha", "1.0.0", "3.0.0", false);
+    let shelf = [&one, &newer, &alone, &grown].map(Make::package);
+    let world = World {
+        shelf: Shelf::with(shelf),
+        ..world
+    };
+    let before = Some(version("1.0.0"));
+    world.store().install(&id("grows"), before, false).unwrap();
+    let err = refused(&world, || world.update(&["grows"]));
+    assert!(err.message.contains(advised), "{err:?}");
+    world.store().install(&id("alpha"), first, false).unwrap();
+    world.update(&["grows"]).unwrap();
+    world.open("grows").unwrap();
+
     // Putting back the files of a version that the lock file names isn't refused. It stops then.
+    world.change("alpha", &replace(FACTS, &["Other.\n"], "Ours.\n"));
     world.bring(&lock);
     fs::remove_dir_all(world.copy("alpha")).unwrap();
     let done = world.install("alpha").unwrap();
@@ -700,6 +718,18 @@ fn a_yes_is_only_for_the_version_that_was_shown() {
     });
     assert_eq!(reason(&err), "changed_meanwhile");
     assert!(err.message.contains("3.0.0"), "{err:?}");
+
+    // Or another package with the very version that was shown.
+    let mut lock = world.lock();
+    let mine = lock.skills.get_mut(&id("mine")).unwrap();
+    mine.previous = None;
+    mine.current.clone_from(shown.as_ref().unwrap());
+    mine.current.sha256 = "0".repeat(64);
+    world.bring(lock.to_text());
+    let err = refused(&world, || {
+        store.update_approved(two.package(), shown.as_ref())
+    });
+    assert_eq!(reason(&err), "changed_meanwhile");
     assert!(!world.approvals().has(&two.package().checksum()).unwrap());
 }
 

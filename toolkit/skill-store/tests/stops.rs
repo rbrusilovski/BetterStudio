@@ -337,7 +337,8 @@ fn a_lock_file_that_changes_meanwhile_is_left_alone() {
             assert_eq!((told, lost.min(usize::from(new_file))), (0, lost), "{name}");
         } else {
             assert!(refused >= 3, "{name}: {refused}");
-            assert_eq!((told, kept_out, lost), (1, 0, 0), "{name}");
+            // At each of the two looks after the swap.
+            assert_eq!((told, kept_out, lost), (2, 0, 0), "{name}");
         }
     }
 }
@@ -374,8 +375,8 @@ fn a_first_lock_file_that_appears_meanwhile_is_left_alone() {
     assert!(refused >= 3);
 }
 
-/// The number of the step of installing `beta` that is right before the swap. The next one, which is
-/// the last, is right after it.
+/// The number of the step of installing `beta` that is right before the swap. The next two, which are
+/// the last, are the looks after it.
 #[cfg(unix)]
 fn right_before_the_swap() -> usize {
     let mut steps = 0;
@@ -384,7 +385,7 @@ fn right_before_the_swap() -> usize {
         test_steps::at(steps, Then::Do(Box::new(|| {})));
         world.install("beta").unwrap();
         if test_steps::clear() {
-            return steps - 2;
+            return steps - 3;
         }
         steps += 1;
     }

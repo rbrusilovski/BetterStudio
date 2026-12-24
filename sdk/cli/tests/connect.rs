@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::AccessLevel;
 use serde_json::Value;
@@ -341,4 +343,145 @@ fn connect_to_a_stopping_daemon_says_so_and_writes_no_choice() {
         let choice = project.path().join(".betterstudio").join("studio.json");
         assert!(!choice.exists());
     }
+}
+
+/// The daemon finishes the list it was working on, then closes the connection. All that connect
+/// finds then is that, so it says what the likely reason is.
+#[test]
+fn connect_cut_off_between_two_requests_says_the_daemon_may_be_stopping() {
+    let env = Env::with_scenario("normal,answer_late=1:list_roblox_studios:cue");
+    let daemon = Foreground::start(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let folder = arg(project.path());
+    let going = env.start(&[
+        "connect",
+        "--studio",
+        STUDIO,
+        "--json",
+        "--project",
+        &folder,
+    ]);
+    let deadline = Instant::now() + TIMEOUT;
+    while env.fake.count("tools/call list_roblox_studios") < 1 {
+        assert!(Instant::now() < deadline, "{:#?}", env.fake.lines());
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // The list is still out: the daemon is stopping, and hasn't stopped.
+    let stop = env.cli(&["daemon", "stop"]);
+    assert_eq!(stop.code, 0, "{stop:?}");
+    assert!(stop.stdout.contains("is stopping"), "{stop:?}");
+    assert!(!stop.stdout.contains("Stopped"), "{stop:?}");
+    env.fake.cue();
+    let run = going.end();
+    assert_eq!(run.code, 3, "{run:?}");
+    let report = run.json();
+    assert_eq!(report["studios"][0]["studio_id"], STUDIO, "it was listed");
+    let said = report["error"]["message"].as_str().unwrap();
+    assert!(said.contains("being stopped"), "{said}");
+    assert!(said.contains("run connect again"), "{said}");
+    let choice = project.path().join(".betterstudio").join("studio.json");
+    assert!(!choice.exists());
+    drop(daemon);
+}
+
+/// The choice is kept, with the place's name from before, and nobody is left thinking that the
+/// Studio is ready.
+#[test]
+fn connect_to_a_studio_that_doesnt_answer_keeps_the_choice_and_says_so() {
+    let env = Env::with_scenario("normal,playtest=frozen");
+    let _guard = Started::new(&env);
+    let project = project(AccessLevel::ReadWrite);
+    remember(project.path(), STUDIO);
+    let file = project.path().join(".betterstudio").join("studio.json");
+    let mut before = studio_json(project.path());
+    before["place_name"] = "fixture-run-a.rbxlx".into();
+    std::fs::write(&file, before.to_string()).unwrap();
+    let folder = arg(project.path());
+    let mut args = vec!["connect", "--studio", STUDIO, "--project", &folder];
+    let run = env.cli(&args);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("isn't answering"), "{run:?}");
+    assert!(run.stdout.contains("may be frozen"), "{run:?}");
+    args.push("--json");
+    let run = env.cli(&args);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.json()["studios"][0]["state"], "not_answering");
+    let after = studio_json(project.path());
+    assert_eq!(after["studio_id"], STUDIO);
+    assert_eq!(after["place_name"], "fixture-run-a.rbxlx");
+    // Another Studio's place isn't this one's.
+    before["studio_id"] = "<studio-id-9>".into();
+    std::fs::write(&file, before.to_string()).unwrap();
+    let run = env.cli(&args);
+    assert_eq!(run.code, 0, "{run:?}");
+    let after = studio_json(project.path());
+    assert_eq!(after["studio_id"], STUDIO);
+    assert!(after.get("place_name").is_none(), "{after}");
+    assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+    env.stop_and_check();
+}
+
+/// Not of a healthy Studio, and not because another one is silent.
+#[test]
+fn connect_says_that_a_studio_isnt_answering_only_of_the_chosen_one() {
+    for scenario in ["normal", "normal,two_studios,playtest=other_silent"] {
+        let env = Env::with_scenario(scenario);
+        let _guard = Started::new(&env);
+        let project = project(AccessLevel::ReadWrite);
+        let folder = arg(project.path());
+        let run = env.cli(&["connect", "--studio", STUDIO, "--project", &folder]);
+        assert_eq!(run.code, 0, "{scenario}: {run:?}");
+        assert!(!run.stdout.contains("isn't answering"), "{run:?}");
+        assert!(run.stdout.contains("any time"), "{run:?}");
+        env.stop_and_check();
+    }
+}
+
+/// It answered when the Studios were listed, and no longer once it was chosen.
+#[test]
+fn connect_reports_the_studio_as_it_was_after_it_was_chosen() {
+    let env = Env::with_scenario("normal,playtest=freezes");
+    let _guard = Started::new(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let folder = arg(project.path());
+    let run = env.cli(&[
+        "connect",
+        "--json",
+        "--studio",
+        STUDIO,
+        "--project",
+        &folder,
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.json()["studios"][0]["state"], "not_answering");
+    env.stop_and_check();
+}
+
+/// It froze after both lists, so the probe learns that only when its time is up, after 30 s. That
+/// answer still arrives, and the choice is kept.
+#[test]
+fn connect_waits_for_what_the_probe_says_of_a_studio_that_froze_after_it_was_listed() {
+    let env = Env::with_scenario("normal,never_answer=1:execute_luau");
+    let _guard = Started::new(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let folder = arg(project.path());
+    let args = [
+        "connect",
+        "--json",
+        "--studio",
+        STUDIO,
+        "--project",
+        &folder,
+    ];
+    let run = env.cli_within(LONG_TIMEOUT, &args);
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    assert_eq!(report["studios"][0]["state"], "not_answering", "{report}");
+    for operation in report["operations"].as_array().unwrap() {
+        let probe = operation["operation"] == "studio.probe";
+        let reason = if probe { Value::Null } else { "busy".into() };
+        assert_eq!(operation["reason"], reason, "{operation}");
+    }
+    assert_eq!(studio_json(project.path())["studio_id"], STUDIO);
+    env.stop_and_check();
 }

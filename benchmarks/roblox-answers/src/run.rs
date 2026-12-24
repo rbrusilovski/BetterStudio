@@ -365,7 +365,19 @@ pub struct RunFolder {
     /// money limit counts, without the calls that are still running.
     pub on_progress: Option<fn(usize, usize, f64)>,
     /// Held while the folder is open for calls, so two commands can't ask the same question.
-    _lock: Option<File>,
+    _lock: Option<Lock>,
+}
+
+/// The turn to work in a run folder.
+#[derive(Debug)]
+struct Lock(File);
+
+impl Drop for Lock {
+    /// Closing the file isn't enough: a program that another thread is starting right now holds a copy
+    /// of it for a moment, and with it the lock.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -910,12 +922,12 @@ pub fn judge(
     Err(format!("the marker's marks can't be used: {problem}"))
 }
 
-fn lock(folder: &Path) -> Result<File, String> {
+fn lock(folder: &Path) -> Result<Lock, String> {
     let path = folder.join("lock");
     let file = File::create(&path).map_err(|e| problem("open", &path, &e))?;
     file.try_lock()
         .map_err(|_| "another command is working in this run folder".to_owned())?;
-    Ok(file)
+    Ok(Lock(file))
 }
 
 fn problem(what: &str, path: &Path, error: &std::io::Error) -> String {
@@ -942,6 +954,18 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program that another thread is starting holds a copy of the lock file until it runs.
+    #[test]
+    fn a_copy_of_the_lock_file_doesnt_keep_the_folder_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = lock(dir.path()).unwrap();
+        lock(dir.path()).unwrap_err();
+        let copy = first.0.try_clone().unwrap();
+        drop(first);
+        lock(dir.path()).expect("the first let go of its lock");
+        drop(copy);
+    }
 
     /// After a line that couldn't be written, the next one could land on half of it.
     #[test]

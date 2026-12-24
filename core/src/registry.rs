@@ -585,6 +585,9 @@ mod tests {
     use crate::ops::asset::ModelAnswer;
     use crate::ops::by_hand::{ByHandAnswer, ByHandRequest};
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
+    use crate::ops::skill_uses::{
+        SkillPageOutput, SkillsReadInput, SkillsReportInput, SkillsReportOutput,
+    };
     use crate::ops::skills::{
         SkillChangeOutput, SkillInput, SkillVersionsOutput, SkillsInspectOutput,
         SkillsInstallInput, SkillsListOutput, SkillsRollbackInput, SkillsUpdateInput,
@@ -631,13 +634,16 @@ mod tests {
                 ("skills.inspect".to_string(), 1, SideEffects::ReadOnly),
                 ("skills.install".to_string(), 1, SideEffects::ChangesProject),
                 ("skills.list".to_string(), 1, SideEffects::ReadOnly),
+                ("skills.read".to_string(), 1, SideEffects::ReadOnly),
                 ("skills.remove".to_string(), 1, SideEffects::ChangesProject),
+                ("skills.report".to_string(), 1, SideEffects::ReadOnly),
                 (
                     "skills.rollback".to_string(),
                     1,
                     SideEffects::ChangesProject
                 ),
                 ("skills.update".to_string(), 1, SideEffects::ChangesProject),
+                ("skills.use".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.read".to_string(), 2, SideEffects::ReadOnly),
                 (
@@ -863,9 +869,19 @@ mod tests {
                 schemas::output_schema::<SkillsListOutput>(),
             ),
             (
+                "skills.read",
+                schemas::input_schema::<SkillsReadInput>(),
+                schemas::output_schema::<SkillPageOutput>(),
+            ),
+            (
                 "skills.remove",
                 schemas::input_schema::<SkillInput>(),
                 schemas::output_schema::<SkillChangeOutput>(),
+            ),
+            (
+                "skills.report",
+                schemas::input_schema::<SkillsReportInput>(),
+                schemas::output_schema::<SkillsReportOutput>(),
             ),
             (
                 "skills.rollback",
@@ -876,6 +892,11 @@ mod tests {
                 "skills.update",
                 schemas::input_schema::<SkillsUpdateInput>(),
                 schemas::output_schema::<SkillVersionsOutput>(),
+            ),
+            (
+                "skills.use",
+                schemas::input_schema::<SkillInput>(),
+                schemas::output_schema::<SkillPageOutput>(),
             ),
             (
                 "studio.probe",

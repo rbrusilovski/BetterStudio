@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use betterstudio_adapter_studio::ReadRequest;
 use betterstudio_adapter_studio::scripts::{Integration, format_script_read};
 use betterstudio_protocol::ErrorCode;
+use betterstudio_toolkit::process::one_at_a_time;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
@@ -286,16 +287,15 @@ async fn fake_sync_reads_its_mapping_from_the_environment() {
     let p = Project::new();
     p.write(LOGIC_FILE, "return 'from env'\n");
     let log = LogDir::new();
-    let mut child = tokio::process::Command::new(fake_bin())
-        .env("FAKE_STUDIO_SYNC", &p.mapping)
+    let mut fake = tokio::process::Command::new(fake_bin());
+    fake.env("FAKE_STUDIO_SYNC", &p.mapping)
         .env("BETTERSTUDIO_FAKE_LOG", log.path())
         .env_remove("BETTERSTUDIO_FAKE_SCENARIO")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+        .kill_on_drop(true);
+    let mut child = one_at_a_time(|| fake.spawn()).unwrap();
     let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let client = tokio::time::timeout(Duration::from_secs(10), ().serve(io))
         .await
@@ -340,8 +340,8 @@ fn empty_project() -> Project {
 /// `script_read` of `path`, sent straight to the fake (no adapter), to see the reply's shape.
 async fn raw_script_read(scenario: &str, mapping: &Path, path: &str) -> Value {
     let log = LogDir::new();
-    let mut child = tokio::process::Command::new(fake_bin())
-        .args(["--scenario", scenario, "--sync"])
+    let mut fake = tokio::process::Command::new(fake_bin());
+    fake.args(["--scenario", scenario, "--sync"])
         .arg(mapping)
         .env("BETTERSTUDIO_FAKE_LOG", log.path())
         .env_remove("BETTERSTUDIO_FAKE_SCENARIO")
@@ -349,9 +349,8 @@ async fn raw_script_read(scenario: &str, mapping: &Path, path: &str) -> Value {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+        .kill_on_drop(true);
+    let mut child = one_at_a_time(|| fake.spawn()).unwrap();
     let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
     let client = tokio::time::timeout(Duration::from_secs(10), ().serve(io))
         .await
