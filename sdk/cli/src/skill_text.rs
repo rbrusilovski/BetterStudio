@@ -684,7 +684,7 @@ mod tests {
             let long = "x".repeat(48);
             let all = (0..100 - last.len()).map(|nth| format!("{what}_{long}_{nth}"));
             let all: Vec<_> = all.chain(last.into_iter().map(String::from)).collect();
-            format!("{all:?}")
+            format!("{all:?}").replace(' ', "")
         };
         let versions: Vec<_> = (1..=99).map(|nth| 4_000_000_000_u32 + nth).collect();
         let known = |names: &BTreeSet<String>| many("wants", names.iter().map(|n| &**n).collect());
@@ -729,8 +729,10 @@ mod tests {
                         if fits {
                             versions.insert(0, tool.version.get());
                         }
+                        // Without spaces, all of this fits in the most a file may have.
+                        let versions = format!("{versions:?}").replace(' ', "");
                         toml += &format!(
-                            "[[tools]]\nname = {:?}\nversions = {versions:?}\noptional = true\n",
+                            "[[tools]]\nname = {:?}\nversions = {versions}\noptional = true\n",
                             tool.name.as_str()
                         );
                     }
