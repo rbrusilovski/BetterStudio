@@ -1,0 +1,42 @@
+name: Trial
+on:
+  push:
+    branches: [claude/project-thread-pq8nua]
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: trial (windows)
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3, 4] }
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          cat > t.py <<'END'
+          import traceback, os, time, sys
+          code = open("core/tests/support/sandbox/misbehave.py").read()
+          code = code[:code.rindex("main()")]
+          __file__ = os.path.abspath("t.py")
+          exec(compile(code, "misbehave.py", "exec"))
+          for name in ("service direct", "plain", "service again", "plain2"):
+              place = os.path.join(os.environ["RUNNER_TEMP"], name)
+              open(place + ".cmd", "w").write(f"@echo hi> \"{place}.txt\"\n")
+              line = place + ".cmd" if "service" in name else f'cmd.exe /c "{place}.cmd"'
+              began = time.time()
+              try:
+                  service_direct({"line": line})
+                  said = time.time() - began
+                  while not os.path.exists(place + ".txt") and time.time() - began < 40: time.sleep(0.1)
+                  print("MADE", name, os.path.exists(place + ".txt"), round(said, 1), round(time.time() - began, 1), flush=True)
+              except Exception as error:
+                  print("MADE", name, "error", repr(error), kind(error), round(time.time() - began, 1), flush=True)
+          END
+          python --version; python t.py

@@ -549,7 +549,9 @@ def service_direct(a):
     service = Com("WbemScripting.SWbemLocator")("ConnectServer", ".", "root\\cimv2")
     given = service("Get", "Win32_Process")("Methods_")("Item", "Create")("InParameters")("SpawnInstance_")
     given("Properties_")("Item", "CommandLine")("Value", a["line"], how=Com.PUT)
-    service("ExecMethod", "Win32_Process", "Create", given)
+    answer = service("ExecMethod", "Win32_Process", "Create", given)("ReturnValue").itself.value
+    if answer:
+        raise RuntimeError(f"it answered {answer & 0xFFFFFFFF}")
 
 
 def job_direct(a):
