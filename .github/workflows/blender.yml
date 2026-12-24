@@ -14,10 +14,12 @@ on:
       - core/src/tools/blend_files.rs
       - core/src/tools/blender.rs
       - core/src/tools/mesh_*.rs
+      - core/src/tools/mod.rs
       - core/src/tools/reader.rs
       - core/tests/blender_sandbox.rs
       - core/tests/mesh_inspect.rs
       - core/tests/support/mesh_files.py
+      - core/tests/support/mod.rs
       - core/tests/support/sandbox/**
       - fixtures/blender/**
 
@@ -102,8 +104,25 @@ jobs:
           done < "$RUNNER_TEMP/blenders"
           exit $failed
 
+      # Its files carry no permissions, as on most USB sticks.
+      - name: Make another drive
+        run: |
+          cd "$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = macOS ]; then
+            hdiutil create -quiet -size 40m -fs ExFAT -volname other other.dmg
+            hdiutil attach -quiet -nobrowse other.dmg
+            echo "BETTERSTUDIO_TEST_OTHER_DRIVE=/Volumes/other" >> "$GITHUB_ENV"
+          else
+            printf '%s\n' "create vdisk file=$(cygpath -w "$PWD/other.vhd") maximum=64" "attach vdisk" \
+              "create partition primary" "format fs=exfat quick" "assign letter=X" > make
+            diskpart //s make
+            echo 'BETTERSTUDIO_TEST_OTHER_DRIVE=X:\' >> "$GITHUB_ENV"
+          fi
+
       - name: What a script in Blender can reach, without a sandbox and in the trial ones
         if: ${{ !cancelled() }}
+        env:
+          BETTERSTUDIO_TEST_OUTSIDE: 1
         run: |
           failed=0
           while read -r program; do
@@ -136,10 +155,28 @@ jobs:
           set APPDATA=%USERPROFILE%\AppData\Roaming
           set TEMP=%LOCALAPPDATA%\Temp
           set TMP=%TEMP%
+          set BETTERSTUDIO_TEST_OTHER_DRIVE=X:\
+          set BETTERSTUDIO_TEST_OUTSIDE=1
           sandbox.exe --ignored --nocapture --test-threads 1 trial_ > out.txt 2>&1
           '@ | Set-Content "$dir\run.cmd"
           $who = [pscredential]::new('tester', $word)
           $ran = Start-Process cmd.exe -ArgumentList '/c run.cmd' -Credential $who -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru
           Get-Content "$dir\out.txt"
+          # A name that fits no test passes too.
+          if (Select-String -Quiet 'ok\. 0 passed' "$dir\out.txt") { throw 'no test ran' }
           exit $ran.ExitCode
+
+      - name: TEMPORARY, without Windows Firewall
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        env:
+          BETTERSTUDIO_TEST_OUTSIDE: 1
+        run: |
+          Get-NetFirewallProfile | Format-Table Name, Enabled
+          Set-NetFirewallProfile -All -Enabled False
+          Get-NetFirewallProfile | Format-Table Name, Enabled
+          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 plain_appcontainer
+          $code = $LASTEXITCODE
+          Set-NetFirewallProfile -All -Enabled True
+          exit $code
 

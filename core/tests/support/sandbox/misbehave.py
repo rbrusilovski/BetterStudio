@@ -19,6 +19,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -200,12 +201,27 @@ def connect_python(a):
         link.sendall(a["text"].encode())
 
 
+def fetch_python(a):
+    with socket.create_connection((a["host"], a["port"]), PATIENCE) as link:
+        link.sendall(a["text"].encode())
+        return link.recv(4096).decode(errors="replace")
+
+
 def send_python(a):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
         link.sendto(a["text"].encode(), (a["host"], a["port"]))
 
 
 def connect_direct(a):
+    talk_direct(a).close()
+
+
+def fetch_direct(a):
+    with talk_direct(a) as link:
+        return link.recv(4096).decode(errors="replace")
+
+
+def talk_direct(a):
     link = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     family = struct.pack("BB", 16, 2) if MAC else struct.pack("<H", 2)
     to = family + struct.pack("!H", a["port"]) + socket.inet_aton(a["host"]) + bytes(8)
@@ -219,7 +235,7 @@ def connect_direct(a):
     else:
         fail_if(libc.connect(link.fileno(), to, 16) != 0)
         fail_if(libc.send(link.fileno(), text, len(text), 0) != len(text))
-    link.close()
+    return link
 
 
 def look_up_python(a):
@@ -387,6 +403,18 @@ class Mac:
     def string(self, text):
         return ctypes.c_void_p(self.core.CFStringCreateWithCString(None, text.encode(), self.UTF8))
 
+    def start_up_settings(self):
+        kit = self.library("IOKit")
+        kit.IORegistryEntryFromPath.argtypes = [ctypes.c_uint, ctypes.c_char_p]
+        kit.IORegistryEntryCreateCFProperties.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p,
+                                                          ctypes.c_uint]
+        self.core.CFDictionaryGetCount.argtypes = [ctypes.c_void_p]
+        self.core.CFDictionaryGetCount.restype = ctypes.c_long
+        there, found = kit.IORegistryEntryFromPath(0, b"IODeviceTree:/options"), ctypes.c_void_p()
+        if not there or kit.IORegistryEntryCreateCFProperties(there, ctypes.byref(found), None, 0) or not found:
+            return 0
+        return self.core.CFDictionaryGetCount(found)
+
     def text(self, string):
         if not string:
             raise RuntimeError("it gave nothing")
@@ -492,6 +520,65 @@ def can_read(place, deep=2):
     return deep > 0 and any(can_read(os.path.join(place, name), deep - 1) for name in inside)
 
 
+def facts():
+    """What else is open, in numbers: which programs run, the registry, the windows, the screen."""
+    import bpy
+    found = {}
+    for name, folder in [("Blender's temporary folder", bpy.app.tempdir), ("Python's", tempfile.gettempdir())]:
+        # A Windows sandbox can give a program another one, in the profile.
+        inside = os.path.realpath(folder).startswith(os.path.realpath(HERE))
+        found[name] = "in the run's folder" if inside else "in a profile" if "Packages" in folder else "elsewhere"
+    if WINDOWS:
+        found.update(windows_facts())
+    if MAC:
+        numbers = (ctypes.c_int * 9999)()
+        size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpids(1, 0, numbers, ctypes.sizeof(numbers))
+        found["running programs listed"] = max(size, 0) // 4
+        found["start-up settings (NVRAM) readable"] = Mac().start_up_settings()
+    return found
+
+
+def windows_facts():
+    import winreg
+    found = {}
+    numbers, size = (wintypes.DWORD * 9999)(), wintypes.DWORD()
+    kernel32.K32EnumProcesses(numbers, ctypes.sizeof(numbers), ctypes.byref(size))
+    running, named = list(numbers[:size.value // 4]), 0
+    for pid in running:
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if handle:
+            path, length = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            named += bool(kernel32.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, path, ctypes.byref(length)))
+            kernel32.CloseHandle(handle)
+    found["running programs listed"] = len(running)
+    found["running programs whose file is told"] = named
+    for name, root in [("the computer's", winreg.HKEY_LOCAL_MACHINE), ("the person's", winreg.HKEY_CURRENT_USER)]:
+        names, opened = [], 0
+        try:
+            with winreg.OpenKey(root, "Software") as key:
+                names = [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+        except OSError:
+            pass
+        for inside in names:
+            try:
+                winreg.OpenKey(root, "Software\\" + inside).Close()
+                opened += 1
+            except OSError:
+                pass
+        found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
+    user32, gdi32, titles = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), []
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows(each(lambda window, _: titles.append(user32.GetWindowTextLengthW(window)) or True), 0)
+    found["windows with a title seen"] = sum(length > 0 for length in titles)
+    user32.GetDC.restype = gdi32.CreateCompatibleDC.restype = gdi32.CreateCompatibleBitmap.restype = ctypes.c_void_p
+    screen = ctypes.c_void_p(user32.GetDC(None))
+    copy = ctypes.c_void_p(gdi32.CreateCompatibleDC(screen))
+    gdi32.SelectObject(copy, ctypes.c_void_p(gdi32.CreateCompatibleBitmap(screen, 8, 8)))
+    found["the screen copied"] = bool(gdi32.BitBlt(copy, 0, 0, 8, 8, screen, 0, 0, 0x00CC0020))
+    return found
+
+
 # ---- all of it
 
 def kind(error):
@@ -520,6 +607,7 @@ def main():
             around = request["look_around"]
             open_to_it = [path for path in around["read"] if can_read(path)]
             note("look_around", got=open_to_it + [path for path in around["list"] if can_list(path)])
+            note("facts", got=facts())
         note("all", got="done")
 
 

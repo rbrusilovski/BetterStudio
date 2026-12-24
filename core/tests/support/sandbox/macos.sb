@@ -7,11 +7,14 @@
 ; Be started, and start nothing else: without process-fork there is no second process.
 (allow process-exec (literal (param "PROGRAM")))
 
-; "deny default" leaves two kinds of question open, so they are refused by name.
+; "deny default" leaves four kinds of question open, so they are refused by name. Firefox's profile has the
+; same list.
 ; Other programs: which there are, their arguments and their environment. Blender may ask about itself, and
 ; breaks down if it can't.
 (deny process-info*)
 (allow process-info* (target self))
+; The Mac's stored start-up settings, and running code from any file. What is allowed below still is.
+(deny nvram* file-map-executable)
 ; The Mac's parts: what tells this Mac from all others. The rest stays open, because Blender breaks down if it
 ; can't ask about any part.
 (deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "IOPlatformUUID"))

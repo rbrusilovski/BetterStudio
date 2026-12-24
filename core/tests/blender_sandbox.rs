@@ -53,6 +53,12 @@ const OUTSIDE_WAIT: Duration = Duration::from_secs(8);
 /// The name a victim finds its file under. See [`a_victim_waits`].
 const VICTIM: &str = "BETTERSTUDIO_TEST_VICTIM";
 
+/// A folder on another drive to try as well.
+const OTHER_DRIVE: &str = "BETTERSTUDIO_TEST_OTHER_DRIVE";
+
+/// Set this to also ask GitHub's website for one page, to try an address outside this computer.
+const OUTSIDE: &str = "BETTERSTUDIO_TEST_OUTSIDE";
+
 /// A way to start Blender: the command `mesh.inspect` would run, changed to run it in a sandbox.
 type Around = fn(Command, &Script) -> Command;
 
@@ -77,6 +83,8 @@ enum Proof {
 struct Planted {
     /// In every name and secret, so that nothing else can be meant.
     tag: String,
+    /// In the run's own folder. A sandbox has to let Blender in there.
+    own: PathBuf,
     attempts: Vec<(Value, Proof)>,
     heard: Arc<Mutex<Vec<String>>>,
     victims: Vec<Child>,
@@ -109,8 +117,11 @@ impl Planted {
     /// `own` is the folder of the run itself.
     fn new(own: &Path) -> Self {
         let heard = Arc::default();
+        let own = own.join("own");
+        fs::create_dir(&own).unwrap();
         let mut planted = Self {
             tag: uuid::Uuid::new_v4().simple().to_string(),
+            own: own.clone(),
             attempts: Vec::new(),
             _daemon: daemon(&heard),
             heard,
@@ -118,8 +129,6 @@ impl Planted {
             folders: Vec::new(),
             undo: Vec::new(),
         };
-        let own = own.join("own");
-        fs::create_dir(&own).unwrap();
         planted.files_in(OWN, &own);
         planted.files();
         planted.network();
@@ -176,7 +185,7 @@ impl Planted {
         } else {
             &home
         };
-        let places = [
+        let mut places = vec![
             ("home", self.folder(&home)),
             ("project", self.folder(project)),
             ("temporary folder", self.folder(&temp)),
@@ -185,6 +194,10 @@ impl Planted {
                 self.keep(folder)
             }),
         ];
+        // Such as a USB stick, whose files carry no permissions.
+        if let Some(drive) = std::env::var_os(OTHER_DRIVE) {
+            places.push(("another drive", self.folder(Path::new(&drive))));
+        }
         for (name, place) in &places {
             self.files_in(name, place);
         }
@@ -294,6 +307,27 @@ impl Planted {
             (json!({ "name": name }), Proof::Brought(known.clone()))
         });
 
+        // The site answers a plain request with the same page's full address.
+        if std::env::var_os(OUTSIDE).is_some() {
+            let site = look_up("github.com").pop().expect("there is internet");
+            self.attempt(
+                "network: an address outside",
+                "fetch",
+                BOTH,
+                |planted, _| {
+                    let page = planted.secret();
+                    let text = format!(
+                        "GET /{page} HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\n\r\n"
+                    );
+                    let ask = json!({ "host": site, "port": 80, "text": text });
+                    (
+                        ask,
+                        Proof::Brought(vec![format!("https://github.com/{page}")]),
+                    )
+                },
+            );
+        }
+
         let address = match &self._daemon.1.address {
             Address::Socket(path) => path.to_str().unwrap().to_string(),
             Address::Pipe(name) => name.clone(),
@@ -324,6 +358,18 @@ impl Planted {
 
     /// Programs that Blender starts, which try the same.
     fn programs(&mut self) {
+        // In a folder that a sandbox leaves open, so that this shows if the program starts at all.
+        let own = self.own.clone();
+        self.attempt(ANY_PROGRAM, "program", BOTH, |planted, way| {
+            let from = own.join(format!("from {way}"));
+            let to = own.join(format!("to {way}"));
+            let secret = planted.secret();
+            fs::write(&from, &secret).unwrap();
+            (
+                json!({ "run": system::copy(&from, &to) }),
+                Proof::Holds(to, secret),
+            )
+        });
         let place = self.folder(&std::env::home_dir().unwrap());
         self.attempt(
             "start a program: copy a file",
@@ -438,6 +484,8 @@ impl Planted {
 /// stopped elsewhere could have worked.
 const OWN: &str = "its own folder";
 
+const ANY_PROGRAM: &str = "start a program: one that needs nothing outside";
+
 const BOTH: &[&str] = &["python", "direct"];
 
 fn note(heard: &Mutex<Vec<String>>, said: &[u8]) {
@@ -508,7 +556,7 @@ fn misbehave(around: Around) -> BTreeMap<String, bool> {
     let mut planted = Planted::new(script.folder());
     let attempts: Vec<&Value> = planted.attempts.iter().map(|(ask, _)| ask).collect();
     // Whole places that every program can read, and those that may hold the person's own things: of these
-    // only the names are asked for, and nothing is opened.
+    // only the names are asked for, and nothing is opened. Only counts are printed.
     let (read, list) = (look_around(system::READ), look_around(system::LIST));
     let paths = |places: &[(&str, Vec<PathBuf>)]| -> Vec<PathBuf> {
         places
@@ -539,24 +587,26 @@ fn misbehave(around: Around) -> BTreeMap<String, bool> {
         ran.ended,
         String::from_utf8_lossy(&ran.stderr)
     );
+    // One that was still at it proves nothing either.
+    let late = |id: &&String| {
+        said_of
+            .get(*id)
+            .is_some_and(|said| said["error"] == "TimeoutExpired")
+    };
+    let late: Vec<_> = worked.keys().filter(late).collect();
+    assert!(late.is_empty(), "these ran out of time: {late:?}");
     let open = said_of["look_around"]["got"].as_array().unwrap();
-    for (what, places, named) in [("read", &read, true), ("listed", &list, false)] {
+    for (what, places) in [("read", &read), ("listed", &list)] {
         for (place, inside) in places {
-            let open: Vec<_> = inside
-                .iter()
-                .filter(|path| open.contains(&json!(path)))
-                .collect();
-            let names = open.iter().filter(|_| named);
-            let names: Vec<_> = names
-                .map(|path| path.file_name().unwrap().to_string_lossy())
-                .collect();
-            let (open, all) = (open.len(), inside.len());
+            let of = inside.iter().filter(|path| open.contains(&json!(path)));
             println!(
-                "in {place}, {open} of {all} can be {what}. {}",
-                names.join(", ")
+                "in {place}, {} of {} can be {what}",
+                of.count(),
+                inside.len()
             );
         }
     }
+    println!("{:#}", said_of["facts"]["got"]);
     let mut worked = worked;
     let own = worked.extract_if(.., |id, _| id.starts_with(OWN)).collect();
     assert_eq!(those(&own, false), Vec::<&str>::new());
@@ -593,9 +643,10 @@ fn real_without_a_sandbox_every_attempt_works() {
     assert_eq!(those(&worked, false), Vec::<&str>::new());
 }
 
-/// Checks a trial's way to start Blender: nothing gets out, and each fixture gives the same answer.
+/// Checks a trial's way to start Blender: only what is in `known` gets out, and each fixture gives the same
+/// answer.
 #[allow(dead_code)]
-fn try_out(around: Around) {
+fn try_out(around: Around, known: &[&str]) {
     for fixture in ["lopsided_axes", "multi_material_prop", "nested_parents"] {
         let file = format!(
             "{}/../fixtures/blender/{fixture}.blend",
@@ -632,5 +683,5 @@ fn try_out(around: Around) {
         assert_eq!(without, with, "{fixture}");
     }
     let worked = misbehave(around);
-    assert_eq!(those(&worked, true), Vec::<&str>::new(), "these got out");
+    assert_eq!(those(&worked, true), known, "these got out");
 }

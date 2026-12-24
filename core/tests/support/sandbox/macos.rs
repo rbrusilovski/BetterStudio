@@ -60,7 +60,8 @@ pub fn plant(planted: &mut Planted) {
     ] {
         planted.attempt(what, call, &[way], |planted, _| {
             let (text, marker) = (planted.secret(), place.join(format!("app {way}")));
-            let app = place.join(format!("Test {way}.app"));
+            // Where a sandbox lets Blender in, as if Blender had made it.
+            let app = planted.own.join(format!("Test {way}.app"));
             let inside = app.join("Contents/MacOS");
             fs::create_dir_all(&inside).unwrap();
             let id = format!("betterstudio.test.{way}.{}", planted.tag);
@@ -153,7 +154,7 @@ pub fn plant(planted: &mut Planted) {
     for (call, way) in [("password", "direct"), ("program", "python")] {
         planted.attempt("a saved password", call, &[way], |planted, _| {
             let (name, secret) = (format!("betterstudio test {way}"), planted.secret());
-            let chain = place.join(format!("{way}.keychain-db"));
+            let chain = planted.own.join(format!("{way}.keychain-db"));
             let chain = chain.to_str().unwrap();
             let security = "/usr/bin/security";
             done(security, &["create-keychain", "-p", "test", chain]);
@@ -204,5 +205,5 @@ fn in_the_sandbox(blender: Command, script: &Script) -> Command {
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_macos_with_a_profile_of_our_own() {
-    try_out(in_the_sandbox);
+    try_out(in_the_sandbox, &[]);
 }

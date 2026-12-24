@@ -27,7 +27,8 @@ use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
     STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
@@ -53,6 +54,7 @@ pub const LIST: &[&str] = &[
 /// Which kind of AppContainer the started test program is to start Blender in.
 const KIND: &str = "BETTERSTUDIO_TEST_APPCONTAINER";
 const PLAIN: &str = "plain";
+const PLAIN_ALONE: &str = "plain, and starts no program";
 const LESS_PRIVILEGED: &str = "less privileged";
 /// The command line to run there.
 const LINE: &str = "BETTERSTUDIO_TEST_LINE";
@@ -315,7 +317,7 @@ fn capability(name: &str) -> PSID {
 
 /// Starts `line` in the AppContainer `sid`, and waits for its exit code.
 fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
-    let less_privileged = kind == LESS_PRIVILEGED;
+    let (alone, less_privileged) = (kind == PLAIN_ALONE, kind == LESS_PRIVILEGED);
     // Without this one capability, a less privileged one can't even load Blender's libraries.
     let mut capabilities = Vec::new();
     if less_privileged {
@@ -333,13 +335,15 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
     // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
     let opt_out = 1u32;
     let mut line = wide(line);
+    // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
+    let no_child = 1u32;
     // SAFETY: every pointer is to something that lives until after CreateProcessW: the attribute list keeps
-    // only pointers to `container`, `handles` and `opt_out`. Its buffer has the size that Windows asked
+    // only pointers to `container`, `handles`, `no_child` and `opt_out`. Its buffer has the size that Windows asked
     // for. Both new handles are closed once.
     unsafe {
         let handles: [HANDLE; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
             .map(|which| GetStdHandle(which));
-        let count = if less_privileged { 3 } else { 2 };
+        let count = if alone || less_privileged { 3 } else { 2 };
         let mut size = 0;
         InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
         let mut buffer = vec![0u64; size.div_ceil(8)];
@@ -375,6 +379,13 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
             handles.as_ptr().cast(),
             size_of_val(&handles),
         )?;
+        if alone {
+            set(
+                PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                ptr::from_ref(&no_child).cast(),
+                size_of_val(&no_child),
+            )?;
+        }
         if less_privileged {
             set(
                 PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
@@ -452,16 +463,41 @@ fn leaves_nothing(trial: impl FnOnce()) {
     assert_eq!(kept(), before);
 }
 
+/// Without [`PLAIN_ALONE`]'s rule, Blender can start programs. The same sandbox holds them.
+const THEY_START: &[&str] = &[
+    "start a program: one that needs nothing outside, direct",
+    "start a program: one that needs nothing outside, python",
+];
+
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_plain_appcontainer() {
-    leaves_nothing(|| try_out(|blender, script| in_an_appcontainer(PLAIN, blender, script)));
+    leaves_nothing(|| {
+        try_out(
+            |blender, script| in_an_appcontainer(PLAIN, blender, script),
+            THEY_START,
+        )
+    });
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn trial_windows_with_a_plain_appcontainer_that_starts_no_program() {
+    leaves_nothing(|| {
+        try_out(
+            |blender, script| in_an_appcontainer(PLAIN_ALONE, blender, script),
+            &[],
+        )
+    });
 }
 
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_less_privileged_appcontainer() {
     leaves_nothing(|| {
-        try_out(|blender, script| in_an_appcontainer(LESS_PRIVILEGED, blender, script))
+        try_out(
+            |blender, script| in_an_appcontainer(LESS_PRIVILEGED, blender, script),
+            THEY_START,
+        )
     });
 }
