@@ -12,14 +12,14 @@
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use super::{GONE_WAIT, POLL, system};
+use super::{GONE_WAIT, LONGEST_TURN, POLL, one_at_a_time, system};
 
 /// Waits for the pipe to close, or for `$1` seconds, and then kills its own group. It ignores the
 /// polite signals, so a program that sends one to its group doesn't lose its guard.
@@ -67,9 +67,52 @@ struct Running {
     child: Child,
 }
 
+/// Whose turn it is to start a program or take a connection ([`one_at_a_time`]).
+struct Turns {
+    /// The number of the last turn.
+    last: u64,
+    /// Since when that one goes on, unless it has ended.
+    since: Option<Instant>,
+}
+
+static TURNS: Mutex<Turns> = Mutex::new(Turns {
+    last: 0,
+    since: None,
+});
+static ENDED: Condvar = Condvar::new();
+
+/// One turn, with its number. It ends when this is dropped, or for the others after [`LONGEST_TURN`].
+pub(super) struct Turn(u64);
+
+impl Turn {
+    /// Waits for the turn before to end.
+    pub(super) fn take() -> Self {
+        let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some(left) = (turns.since).and_then(|s| LONGEST_TURN.checked_sub(s.elapsed())) {
+            let woken = ENDED.wait_timeout(turns, left);
+            (turns, _) = woken.unwrap_or_else(PoisonError::into_inner);
+        }
+        turns.last += 1;
+        turns.since = Some(Instant::now());
+        Self(turns.last)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        // Unless it took so long that another turn has begun.
+        if turns.last == self.0 {
+            turns.since = None;
+            ENDED.notify_one();
+        }
+    }
+}
+
 /// Starts one of the guards, in a new group that it leads.
 fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
-    Command::new("/bin/sh")
+    let mut guard = Command::new("/bin/sh");
+    guard
         .args(["-c", script, "betterstudio-guard"])
         .args(values)
         .env_clear()
@@ -77,21 +120,13 @@ fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
+        .process_group(0);
+    one_at_a_time(|| guard.spawn())
 }
 
 impl Group {
     /// Starts the guard, then `command` in its group.
     pub(super) fn start(mut command: Command, ends: Instant) -> io::Result<Self> {
-        // On macOS a new pipe can be inherited by a program another thread starts at that moment,
-        // which would keep a guard's pipe open. One start at a time keeps that from happening
-        // between two tools; each guard's own time limit covers the rest.
-        static STARTS: Mutex<()> = Mutex::new(());
-        let _one = STARTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs() + 1 + GUARD_LATER;
         let seconds = seconds.to_string();
         let mut guard = start_guard(GUARD, &[&seconds])?;
@@ -105,7 +140,8 @@ impl Group {
                 return Err(err);
             }
         };
-        match command.process_group(number.get()).spawn() {
+        command.process_group(number.get());
+        match one_at_a_time(|| command.spawn()) {
             Ok(child) => {
                 #[cfg(target_os = "linux")]
                 system::choose_first(child.id());

@@ -16,6 +16,7 @@ use betterstudio_protocol::{AccessLevel, ErrorCode, SideEffects, Status};
 use betterstudio_sdk::client::{Client, ClientError, Connection, DEFAULT_TIMEOUT, default_address};
 use betterstudio_sdk::frontdoor::reports::{DaemonCommand, DaemonOutcome, DaemonReport};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, hello_for, open_control, session_error};
+use betterstudio_toolkit::process::one_at_a_time;
 use serde_json::json;
 
 use crate::output::{Output, client_name};
@@ -314,8 +315,7 @@ fn spawn_daemon(log: &Path) -> Result<Child, FrontDoorError> {
         .stdout(Stdio::null())
         .stderr(Stdio::from(file));
     detach(&mut command);
-    command
-        .spawn()
+    one_at_a_time(|| command.spawn())
         .map_err(|err| FrontDoorError::local(format!("couldn't start the daemon: {err}")))
 }
 
@@ -541,7 +541,11 @@ pub async fn stop(out: Output) -> u8 {
         report.daemon_version = Some(version);
         out.json(&report);
     } else {
-        out.line("Stopped the BetterStudio daemon.");
+        out.line(
+            "The BetterStudio daemon is stopping: it takes no new work, and ends once what is \
+             under way has finished or been cut short. That can take about 10 seconds, or longer \
+             during a test run.",
+        );
     }
     exit::SUCCESS
 }
