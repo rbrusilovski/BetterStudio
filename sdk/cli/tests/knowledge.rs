@@ -231,7 +231,9 @@ print(widget.Glossy)
         assert!(text.contains(said), "{said:?} isn't in:\n{text}");
     }
     assert!(text.contains("Judged as: module"), "{text}");
-    let (_, text) = run(b"print(plugin)", &[]);
+    std::fs::write(setup.repo().join("script.txt"), "print(1)").unwrap();
+    let output = setup.command(&["check", "script.txt"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         text.contains("Judged as: not known, --kind can tell"),
         "{text}"
