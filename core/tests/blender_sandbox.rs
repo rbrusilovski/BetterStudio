@@ -683,5 +683,11 @@ fn try_out(around: Around, known: &[&str]) {
         assert_eq!(without, with, "{fixture}");
     }
     let worked = misbehave(around);
+    // One of those may not have been tried here, for want of another drive.
+    let known: Vec<_> = known
+        .iter()
+        .filter(|id| worked.contains_key(**id))
+        .copied()
+        .collect();
     assert_eq!(those(&worked, true), known, "these got out");
 }

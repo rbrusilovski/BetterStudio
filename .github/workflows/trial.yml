@@ -27,4 +27,8 @@ jobs:
         with:
           shared-key: trial
       - run: |
-          BETTERSTUDIO_TEST_BLENDER='C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 explore_
+          cd "$RUNNER_TEMP"
+          printf '%s\n' "create vdisk file=$(cygpath -w "$PWD/other.vhd") maximum=64" "attach vdisk" "create partition primary" "format fs=exfat quick" "assign letter=X" > make
+          diskpart //s make > /dev/null
+          cd "$GITHUB_WORKSPACE"
+          BETTERSTUDIO_TEST_OUTSIDE=1 BETTERSTUDIO_TEST_OTHER_DRIVE='X:\' BETTERSTUDIO_TEST_BLENDER='C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1

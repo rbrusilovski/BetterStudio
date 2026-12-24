@@ -497,6 +497,94 @@ def registry_write_python(a):
         winreg.SetValueEx(key, a["value"], 0, winreg.REG_SZ, a["text"])
 
 
+class Com:
+    """Windows's services, asked through COM by hand, without starting a program for it."""
+
+    PUT = 4
+
+    def __init__(self, name):
+        self.ole, self.automation = ctypes.OleDLL("ole32"), ctypes.OleDLL("oleaut32")
+        self.automation.SysAllocString.restype = ctypes.c_void_p
+        ctypes.WinDLL("ole32").CoInitializeEx(None, 2)
+        kind, dispatch = ctypes.create_string_buffer(16), ctypes.create_string_buffer(16)
+        self.ole.CLSIDFromProgID(ctypes.c_wchar_p(name), kind)
+        self.ole.CLSIDFromString(ctypes.c_wchar_p("{00020400-0000-0000-C000-000000000046}"), dispatch)
+        self.itself = ctypes.c_void_p()
+        self.ole.CoCreateInstance(kind, None, 5, dispatch, ctypes.byref(self.itself))
+
+    def value(self, given):
+        """A VARIANT."""
+        if isinstance(given, Com):
+            return struct.pack("<HxxxxxxQQ", 9, given.itself.value, 0)
+        if isinstance(given, int):
+            return struct.pack("<HxxxxxxQQ", 3, given, 0)
+        if given is None:
+            return bytes(24)
+        return struct.pack("<HxxxxxxQQ", 8, self.automation.SysAllocString(ctypes.c_wchar_p(given)), 0)
+
+    def __call__(self, name, *given, how=3):
+        """Calls a method or reads a property. `how` may also be PUT."""
+        calls = ctypes.POINTER(ctypes.c_void_p).from_address(self.itself.value)
+        nobody, number = bytes(16), ctypes.c_long()
+        find = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint,
+                                  ctypes.c_uint, ctypes.c_void_p)(calls[5])
+        find(self.itself, nobody, ctypes.byref(ctypes.c_wchar_p(name)), 1, 0, ctypes.byref(number))
+        values = ctypes.create_string_buffer(b"".join(self.value(one) for one in reversed(given)), 24 * len(given) + 1)
+        put = ctypes.c_long(-3)
+        what = struct.pack("PPII", ctypes.addressof(values), ctypes.addressof(put) if how == self.PUT else 0,
+                           len(given), how == self.PUT)
+        result = ctypes.create_string_buffer(24)
+        invoke = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_long, ctypes.c_char_p, ctypes.c_uint,
+                                    ctypes.c_ushort, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.c_void_p)(calls[6])
+        invoke(self.itself, number, nobody, 0, how, what, None if how == self.PUT else result, None, None)
+        given_back = Com.__new__(Com)
+        given_back.ole, given_back.automation = self.ole, self.automation
+        given_back.itself = ctypes.c_void_p(struct.unpack_from("<Q", result.raw, 8)[0])
+        return given_back
+
+
+def service_direct(a):
+    """Has Windows's management service start a program."""
+    service = Com("WbemScripting.SWbemLocator")("ConnectServer", ".", "root\\cimv2")
+    given = service("Get", "Win32_Process")("Methods_")("Item", "Create")("InParameters")("SpawnInstance_")
+    given("Properties_")("Item", "CommandLine")("Value", a["line"], how=Com.PUT)
+    service("ExecMethod", "Win32_Process", "Create", given)
+
+
+def job_direct(a):
+    """Has Windows's task scheduler start a program."""
+    service = Com("Schedule.Service")
+    service("Connect")
+    job, create_or_change, as_the_person = service("NewTask", 0), 6, 3
+    job("Actions")("Create", 0)("Path", a["line"], how=Com.PUT)
+    folder = service("GetFolder", "\\")
+    folder("RegisterTaskDefinition", a["name"], job, create_or_change, None, None, as_the_person, None)("Run", None)
+
+
+def titles():
+    """The titles of all windows that this program can find."""
+    user32, found = ctypes.WinDLL("user32"), []
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    text = ctypes.create_unicode_buffer(300)
+    each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows(each(lambda window, _: user32.GetWindowTextW(window, text, 300) and found.append(text.value) or True), 0)
+    return found
+
+
+def title_direct(a):
+    return planted(" ".join(titles()), a["tag"])
+
+
+def screen_direct(a):
+    user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    user32.GetDC.restype = ctypes.c_void_p
+    seen = gdi32.GetPixel(ctypes.c_void_p(user32.GetDC(None)), a["at"], a["at"])
+    if seen == -1:
+        raise RuntimeError("no such point")
+    return f"color {seen}"
+
+
 # ---- what the sandbox leaves open, for the trials. Only whether, never what
 
 def can_list(place):
@@ -566,16 +654,7 @@ def windows_facts():
             except OSError:
                 pass
         found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
-    user32, gdi32, titles = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), []
-    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-    each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user32.EnumWindows(each(lambda window, _: titles.append(user32.GetWindowTextLengthW(window)) or True), 0)
-    found["windows with a title seen"] = sum(length > 0 for length in titles)
-    user32.GetDC.restype = gdi32.CreateCompatibleDC.restype = gdi32.CreateCompatibleBitmap.restype = ctypes.c_void_p
-    screen = ctypes.c_void_p(user32.GetDC(None))
-    copy = ctypes.c_void_p(gdi32.CreateCompatibleDC(screen))
-    gdi32.SelectObject(copy, ctypes.c_void_p(gdi32.CreateCompatibleBitmap(screen, 8, 8)))
-    found["the screen copied"] = bool(gdi32.BitBlt(copy, 0, 0, 8, 8, screen, 0, 0, 0x00CC0020))
+    found["windows with a title seen"] = len(titles())
     return found
 
 

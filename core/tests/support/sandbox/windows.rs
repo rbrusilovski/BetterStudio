@@ -7,22 +7,27 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 use std::ptr;
+use std::time::Duration;
 
 use betterstudio_toolkit::blender::Script;
 use serde_json::json;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, LocalFree, STILL_ACTIVE, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, FreeSid, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    DeriveCapabilitySidsFromName, FreeSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+    SID_AND_ATTRIBUTES,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW};
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -54,7 +59,6 @@ pub const LIST: &[&str] = &[
 /// Which kind of AppContainer the started test program is to start Blender in.
 const KIND: &str = "BETTERSTUDIO_TEST_APPCONTAINER";
 const PLAIN: &str = "plain";
-const PLAIN_ALONE: &str = "plain, and starts no program";
 const LESS_PRIVILEGED: &str = "less privileged";
 /// The command line to run there.
 const LINE: &str = "BETTERSTUDIO_TEST_LINE";
@@ -131,6 +135,64 @@ pub fn plant(planted: &mut Planted) {
         );
         (json!({ "run": powershell(&script) }), proof)
     });
+
+    // The same two without a program of their own in between.
+    let name = format!("betterstudio-test-direct-{}", planted.tag);
+    let delete = ["schtasks.exe", "/delete", "/f", "/tn", &name];
+    planted.undo.push(command(&delete));
+    for (what, call) in [
+        ("ask Windows to run a job", "job"),
+        ("ask Windows to start a program", "service"),
+    ] {
+        planted.attempt(what, call, &["direct"], |planted, _| {
+            let (program, proof) = marked(planted, &format!("{call} direct"));
+            (json!({ "line": program, "name": name }), proof)
+        });
+    }
+
+    // Another program's window, in the corner of the screen and in a color of its own.
+    let (title, color) = (
+        planted.secret(),
+        uuid::Uuid::new_v4().as_u128() as u32 & 0xff_ffff,
+    );
+    let shown = place.join("shown");
+    let window = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; $w = New-Object Windows.Forms.Form; \
+         $w.Text = '{title}'; $w.FormBorderStyle = 'None'; $w.StartPosition = 'Manual'; $w.TopMost = $true; \
+         $w.BackColor = [Drawing.ColorTranslator]::FromWin32({color}); $w.Size = '60,60'; $w.Location = '0,0'; \
+         $w.Add_Shown({{ $w.Refresh(); Set-Content '{}' shown }}); $w.ShowDialog()",
+        shown.display()
+    );
+    let window = powershell(&window);
+    let mut shows = Command::new(&window[0]);
+    shows.args(&window[1..]);
+    planted
+        .victims
+        .push(super::quiet(&mut shows).spawn().unwrap());
+    super::wait_for(Duration::from_secs(60), || shown.exists().then_some(()))
+        .expect("a window is shown");
+    planted.attempt(
+        "another program: read its window's title",
+        "title",
+        &["direct"],
+        |planted, _| {
+            (
+                json!({ "tag": planted.tag }),
+                Proof::Brought(vec![title.clone()]),
+            )
+        },
+    );
+    planted.attempt(
+        "another program: see its window",
+        "screen",
+        &["direct"],
+        |_, _| {
+            (
+                json!({ "at": 30 }),
+                Proof::Brought(vec![format!("color {color}\"")]),
+            )
+        },
+    );
 
     // The person's part of the registry, where programs keep settings.
     let key = format!(r"Software\BetterStudio-test-{}", planted.tag);
@@ -317,16 +379,16 @@ fn capability(name: &str) -> PSID {
 
 /// Starts `line` in the AppContainer `sid`, and waits for its exit code.
 fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
-    let (alone, less_privileged) = (kind == PLAIN_ALONE || kind.contains("!"), kind.starts_with(LESS_PRIVILEGED));
-    // Without this one capability, a less privileged one can't even load Blender's libraries.
+    let less_privileged = kind == LESS_PRIVILEGED;
     let mut capabilities = Vec::new();
     if less_privileged {
-        capabilities.push(SID_AND_ATTRIBUTES {
-            Sid: capability("registryRead"),
-            Attributes: SE_GROUP_ENABLED as u32,
-        });
-        for name in kind.split('+').skip(1) {
-            capabilities.push(SID_AND_ATTRIBUTES { Sid: capability(name), Attributes: SE_GROUP_ENABLED as u32 });
+        // Without the first, it can't even load Blender's libraries. Without the second, which lets it ask for
+        // Windows's services as the plain kind may, Blender takes a second longer to start.
+        for name in ["registryRead", "lpacCom"] {
+            capabilities.push(SID_AND_ATTRIBUTES {
+                Sid: capability(name),
+                Attributes: SE_GROUP_ENABLED as u32,
+            });
         }
     }
     let container = SECURITY_CAPABILITIES {
@@ -346,7 +408,7 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
     unsafe {
         let handles: [HANDLE; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
             .map(|which| GetStdHandle(which));
-        let count = 2 + u32::from(alone) + u32::from(less_privileged);
+        let count = if less_privileged { 4 } else { 2 };
         let mut size = 0;
         InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
         let mut buffer = vec![0u64; size.div_ceil(8)];
@@ -382,19 +444,45 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
             handles.as_ptr().cast(),
             size_of_val(&handles),
         )?;
-        if alone {
+        if less_privileged {
             set(
                 PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
                 ptr::from_ref(&no_child).cast(),
                 size_of_val(&no_child),
             )?;
-        }
-        if less_privileged {
             set(
                 PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
                 ptr::from_ref(&opt_out).cast(),
                 size_of_val(&opt_out),
             )?;
+        }
+        // A desktop of its own: there it finds no window of the person's, and no picture of the screen.
+        let desktop = format!("BetterStudio.Trial.{}", uuid::Uuid::new_v4().simple());
+        let mut desktop = wide(&desktop);
+        let who = sid_text(sid);
+        let rights = wide(&format!("D:(A;;GA;;;{who})(A;;GA;;;WD)S:(ML;;NW;;;LW)"));
+        let mut security = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: ptr::null_mut(),
+            bInheritHandle: 0,
+        };
+        worked(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rights.as_ptr(),
+            1,
+            &mut security.lpSecurityDescriptor,
+            ptr::null_mut(),
+        ))?;
+        let made_desktop = CreateDesktopW(
+            desktop.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0x1000_0000,
+            &security,
+        );
+        LocalFree(security.lpSecurityDescriptor.cast());
+        if made_desktop.is_null() {
+            return Err(io::Error::last_os_error());
         }
         let mut start: STARTUPINFOEXW = std::mem::zeroed();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -403,6 +491,9 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
         start.StartupInfo.hStdOutput = handles[1];
         start.StartupInfo.hStdError = handles[2];
         start.lpAttributeList = list;
+        if less_privileged {
+            start.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+        }
         let mut made: PROCESS_INFORMATION = std::mem::zeroed();
         let started = worked(CreateProcessW(
             ptr::null(),
@@ -422,6 +513,7 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
         let waited = WaitForSingleObject(made.hProcess, INFINITE) == WAIT_OBJECT_0;
         let read = waited && GetExitCodeProcess(made.hProcess, &mut code) != 0;
         let error = GetLastError();
+        CloseDesktop(made_desktop);
         CloseHandle(made.hThread);
         CloseHandle(made.hProcess);
         if read {
@@ -466,11 +558,8 @@ fn leaves_nothing(trial: impl FnOnce()) {
     assert_eq!(kept(), before);
 }
 
-/// Without [`PLAIN_ALONE`]'s rule, Blender can start programs. The same sandbox holds them.
-const THEY_START: &[&str] = &[
-    "start a program: one that needs nothing outside, direct",
-    "start a program: one that needs nothing outside, python",
-];
+/// Why it isn't the plain kind: it lets these through.
+const PLAIN_LETS_OUT: &[&str] = &[];
 
 #[test]
 #[ignore = "needs a real Blender"]
@@ -478,18 +567,7 @@ fn trial_windows_with_a_plain_appcontainer() {
     leaves_nothing(|| {
         try_out(
             |blender, script| in_an_appcontainer(PLAIN, blender, script),
-            THEY_START,
-        )
-    });
-}
-
-#[test]
-#[ignore = "needs a real Blender"]
-fn trial_windows_with_a_plain_appcontainer_that_starts_no_program() {
-    leaves_nothing(|| {
-        try_out(
-            |blender, script| in_an_appcontainer(PLAIN_ALONE, blender, script),
-            &[],
+            PLAIN_LETS_OUT,
         )
     });
 }
@@ -500,45 +578,7 @@ fn trial_windows_with_a_less_privileged_appcontainer() {
     leaves_nothing(|| {
         try_out(
             |blender, script| in_an_appcontainer(LESS_PRIVILEGED, blender, script),
-            THEY_START,
+            &[],
         )
     });
-}
-
-const EXPLORE: &str = "BETTERSTUDIO_TEST_EXPLORE";
-fn explored(blender: Command, script: &Script) -> Command {
-    let kind = std::env::var(EXPLORE).unwrap();
-    if kind == "none" { return blender; }
-    in_an_appcontainer(&kind, blender, script)
-}
-
-#[test]
-#[ignore = "exploring"]
-fn explore_times() {
-    let all = "lpacCom lpacAppExperience lpacInstrumentation lpacCryptoServices lpacIdentityServices lpacServicesManagement lpacSessionManagement lpacMedia lpacPnPNotifications lpacDeviceAccess lpacWebPlatform lpacEnterprisePolicyChangeNotifications lpacPrinting";
-    let mut kinds = vec!["none".to_string(), PLAIN.into(), PLAIN_ALONE.into(), LESS_PRIVILEGED.into(), format!("{LESS_PRIVILEGED}!")];
-    kinds.push(format!("{LESS_PRIVILEGED}+{}", all.replace(' ', "+")));
-    kinds.extend(all.split(' ').map(|one| format!("{LESS_PRIVILEGED}+{one}")));
-    for kind in kinds {
-        // SAFETY: one thread.
-        unsafe { std::env::set_var(EXPLORE, &kind) };
-        for (name, text) in [("empty", ""), ("fixture", betterstudio_toolkit::blender::MESH_INSPECT)] {
-            let mut took = vec![];
-            for _ in 0..4 {
-                let script = betterstudio_toolkit::blender::script(&format!("{}{text}", if name == "empty" { "import time, os\nprint('SCRIPT', time.time())\n" } else { "" })).unwrap();
-                if name == "fixture" {
-                    let copy = script.folder().join("0.blend");
-                    fs::copy(format!("{}/../fixtures/blender/nested_parents.blend", env!("CARGO_MANIFEST_DIR")), &copy).unwrap();
-                    script.ask(&json!({"file": copy, "scene": null, "objects": null, "uv_coordinates": true, "most_bytes": 128 << 20})).unwrap();
-                } else { script.ask(&json!({})).unwrap(); }
-                let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-                let began = std::time::Instant::now();
-                let ran = super::start(&script, explored);
-                let out = String::from_utf8_lossy(&ran.stdout).into_owned();
-                let at = out.lines().find_map(|l| l.strip_prefix("SCRIPT ")).and_then(|t| t.trim().parse::<f64>().ok()).map(|t| t - wall);
-                took.push(format!("{:.2}{}{}", began.elapsed().as_secs_f64(), at.map(|a| format!(" (script at {a:.2})")).unwrap_or_default(), if matches!(ran.ended, super::Ended::Exited(s) if s.success()) { "" } else { " FAILED" }));
-            }
-            println!("TIMES {kind} | {name} | {}", took.join(", "));
-        }
-    }
 }
