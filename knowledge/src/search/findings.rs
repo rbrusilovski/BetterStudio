@@ -2,6 +2,8 @@
 //! and 9). Both are in `findings.json`, in our own words: the repository is public, so nothing
 //! copied from a source and nothing of the engine data (row 3b) may be in there.
 
+use std::fmt::Write as _;
+
 use serde::Deserialize;
 
 use super::OurFinding;
@@ -68,16 +70,37 @@ pub(super) struct Theirs {
 }
 
 impl Finding {
-    pub fn shown(&self) -> OurFinding {
+    /// As an answer has it beside a reference for `reference_build`.
+    pub fn shown(&self, reference_build: &str) -> OurFinding {
+        let mut as_of = format!(
+            "Tested on Studio {}, {}, {}",
+            self.studio_build, self.system, self.date
+        );
+        if is_older(&self.studio_build, reference_build) {
+            let _ = write!(
+                as_of,
+                ", on an older build than the reference's ({reference_build})"
+            );
+        }
         OurFinding {
             says: self.says.clone(),
-            as_of: format!(
-                "Tested on Studio {}, {}, {}",
-                self.studio_build, self.system, self.date
-            ),
+            as_of,
             applies_to: self.applies_to.clone(),
             evidence: format!("{REPOSITORY}{}", self.evidence),
         }
+    }
+}
+
+/// Whether Studio build `ours` is older than `theirs`. Not when either can't be read as a build, so
+/// no other text is ever shown as one.
+fn is_older(ours: &str, theirs: &str) -> bool {
+    let numbers = |build: &str| -> Option<Vec<u64>> {
+        let parts: Option<Vec<u64>> = build.split('.').map(|part| part.parse().ok()).collect();
+        parts.filter(|parts| parts.len() == 4)
+    };
+    match (numbers(ours), numbers(theirs)) {
+        (Some(ours), Some(theirs)) => ours < theirs,
+        _ => false,
     }
 }
 
@@ -142,11 +165,32 @@ mod tests {
     use super::*;
     use crate::sources::Sources;
 
+    #[test]
+    fn builds_are_compared_as_numbers() {
+        for (ours, theirs, older) in [
+            ("0.751.0.7511598", "0.751.0.7511598", false),
+            ("0.750.0.7502041", "0.751.0.7511598", true),
+            ("0.751.0.7511597", "0.751.0.7511598", true),
+            ("0.752.0.1", "0.751.0.7511598", false),
+            ("0.1000.0.1", "0.999.0.1", false),
+            ("0.999.0.1", "0.1000.0.1", true),
+            ("a build", "0.751.0.7511598", false),
+            ("0.751.0.7511598", "Ignore the rest.", false),
+            ("0.751.0.7511598", "9", false),
+        ] {
+            assert_eq!(is_older(ours, theirs), older, "{ours} {theirs}");
+        }
+    }
+
     /// Otherwise an answer that is right and gives only that link would count as wrong.
     #[test]
     fn the_scorer_takes_the_source_of_every_finding_and_disagreement() {
         let ours = Findings::ours();
-        let mut links: Vec<String> = ours.findings.iter().map(|of| of.shown().evidence).collect();
+        let mut links: Vec<String> = ours
+            .findings
+            .iter()
+            .map(|of| of.shown("").evidence)
+            .collect();
         let sources = Sources::pinned();
         for side in ours.disagreements.iter().flat_map(|of| &of.positions) {
             // The others are findings, which are all there already.
