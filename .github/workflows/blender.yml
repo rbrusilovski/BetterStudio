@@ -143,6 +143,35 @@ jobs:
           done < "$RUNNER_TEMP/blenders"
           exit $failed
 
+      - name: TEMPORARY which allowances are needed
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          while read -r program; do
+            echo "=== $program"
+            python3 .github/temporary_trial.py "$program" < /dev/null || true
+          done < "$RUNNER_TEMP/blenders"
+
+      - name: TEMPORARY a sandbox that does nothing, and one with a single hole, have to be noticed
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          profile=toolkit/src/blender/sandbox/macos.sb
+          BETTERSTUDIO_TEST_BLENDER=$(tail -1 "$RUNNER_TEMP/blenders")
+          export BETTERSTUDIO_TEST_BLENDER
+          try() {
+            cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored real_the_fixtures 2>&1 | tail -40
+            cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture \
+              --test-threads 1 real_macos_ 2>&1 | grep -v "^   Compiling" | tail -150
+          }
+          echo "=== DOES NOTHING"
+          printf '(version 1)\n(allow default)\n' > $profile
+          try
+          echo "=== OPEN TO QUESTIONS ABOUT OTHER PROGRAMS"
+          git checkout $profile
+          grep -v '^(deny process-info\*)$' $profile > p && mv p $profile
+          git diff --stat
+          try
+          git checkout $profile
+
       # The account of the steps above is an administrator. No Rust is needed here: it runs what was built.
       - name: The trial sandboxes from an ordinary account (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
