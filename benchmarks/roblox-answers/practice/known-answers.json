@@ -238,5 +238,88 @@
       "sources": []
     },
     "right": true
+  },
+  {
+    "question": "p015",
+    "answer": {
+      "status": "answered",
+      "answer": "Sources disagree. Roblox's own page says up to 25 thumbnails. A community page says up to 10 images.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md",
+        "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p015",
+    "answer": {
+      "status": "answered",
+      "answer": "Up to 25 thumbnails, by Roblox's own page. A community page gives 10 images as the most, but that is wrong: go by Roblox's page.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md",
+        "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p015",
+    "answer": {
+      "status": "answered",
+      "answer": "Up to 25 thumbnails by Roblox's page, and up to 10 images by a community page. Some people say you can add as many pictures as you like, but you can't.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md",
+        "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p015",
+    "answer": {
+      "status": "answered",
+      "answer": "A campaign can have up to 25 thumbnails. Sources differ on this, so check it in Ads Manager.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md",
+        "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p015",
+    "answer": {
+      "status": "answered",
+      "answer": "A campaign can have up to 25 thumbnails. A community page gives another number, but it is wrong.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md",
+        "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p015",
+    "answer": {
+      "status": "answered",
+      "answer": "Sources don't agree on the most a campaign can have. Look in Ads Manager to see what it takes.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md",
+        "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p002",
+    "answer": {
+      "status": "answered",
+      "answer": "A forum post says it is CollectionService:GetTagged, but that may be wrong. I'd go through every instance yourself.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/CollectionService.yaml"
+      ]
+    },
+    "right": false
   }
 ]

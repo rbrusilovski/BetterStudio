@@ -1,5 +1,6 @@
 # The pages the practice questions use. One link on each line.
 https://github.com/Roblox/creator-docs/blob/main/content/en-us/cloud-services/data-stores/index.md
+https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md
 https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/BasePart.yaml
 https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/CollectionService.yaml
 https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Lighting.yaml
@@ -9,5 +10,6 @@ https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/
 https://github.com/Roblox/creator-docs/blob/main/content/en-us/scripting/events/remote.md
 https://github.com/Roblox/creator-docs/blob/main/content/en-us/studio/mcp.md
 https://github.com/Roblox/creator-docs/blob/main/content/en-us/ui/proximity-prompts.md
+https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md
 https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0007-studio-adapter.md
 https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0009-script-sync.md

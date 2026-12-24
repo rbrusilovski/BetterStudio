@@ -22,6 +22,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 use betterstudio_protocol::digest::sha256_hex;
 use serde::de::DeserializeOwned;
@@ -30,6 +31,7 @@ use serde_json::Value;
 
 use crate::model::{Failed, Lookup, MOST_CALL_USD, Model, Reply, Request, Settings};
 use crate::rules::{self, Answer, Mark};
+use crate::score::{missed, score_run};
 use crate::set::{CheckedSet, Question, in_git};
 use crate::source::Pages;
 
@@ -42,10 +44,10 @@ pub(crate) const TOO_MANY_UNKNOWN: usize = 3;
 /// Where a person writes how many calls that cost too much they have looked into.
 const CHECKED: &str = "overspend-checked.txt";
 
-/// The most any command may be allowed to spend, in dollars: Rik's limit for all of 2D.
+/// The most any command may be allowed to spend, in dollars: Rik's limit for 2D.
 pub const MOST_USD: f64 = 100.0;
 
-/// With or without the lookup.
+/// What the model has when it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
@@ -53,6 +55,10 @@ pub enum Side {
     With,
     /// The same model, without it.
     Without,
+    /// Of two searches: the lookup with the first.
+    First,
+    /// Of two searches: the lookup with the second.
+    Second,
 }
 
 impl Side {
@@ -61,7 +67,80 @@ impl Side {
         match self {
             Side::With => "with",
             Side::Without => "without",
+            Side::First => "first",
+            Side::Second => "second",
         }
+    }
+}
+
+/// The sides a run asks, each with its lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sides {
+    /// Only the model without the lookup.
+    Without,
+    /// With and without the lookup.
+    WithAndWithout(Lookup),
+    /// Only the model with the lookup.
+    With(Lookup),
+    /// The lookup with one search, and with another. Made by [`Sides::two`].
+    Two(Lookup, Lookup),
+}
+
+impl Sides {
+    /// Two searches to compare. Only what is behind the lookup may differ, so the model must see
+    /// the same tools on both sides.
+    pub fn two(first: Lookup, second: Lookup) -> Result<Self, String> {
+        if first.tools != second.tools {
+            return Err("both lookups must have the same tools".to_owned());
+        }
+        if first.config == second.config {
+            return Err(
+                "both lookups have the same configuration, so there is nothing to compare"
+                    .to_owned(),
+            );
+        }
+        if first.name == second.name {
+            return Err(
+                "give the two configuration files different names: the report calls each side by \
+                 its file's name"
+                    .to_owned(),
+            );
+        }
+        Ok(Self::Two(first, second))
+    }
+
+    /// The sides, in the order reports show them.
+    pub fn all(&self) -> &'static [Side] {
+        match self {
+            Sides::Without => &[Side::Without],
+            Sides::WithAndWithout(_) => &[Side::With, Side::Without],
+            Sides::With(_) => &[Side::With],
+            Sides::Two(..) => &[Side::First, Side::Second],
+        }
+    }
+
+    /// The lookup one side has.
+    pub fn lookup(&self, side: Side) -> Option<&Lookup> {
+        match (self, side) {
+            (Sides::WithAndWithout(lookup) | Sides::With(lookup), Side::With)
+            | (Sides::Two(lookup, _), Side::First)
+            | (Sides::Two(_, lookup), Side::Second) => Some(lookup),
+            _ => None,
+        }
+    }
+
+    /// The sides that have a lookup, with it.
+    pub fn with_lookup(&self) -> impl Iterator<Item = (Side, &Lookup)> {
+        let sides = self.all().iter();
+        sides.filter_map(|&side| Some((side, self.lookup(side)?)))
+    }
+
+    /// The lookup's tools, the same for every side.
+    fn tools(&self) -> &[String] {
+        self.with_lookup()
+            .next()
+            .map_or(&[], |(_, lookup)| &lookup.tools)
     }
 }
 
@@ -80,18 +159,14 @@ pub struct Plan {
     pub settings: Settings,
     /// How often every question is asked on each side.
     pub runs: u32,
-    /// The lookup. Without one, only the "without" side is asked.
-    pub lookup: Option<Lookup>,
+    /// The sides, with their lookups.
+    pub sides: Sides,
 }
 
 impl Plan {
-    /// The sides this plan asks.
-    pub fn sides(&self) -> &'static [Side] {
-        if self.lookup.is_some() {
-            &[Side::With, Side::Without]
-        } else {
-            &[Side::Without]
-        }
+    /// The number the log gives the repeat of what the full runs missed: the one after them.
+    pub fn repeat(&self) -> u32 {
+        self.runs + 1
     }
 }
 
@@ -110,6 +185,8 @@ struct Entry {
     cost_usd: Option<f64>,
     /// How often the lookup was used.
     lookups: u32,
+    /// How long the call took.
+    seconds: f64,
     result: Outcome,
 }
 
@@ -223,10 +300,27 @@ pub struct Progress {
 
 type Key = (Side, u32, String);
 
+/// What asking one question once came to. The marker's calls aren't in it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Asked {
+    /// The answer, if there is one.
+    pub answer: Option<Answer>,
+    /// How often the lookup was used for that answer.
+    pub lookups: u32,
+    /// How long the call that gave it took.
+    pub seconds: f64,
+    /// What asking cost, as far as it is known, with the calls that failed.
+    pub cost_usd: f64,
+    /// Calls whose cost isn't known.
+    pub unknown_costs: usize,
+    /// Calls that gave no answer.
+    pub failed_calls: usize,
+}
+
 /// What the log holds.
 #[derive(Debug, Default)]
 pub struct Results {
-    answers: HashMap<Key, Answer>,
+    asked: HashMap<Key, Asked>,
     marks: HashMap<Key, Mark>,
     /// Lines in the log.
     lines: usize,
@@ -245,8 +339,6 @@ pub struct Results {
     pub unknown_usd: f64,
     /// Calls that cost more than was set aside for them.
     pub overspent: usize,
-    /// Answers that had the lookup and used it.
-    pub used_lookup: usize,
 }
 
 impl Short {
@@ -261,7 +353,12 @@ impl Short {
 impl Results {
     /// One answer, if it was given.
     pub fn answer(&self, side: Side, run: u32, id: &str) -> Option<&Answer> {
-        self.answers.get(&(side, run, id.to_owned()))
+        self.asked(side, run, id)?.answer.as_ref()
+    }
+
+    /// What asking one question came to, if it was asked.
+    pub fn asked(&self, side: Side, run: u32, id: &str) -> Option<&Asked> {
+        self.asked.get(&(side, run, id.to_owned()))
     }
 
     /// One answer's mark, if it was made.
@@ -277,38 +374,40 @@ impl Results {
     fn read(text: &str) -> Result<Self, String> {
         let changed = || "this run's log has been changed, so it can't be used".to_owned();
         let mut out = Self::default();
-        // The lines of calls that started and the most each can cost, until a line says how they
-        // ended.
-        let mut open = BTreeMap::new();
+        // The lines of calls that started, until a line says how they ended: the most each can
+        // cost, and which question it asked, unless it was the marker's.
+        let mut open: BTreeMap<usize, (f64, Option<Key>)> = BTreeMap::new();
         for (line, text) in text.lines().enumerate() {
             out.lines += 1;
             let Ok(entry) = serde_json::from_str::<Entry>(text) else {
                 out.damaged += 1;
-                open.insert(line, MOST_CALL_USD);
+                open.insert(line, (MOST_CALL_USD, None));
                 continue;
             };
             if entry.line != line {
                 return Err("lines are missing from this run's log, so it can't be used".to_owned());
             }
-            // What was set aside for the call this line ends.
-            let mut held = 0.0;
+            let key = (entry.side, entry.run, entry.question);
+            let has_answer = out.asked.get(&key).is_some_and(|a| a.answer.is_some());
+            // What was set aside for the call this line ends, and whether it asked the question.
+            let (mut held, mut asking) = (0.0, false);
             let fits = match (&entry.result, entry.started) {
                 (Outcome::Started(most), None) => {
-                    open.insert(line, *most);
+                    open.insert(line, (*most, (!has_answer).then(|| key.clone())));
                     *most > 0.0 && *most <= MOST_CALL_USD
                 }
                 (Outcome::Started(_), Some(_)) => false,
                 (Outcome::Mark(_), None) => entry.cost_usd == Some(0.0),
                 (_, None) => false,
                 (_, Some(started)) => match open.remove(&started) {
-                    Some(most) => {
-                        held = most;
+                    Some((most, asked)) => {
+                        (held, asking) = (most, asked.is_some());
                         true
                     }
                     None => false,
                 },
             };
-            if !fits || entry.cost_usd.is_some_and(|cost| cost < 0.0) {
+            if !fits || entry.seconds < 0.0 || entry.cost_usd.is_some_and(|cost| cost < 0.0) {
                 return Err(changed());
             }
             match (&entry.result, entry.cost_usd) {
@@ -322,16 +421,21 @@ impl Results {
                     out.unknown_usd += held;
                 }
             }
-            let key = (entry.side, entry.run, entry.question);
+            if asking {
+                let asked = out.asked.entry(key.clone()).or_default();
+                asked.cost_usd += entry.cost_usd.unwrap_or(0.0);
+                asked.unknown_costs += usize::from(entry.cost_usd.is_none());
+                asked.failed_calls += usize::from(!matches!(entry.result, Outcome::Answer(_)));
+            }
             let again = match entry.result {
                 Outcome::Started(_) => false,
                 Outcome::Answer(answer) => {
-                    out.used_lookup += usize::from(entry.lookups > 0);
-                    out.answers.insert(key, answer).is_some()
+                    let asked = out.asked.entry(key).or_default();
+                    asked.lookups = entry.lookups;
+                    asked.seconds = entry.seconds;
+                    asked.answer.replace(answer).is_some()
                 }
-                Outcome::Mark(mark) => {
-                    !out.answers.contains_key(&key) || out.marks.insert(key, mark).is_some()
-                }
+                Outcome::Mark(mark) => !has_answer || out.marks.insert(key, mark).is_some(),
                 Outcome::UnusableMarks(_) => {
                     out.unusable_marks += 1;
                     false
@@ -346,7 +450,14 @@ impl Results {
             }
         }
         out.unknown_costs += open.len();
-        out.unknown_usd += open.values().sum::<f64>();
+        for (most, asked) in open.into_values() {
+            out.unknown_usd += most;
+            if let Some(key) = asked {
+                let asked = out.asked.entry(key).or_default();
+                asked.unknown_costs += 1;
+                asked.failed_calls += 1;
+            }
+        }
         Ok(out)
     }
 }
@@ -427,7 +538,7 @@ impl RunFolder {
         pages: Option<&Path>,
         settings: Settings,
         runs: u32,
-        lookup: Option<Lookup>,
+        sides: Sides,
     ) -> Result<Self, String> {
         let set = CheckedSet::read(set_path)?;
         if in_git(path)? {
@@ -469,13 +580,13 @@ impl RunFolder {
             pages_sha256: pages_text.as_ref().map(|t| sha256_hex(t.as_bytes())),
             settings,
             runs,
-            lookup,
+            sides,
         };
         std::fs::create_dir_all(path).map_err(|e| problem("create", path, &e))?;
         let lock = lock(path)?;
         let plan_path = path.join("plan.json");
         if plan_path.exists() {
-            if read_json::<Plan>(&plan_path)? != plan {
+            if read_plan(&plan_path)? != plan {
                 return Err(
                     "this folder holds a run with another question set, list of pages, model, \
                      effort, number of runs, lookup or rules; use a new folder"
@@ -515,13 +626,7 @@ impl RunFolder {
 
     /// Opens a run to read it.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let plan: Plan = read_json(&path.join("plan.json"))?;
-        if rules::digest() != plan.rules_sha256 {
-            return Err(
-                "the scoring rules have changed since this run began; use the version it began with"
-                    .to_owned(),
-            );
-        }
+        let plan = read_plan(&path.join("plan.json"))?;
         let set = CheckedSet::read(&path.join("set.json"))?;
         let pages = match &plan.pages_sha256 {
             Some(_) => Some(read_text(&path.join("pages.txt"))?),
@@ -555,35 +660,88 @@ impl RunFolder {
 
     fn items(&self) -> Vec<Item<'_>> {
         let mut out = Vec::new();
-        // Side by side, so a run that stops early has about as many answers on each.
+        // Side by side, so a run that stops early has about as many answers on each, and a slow or
+        // dear hour hits both.
         for run in 1..=self.plan.runs {
-            for question in &self.set.set.questions {
-                for &side in self.plan.sides() {
-                    out.push(Item {
-                        side,
-                        run,
-                        question,
-                    });
+            for (at, question) in (0..).zip(&self.set.set.questions) {
+                let mut sides = self.plan.sides.all().to_vec();
+                // The sides take turns at going first: the second call can be cheaper, because the
+                // service may still hold what both begin with.
+                if (at + run) % 2 == 0 {
+                    sides.reverse();
                 }
+                out.extend(sides.into_iter().map(|side| Item {
+                    side,
+                    run,
+                    question,
+                }));
             }
         }
         out
     }
 
+    /// What each side with a lookup missed in its full runs, to be asked once more.
+    fn repeat_items(&self, results: &Results) -> Result<Vec<Item<'_>>, String> {
+        if self.plan.sides.with_lookup().next().is_none() {
+            return Err("this run has no side with the lookup, so nothing is repeated".to_owned());
+        }
+        let is_marked = |i: &Item<'_>| results.mark(i.side, i.run, &i.question.id).is_some();
+        if !self.items().iter().all(is_marked) {
+            return Err(
+                "the full runs come first: finish `ask` and `mark`, then repeat what was missed"
+                    .to_owned(),
+            );
+        }
+        let (set, pages) = (&self.set.set, self.pages.as_ref());
+        let mut out = Vec::new();
+        for (side, _) in self.plan.sides.with_lookup() {
+            let runs: Vec<_> = (1..=self.plan.runs)
+                .map(|run| score_run(side, run, &set.questions, pages, results))
+                .collect();
+            out.extend(missed(set, &runs).into_iter().map(|question| Item {
+                side,
+                run: self.plan.repeat(),
+                question,
+            }));
+        }
+        Ok(out)
+    }
+
     /// Asks every question that has no answer yet.
     pub fn ask(&self, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
-        self.work(Step::Ask, model, limits)
+        self.work(Step::Ask, false, model, limits)
     }
 
     /// Marks every answer that has no mark yet.
     pub fn mark_all(&self, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
-        self.work(Step::Mark, model, limits)
+        self.work(Step::Mark, false, model, limits)
     }
 
-    fn work(&self, step: Step, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
+    /// Asks once more what the full runs missed, when those are all marked. It never changes the
+    /// score.
+    pub fn ask_repeat(&self, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
+        self.work(Step::Ask, true, model, limits)
+    }
+
+    /// Marks the answers of the repeat.
+    pub fn mark_repeat(&self, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
+        self.work(Step::Mark, true, model, limits)
+    }
+
+    fn work(
+        &self,
+        step: Step,
+        repeat: bool,
+        model: &dyn Model,
+        limits: Limits,
+    ) -> Result<Progress, String> {
         let results = self.results()?;
         self.check_overspent(&results)?;
-        let items = self.items();
+        let items = if repeat {
+            self.repeat_items(&results)?
+        } else {
+            self.items()
+        };
         let is_done = |results: &Results, i: &Item<'_>| match step {
             Step::Ask => results.answer(i.side, i.run, &i.question.id).is_some(),
             Step::Mark => results.mark(i.side, i.run, &i.question.id).is_some(),
@@ -707,10 +865,7 @@ impl RunFolder {
 
     /// Says whether there is an answer now.
     fn ask_one(&self, item: &Item<'_>, model: &dyn Model, shared: &Desk) -> Result<bool, String> {
-        let lookup = match item.side {
-            Side::With => self.plan.lookup.as_ref(),
-            Side::Without => None,
-        };
+        let lookup = self.plan.sides.lookup(item.side);
         let request = rules::answer_request(item.question);
         let read = |reply: &Value| match Answer::read(reply) {
             Ok(answer) => Outcome::Answer(answer),
@@ -729,14 +884,14 @@ impl RunFolder {
         shared: &Desk,
     ) -> Result<bool, String> {
         // The same names for both sides, so they can't tell them apart.
-        let tools = self.plan.lookup.as_ref().map_or(&[][..], |l| &l.tools);
+        let tools = self.plan.sides.tools();
         let judged = judge(item.question, answer, tools, |request, read| {
             self.call(item, request, None, model, shared, read)
         })?;
         let done = judged != Judged::NoMoney;
         if let Judged::ByProgram(mark) = judged {
             let mut now = shared.lock();
-            now.save(item, None, Some(0.0), 0, Outcome::Mark(mark));
+            now.save(item, None, Some(0.0), 0, 0.0, Outcome::Mark(mark));
         }
         Ok(done)
     }
@@ -777,7 +932,7 @@ impl RunFolder {
                 now = shared.settled.wait(now).unwrap_or_else(|e| e.into_inner());
             }
             let line = now.lines;
-            now.save(item, None, None, 0, Outcome::Started(most_usd));
+            now.save(item, None, None, 0, 0.0, Outcome::Started(most_usd));
             if now.broken.is_some() {
                 now.purse.settle(most_usd, Some(0.0))?;
                 shared.settled.notify_all();
@@ -795,12 +950,21 @@ impl RunFolder {
         };
         // A crash here must not leave the other calls waiting for this one's money.
         let crashed = |_| (None, 0, Outcome::Failed("this program crashed".to_owned()));
+        let began = Instant::now();
         let (cost_usd, lookups, outcome) =
             catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(crashed);
+        let seconds = began.elapsed().as_secs_f64();
         {
             let mut now = shared.lock();
             let within = now.purse.settle(most_usd, cost_usd);
-            now.save(item, Some(started), cost_usd, lookups, outcome.clone());
+            now.save(
+                item,
+                Some(started),
+                cost_usd,
+                lookups,
+                seconds,
+                outcome.clone(),
+            );
             if let Err(passed) = within {
                 now.overspent.get_or_insert(passed);
             }
@@ -855,6 +1019,7 @@ impl Shared {
         started: Option<usize>,
         cost_usd: Option<f64>,
         lookups: u32,
+        seconds: f64,
         result: Outcome,
     ) {
         if self.broken.is_some() {
@@ -868,6 +1033,7 @@ impl Shared {
             started,
             cost_usd,
             lookups,
+            seconds,
             result,
         };
         let saved = serde_json::to_vec(&entry)
@@ -945,6 +1111,20 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&part, path).map_err(|e| problem("write", path, &e))
 }
 
+/// Reads a plan, and refuses one from a version with other rules. Such a plan may have other fields
+/// too, so its rules are looked at first.
+fn read_plan(path: &Path) -> Result<Plan, String> {
+    let plan: Value = read_json(path)?;
+    if plan["rules_sha256"].is_string() && plan["rules_sha256"] != rules::digest() {
+        return Err(
+            "the scoring rules have changed since this run began; read it with the version it \
+             began with (see \"Older run folders\" in the README), or begin a new folder"
+                .to_owned(),
+        );
+    }
+    Plan::deserialize(plan).map_err(|_| format!("{} is damaged", path.display()))
+}
+
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let bytes = std::fs::read(path).map_err(|e| problem("read", path, &e))?;
     // serde's own message can quote the file.
@@ -997,14 +1177,14 @@ mod tests {
             out_of_money: None,
             broken: None,
         };
-        shared.save(&item, None, None, 0, Outcome::Started(1.0));
+        shared.save(&item, None, None, 0, 0.0, Outcome::Started(1.0));
         assert!(shared.must_stop());
         assert!(!shared.why_broken().unwrap().contains("Also"));
         shared.overspent = Some("a call cost $9.00".to_owned());
         let why = shared.why_broken().unwrap();
         assert!(why.contains("a call cost $9.00") && why.contains("don't use this run folder"));
         shared.log = OpenOptions::new().append(true).open(&path).unwrap();
-        shared.save(&item, None, None, 0, Outcome::Started(1.0));
+        shared.save(&item, None, None, 0, 0.0, Outcome::Started(1.0));
         assert_eq!(std::fs::read(&path).unwrap(), b"");
     }
 }

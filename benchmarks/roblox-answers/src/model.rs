@@ -114,6 +114,8 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lookup {
+    /// What reports call it. The model never sees it.
+    pub name: String,
     /// The MCP configuration, as JSON text. It names one server.
     pub config: String,
     /// The tools the model may use, by full name (`mcp__<server>__<tool>`).
@@ -122,17 +124,17 @@ pub struct Lookup {
 
 impl Lookup {
     /// Checks that the configuration names one server and the tools are that server's.
-    pub fn new(config: String, tools: Vec<String>) -> Result<Self, String> {
+    pub fn new(name: String, config: String, tools: Vec<String>) -> Result<Self, String> {
         let parsed: Value = serde_json::from_str(&config)
             .map_err(|e| format!("the MCP configuration isn't JSON: {e}"))?;
         let servers = parsed["mcpServers"].as_object();
-        let Some(name) = servers
+        let Some(server) = servers
             .filter(|s| s.len() == 1)
             .and_then(|s| s.keys().next())
         else {
             return Err("the MCP configuration must name exactly one server".to_owned());
         };
-        let start = format!("mcp__{name}__");
+        let start = format!("mcp__{server}__");
         // A comma or space would be read as a second permission.
         let named = |t: &String| {
             t.starts_with(&start)
@@ -144,7 +146,11 @@ impl Lookup {
                 "name each lookup tool in full, starting with {start}"
             ));
         }
-        Ok(Self { config, tools })
+        Ok(Self {
+            name,
+            config,
+            tools,
+        })
     }
 
     fn server_start(&self) -> &str {
