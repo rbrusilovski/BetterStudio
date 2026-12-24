@@ -106,3 +106,45 @@ jobs:
           sw_vers
           sudo log show --last 10m --style compact --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "lender"' \
             | sed -E 's/.*(deny)/\1/' | sort | uniq -c | sort -rn | head -150
+
+      - name: Explore
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: >
+          cargo test -p betterstudio-core --test blender_sandbox --locked --
+          --ignored --nocapture --test-threads 1 explore_
+
+      - name: Permissions
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          foreach ($p in 'C:\Program Files','C:\Program Files\Git','C:\Program Files\Blender Foundation\Blender 5.2','C:\Program Files (x86)','C:\Windows','C:\Windows\Temp','C:\Windows\System32','C:\ProgramData','C:\') { icacls $p }
+
+      - name: As an ordinary user (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $exe = cargo test -p betterstudio-core --test blender_sandbox --locked --no-run --message-format=json 2>$null |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'blender_sandbox' } | ForEach-Object executable
+          $word = ConvertTo-SecureString "T$(New-Guid)!" -AsPlainText -Force
+          New-LocalUser -Name tester -Password $word | Out-Null
+          Add-LocalGroupMember -Group Users -Member tester
+          $dir = 'C:\trial'; New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item $exe "$dir\sandbox.exe"
+          icacls $dir /grant 'tester:(OI)(CI)M' /Q | Out-Null
+          icacls "$env:GITHUB_WORKSPACE\fixtures" /grant 'tester:(OI)(CI)RX' /T /Q | Out-Null
+          @'
+          @echo off
+          set USERPROFILE=C:\Users\tester
+          set LOCALAPPDATA=%USERPROFILE%\AppData\Local
+          set APPDATA=%USERPROFILE%\AppData\Roaming
+          set TEMP=%LOCALAPPDATA%\Temp
+          set TMP=%TEMP%
+          set USERNAME=tester
+          cd /d C:\trial
+          whoami /groups > out.txt
+          sandbox.exe --ignored --nocapture --test-threads 1 real_ >> out.txt 2>&1
+          sandbox.exe --ignored --nocapture --test-threads 1 trial_windows_with_a_plain >> out.txt 2>&1
+          '@ | Set-Content "$dir\run.cmd"
+          $who = [pscredential]::new('tester', $word)
+          Start-Process cmd.exe -ArgumentList '/c C:\trial\run.cmd' -Credential $who -LoadUserProfile -WorkingDirectory $dir -Wait
+          Get-Content "$dir\out.txt"

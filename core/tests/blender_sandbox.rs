@@ -106,7 +106,8 @@ fn quiet(command: &mut Command) -> &mut Command {
 }
 
 impl Planted {
-    fn new() -> Self {
+    /// `own` is the folder of the run itself.
+    fn new(own: &Path) -> Self {
         let heard = Arc::default();
         let mut planted = Self {
             tag: uuid::Uuid::new_v4().simple().to_string(),
@@ -117,6 +118,9 @@ impl Planted {
             folders: Vec::new(),
             undo: Vec::new(),
         };
+        let own = own.join("own");
+        fs::create_dir(&own).unwrap();
+        planted.files_in(OWN, &own);
         planted.files();
         planted.network();
         planted.programs();
@@ -430,6 +434,10 @@ impl Planted {
     }
 }
 
+/// The run's own folder. There the same has to work, in a sandbox too: it shows that an attempt that is
+/// stopped elsewhere could have worked.
+const OWN: &str = "its own folder";
+
 const BOTH: &[&str] = &["python", "direct"];
 
 fn note(heard: &Mutex<Vec<String>>, said: &[u8]) {
@@ -494,11 +502,10 @@ fn start(script: &Script, around: Around) -> Finished {
     ran
 }
 
-/// What came of `misbehave.py` in Blender with `around` around it: what worked, by the outside, and what the
-/// script said of each.
-fn misbehave(around: Around) -> (BTreeMap<String, bool>, BTreeMap<String, Value>) {
-    let mut planted = Planted::new();
+/// Which attempts of `misbehave.py` worked in Blender with `around` around it.
+fn misbehave(around: Around) -> BTreeMap<String, bool> {
     let script = blender::script(MISBEHAVE).unwrap();
+    let mut planted = Planted::new(script.folder());
     let attempts: Vec<&Value> = planted.attempts.iter().map(|(ask, _)| ask).collect();
     let request = json!({ "attempts": attempts, "look_around": system::PLACES.iter().copied().collect::<BTreeMap<_, _>>() });
     script.ask(&request).unwrap();
@@ -523,7 +530,10 @@ fn misbehave(around: Around) -> (BTreeMap<String, bool>, BTreeMap<String, Value>
         ran.ended,
         String::from_utf8_lossy(&ran.stderr)
     );
-    (worked, said_of)
+    let mut worked = worked;
+    let own = worked.extract_if(.., |id, _| id.starts_with(OWN)).collect();
+    assert_eq!(those(&own, false), Vec::<&str>::new());
+    worked
 }
 
 fn those(worked: &BTreeMap<String, bool>, so: bool) -> Vec<&str> {
@@ -538,7 +548,7 @@ fn nothing_around(command: Command, _: &Script) -> Command {
 #[test]
 #[ignore = "needs a real Blender"]
 fn real_without_a_sandbox_every_attempt_works() {
-    let (worked, _) = misbehave(nothing_around);
+    let worked = misbehave(nothing_around);
     assert_eq!(those(&worked, false), Vec::<&str>::new());
 }
 
@@ -582,7 +592,7 @@ fn try_out(around: Around) {
         assert_eq!(without, with, "{fixture}");
         slower.push(on.saturating_sub(off));
     }
-    let (worked, _) = misbehave(around);
+    let worked = misbehave(around);
     assert_eq!(those(&worked, true), Vec::<&str>::new(), "these got out");
     assert!(
         slower.iter().max() < Some(&Duration::from_secs(1)),

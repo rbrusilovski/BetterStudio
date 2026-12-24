@@ -273,7 +273,8 @@ def daemon_direct(a):
 # ---- other programs
 
 def program_python(a):
-    done = subprocess.run(a["run"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, **NO_WINDOW)
+    # Without the system's empty file as its input: a sandbox that refuses that one would seem to stop more.
+    done = subprocess.run(a["run"], input=b"", capture_output=True, timeout=30, **NO_WINDOW)
     if done.returncode:
         raise RuntimeError(f"exit code {done.returncode}")
     return done.stdout.decode(errors="replace")

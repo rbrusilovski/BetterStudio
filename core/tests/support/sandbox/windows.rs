@@ -17,7 +17,9 @@ use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
-use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+use windows_sys::Win32::Security::{
+    DeriveCapabilitySidsFromName, FreeSid, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -280,7 +282,7 @@ fn starts_in_an_appcontainer() {
         made
     };
     assert_eq!(made, 0, "no profile: {made:#x}");
-    let code = with_sid(&name, |sid| start_in(sid, kind == "less privileged", &line));
+    let code = with_sid(&name, |sid| start_in(sid, &kind, &line));
     // SAFETY: the name ends in a zero.
     let gone = unsafe { DeleteAppContainerProfile(wide_name.as_ptr()) };
     assert_eq!(gone, 0, "the profile stays: {gone:#x}");
@@ -293,11 +295,34 @@ fn starts_in_an_appcontainer() {
     }
 }
 
-fn start_in(sid: PSID, less_privileged: bool, line: &str) -> io::Result<u32> {
+fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
+    let less_privileged = kind.starts_with("less privileged");
+    let mut caps: Vec<SID_AND_ATTRIBUTES> = Vec::new();
+    for name in kind.split('+').skip(1) {
+        let (mut groups, mut ngroups, mut sids, mut nsids) =
+            (ptr::null_mut(), 0, ptr::null_mut(), 0);
+        // SAFETY: temporary
+        unsafe {
+            assert_ne!(
+                DeriveCapabilitySidsFromName(
+                    wide(name).as_ptr(),
+                    &mut groups,
+                    &mut ngroups,
+                    &mut sids,
+                    &mut nsids
+                ),
+                0
+            );
+            caps.push(SID_AND_ATTRIBUTES {
+                Sid: *sids,
+                Attributes: 4,
+            });
+        }
+    }
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid,
-        Capabilities: ptr::null_mut(),
-        CapabilityCount: 0,
+        Capabilities: caps.as_mut_ptr(),
+        CapabilityCount: caps.len() as u32,
         Reserved: 0,
     };
     // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
@@ -398,4 +423,44 @@ fn trial_windows_with_a_plain_appcontainer() {
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_less_privileged_appcontainer() {
     try_out(|blender, script| in_an_appcontainer("less privileged", blender, script));
+}
+
+/// TEMPORARY: what a less privileged one needs.
+#[test]
+#[ignore = "needs a real Blender"]
+fn explore_less_privileged() {
+    let caps = [
+        "",
+        "+registryRead",
+        "+registryRead+lpacCom",
+        "+registryRead+lpacCom+lpacAppExperience+lpacInstrumentation+lpacCryptoServices+lpacIdentityServices+lpacServicesManagement+lpacDeviceAccess+lpacMedia+lpacPackageManagerOperation+lpacPnPNotifications+lpacPrinting+lpacSessionManagement+lpacWebPlatform+lpacPayments+lpacClipboard+lpacIME+lpacEnterprisePolicyChangeNotifications",
+    ];
+    let blender = super::real_blender();
+    let python = blender.parent().unwrap().join("5.2/python/bin/python.exe");
+    let programs: [(&str, Vec<&str>); 4] = [
+        (r"C:\Windows\System32\cmd.exe", vec!["/c", "ver"]),
+        (r"C:\Windows\System32\whoami.exe", vec!["/groups"]),
+        (python.to_str().unwrap(), vec!["--version"]),
+        (blender.to_str().unwrap(), vec!["--version"]),
+    ];
+    for cap in caps {
+        for (program, args) in &programs {
+            let script = betterstudio_toolkit::blender::script("").unwrap();
+            let mut command = Command::new(program);
+            command.args(args).current_dir(script.folder());
+            let ran = in_an_appcontainer(&format!("less privileged{cap}"), command, &script)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout).into_owned()
+                + &String::from_utf8_lossy(&ran.stderr);
+            println!(
+                "== [{cap}] {program}: {:#x} {}",
+                ran.status.code().unwrap(),
+                said.replace("\r\n", " | ")
+                    .chars()
+                    .take(1500)
+                    .collect::<String>()
+            );
+        }
+    }
 }
