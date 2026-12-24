@@ -9,7 +9,6 @@ use betterstudio_adapter_studio::connection::{
 use betterstudio_adapter_studio::errors::from_call_error;
 use betterstudio_adapter_studio::test_support::{self, call, cut_next_call, linger};
 use betterstudio_protocol::ErrorCode;
-use betterstudio_toolkit::process::one_at_a_time;
 use serde_json::Map;
 
 use crate::support::{LogDir, adapter_with_timeout, fake_args, fake_bin};
@@ -53,6 +52,8 @@ async fn connects_once_and_reuses_the_connection() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_server_starts_only_when_nothing_else_does() {
+    use betterstudio_toolkit::process::one_at_a_time;
+
     let log = LogDir::new();
     let c = connection("normal", &log);
     let started = log.path().to_path_buf();
