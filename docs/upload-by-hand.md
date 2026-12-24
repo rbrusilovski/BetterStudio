@@ -10,7 +10,7 @@ BetterStudio never uploads a model. A prop you want to keep goes to Roblox when 
 
 1. Your agent asks to import a file. Without your yes, BetterStudio refuses and gives it no steps.
 2. You run `betterstudio asset approve-upload <file>` in a terminal, in the project folder. It shows the file, its checksum, what is uploaded and that it can't be undone. If BetterStudio gave the steps for this file before, a NOTE says so, and a list above the question names each yes that got steps, the latest first, with the first and the last time the steps were given, and what is known of its import. For an import that was seen whole, it names only the time it was seen. The times are in UTC, and the list says what time it is now in UTC. Ask yourself whether you pressed Import **at any time since** the earliest of them, also days later: a yes doesn't run out. **No NOTE is no proof that the file was never imported:** BetterStudio knows only this file, under this name, in this project and on this computer, and only until its note is deleted. An older version of BetterStudio forgets it with the next yes. You type the number it shows. Then it shows the path of the copy to import.
-3. Your agent gives you every click and setting, a few steps at a time. They are numbered 1 to 11: if one is missing, stop and ask for it. Studio's import window opens only at step 5. First do check 1 under "Before you press Import". Then do the clicks in Studio, and check 2 before the last one.
+3. Your agent gives you every click and setting, a few steps at a time. They are numbered 1 to 11: if one is missing, stop and ask for it. Studio's import window opens only at step 5. First do check 1 under "Before you press Import". Then do the clicks in Studio, and check 2 before the last one. If you ask for it, your agent may do steps 4 to 7: it opens the file and sets the settings. See "If your agent does some of the clicks".
 4. Your agent asks BetterStudio what arrived. Only "arrived" counts as done.
 
 **Studio may show an error about the new picture** in its Output window: "No asset content representation found while do_not_fallback_to_baseline is set to true". That came right after the import on the Mac, and again when the place was reopened, though the picture showed both times. Don't import again for it. Look at the model. Others [report](https://devforum.roblox.com/t/5043096) the same line for pictures that look right in Studio and wrong in the game, so if the picture matters, look at it there too.
@@ -51,7 +51,28 @@ If anything is wrong, close the window and take the file out of the panel: click
 
 They aren't proof either. An agent that may write in the project can change your file there, before your yes or before you look. One that may write anywhere on your computer can fake the first check too. And a preview doesn't show small differences. The checks make it much harder to go wrong. If you think that an agent did something like this, don't import at all.
 
+## If your agent does some of the clicks
+
+BetterStudio tells an agent not to do the steps, unless **you** ask it to. Then it may do steps 4 to 7. Three things stay yours: typing the yes, the look in step 8, and pressing Import. **BetterStudio can't hold it to that.** These are words that an agent can ignore. Rik chose this on 2026-12-24.
+
+What you give up:
+
+- **The agent has your screen while Studio is open.** So it can press Import itself, also before you have looked, or choose another file. It needs no yes for that.
+- **The path no longer comes from your own terminal into Studio.** The agent types it, and check 1 proves nothing about what it typed. All that is left is the end of the path in the panel, and an agent can make a folder whose path ends the same.
+
+So do step 8 with care, before you press Import. Don't take the agent's word for any of the five:
+
+1. The end of "File Path" in the panel Import Queue is the end of the path in **your own terminal**, with the folder before the file's name.
+2. It is the only file in the panel.
+3. The preview has the shape of your model, and the line of each picture shows your picture.
+4. On the top line: the Name is the file's name without `.glb`, and Anchored is on.
+5. Creator is the account or group that is to own it.
+
+If it matters, do the clicks yourself. Afterwards, take the control of your screen away from the agent.
+
 ## How an agent could fake your yes
+
+On 2026-12-24 Rik was told the short version of this section and said that it is understood: an agent with a terminal can type the number, write the note, or replace `betterstudio`, and what protects you is that only you press Import, after the two checks above.
 
 | How | Tried | What helps |
 |---|---|---|
@@ -79,7 +100,7 @@ None of these was tried, because trying them uploads. They come from Roblox's do
 |---|---|
 | Its own connection to Studio. Roblox lets an agent that is connected straight to Studio create assets, and this is on by default | Remove Studio's own MCP server from your agent's settings, and leave BetterStudio's. That isn't enough for an agent that may run commands: it can start Studio's MCP server by itself. So don't let it run every command without asking you. For a published game, see "The permission in Studio" below |
 | It starts Studio with a script: `RobloxStudio --task RunScript`. The script may do what Studio's command bar may, and that includes creating assets | Nothing in Studio is documented to switch this off. Don't let the agent run every command without asking you, and say no to one that starts Studio. Sign out of Studio when you don't need it |
-| It clicks Import itself, with control of your screen | Don't give an agent control of the screen while Studio is open |
+| It clicks Import itself, with control of your screen | Don't give an agent control of the screen while Studio is open. If you let it do steps 4 to 7, you take this risk: see "If your agent does some of the clicks" |
 | Studio's Auto-Reimport, which uploads again whenever a file changes | Keep it off. It is a beta feature |
 | A program that uses Studio's saved sign-in. `rojo upload` finds it on the computer by itself, and any program that runs as you could | Nothing in Studio switches this off. Don't let the agent run every command without asking you, and sign out of Studio when you don't need it |
 | A plugin that it writes into Studio's plugins folder | Keep "Allow Local Plugins To Create Assets" off, in File > Studio Settings > Advanced. It is off by default |

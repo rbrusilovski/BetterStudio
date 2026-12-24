@@ -457,7 +457,10 @@ const AGAIN: &str =
 /// together: what to do after an error has to be read before Import is pressed.
 const PASS_ON: &str = "Give the person the steps in order, in four messages: 1 to 3, then 4 to 6, then 7 \
     and 8 with all the `settings`, then 9 to 11. Pass on every step and setting word for word, and leave \
-    none out. End your turn after each message, and go on only when they say that it went well.";
+    none out. End your turn after each message, and go on only when they say that it went well. Don't do \
+    the steps yourself. Only if the person asks you to, you may do steps 4 to 7 for them, exactly as \
+    written. The yes in their terminal, the look in step 8 and Import in step 9 are always theirs: never \
+    type that yes, never do the look in their place, and never press Import or Start Import.";
 
 impl Asked<'_> {
     fn answer(&self, import: &Import, result: ByHandResult, summary: String) -> ByHandAnswer {
@@ -493,8 +496,8 @@ impl Asked<'_> {
     /// The steps, for the first time.
     fn waiting(&self, import: &Import) -> ByHandAnswer {
         let summary = format!(
-            "Waiting for a person. {PASS_ON} Don't do the steps yourself. When they say that step 11 is \
-             done, run this again with the same input."
+            "Waiting for a person. {PASS_ON} When they say that step 11 is done, run this again with the \
+             same input."
         );
         self.with_steps(self.answer(import, ByHandResult::WaitingForPerson, summary))
     }
