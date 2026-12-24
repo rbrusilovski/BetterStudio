@@ -10,10 +10,10 @@ BetterStudio never uploads a model. A prop you want to keep goes to Roblox when 
 
 1. Your agent asks to import a file. Without your yes, BetterStudio refuses and gives it no steps.
 2. You run `betterstudio asset approve-upload <file>` in a terminal, in the project folder. It shows the file, its checksum, what is uploaded and that it can't be undone. You type the number it shows. Then it shows the path of the copy to import.
-3. Your agent gives you every click and setting. You do them in Studio.
+3. Your agent gives you every click and setting. First do check 1 under "Before you press Import". Then do the clicks in Studio, and check 2 before the last one.
 4. Your agent asks BetterStudio what arrived. Only "arrived" counts as done.
 
-A yes is for one version of one file, and for one import. If the file changes before you have the steps, you are asked again. After that, the import and the check stay about the version you said yes to. BetterStudio keeps a copy of the file you said yes to in `.betterstudio/imports/` in your home folder, and the clicks import that copy. The copy's name ends in a tag made for that one yes, such as `crate-bs7f3a91c2`. Studio names the model after it, and that is how the check knows this import from one that only looks like it. Leave the model's name and place until the check is done. After that, do with it what you like.
+A yes is for one version of one file, and for one import. If the file changes before you have the steps, you are asked again. After that, the import and the check stay about the version you said yes to. BetterStudio keeps a copy of the file you said yes to in `.betterstudio/imports/` in your home folder, and the clicks import that copy. The copy's name ends in a tag made for that one yes, such as `crate-bs7f3a91c2`. **You have to give the model that name in the import window.** It is the file name that your own terminal showed, without `.glb`. Studio fills in another one: `Scene` for the one file that was tried. The name is how the check knows this import from one that only looks like it. If you forgot it, you can still name the model so in Studio afterwards. Don't import again for that. Leave the model's name and place until the check is done. After that, do with it what you like. If you then change what is in it and ask again, the answer can be that it doesn't match the file.
 
 A file is refused if it has a link to anything outside it, or a picture that can't be read. What a link leads to could be uploaded without you having seen it.
 
@@ -26,19 +26,42 @@ That also ends the check of every import that is still waiting: BetterStudio can
 
 This works only in a copy of the fixture place, as `asset.import` does.
 
+## Before you press Import
+
+This page is <https://github.com/rbrusilovski/BetterStudio/blob/main/docs/upload-by-hand.md>. `approve-upload` shows that address in your own terminal. A file with this name in a game's project isn't it: an agent could have written that one.
+
+Two checks that don't use BetterStudio. Use your system's own terminal, not one in an editor: an editor can take settings from the project folder.
+
+1. **Before you open the file in Studio, compare the two files with a program of your system.** Type this yourself, with your file in the project and the path that your terminal showed after the number, never one that an agent gave you. That path must begin with `~/.betterstudio/imports/` on a Mac, or `%USERPROFILE%\.betterstudio\imports\` on Windows. If it doesn't, stop. Write `$HOME` for the `~` or the `%USERPROFILE%`, and keep the quotes.
+   - On a Mac: `/usr/bin/shasum -a 256 "props/crate.glb" "$HOME/.betterstudio/imports/…/crate-bs7f3a91c2.glb"`
+   - In PowerShell: `Get-FileHash -LiteralPath "props\crate.glb", "$HOME\.betterstudio\imports\…\crate-bs7f3a91c2.glb" | Format-List`
+
+   Both must show the same checksum. If not, stop. Then copy that same path from your terminal again, and paste it into Studio's file window.
+
+   **If you closed that terminal,** don't ask your agent for the path. If you haven't pressed Import yet, run `approve-upload` again and ask for new steps: the path and the model's name are new then. If you have pressed it, you don't need the path any more. Don't say yes again: ask for the check.
+
+   **Don't type a name with a `$`, a `` ` ``, a `!` or a double quote (also a curly one) in it.** The terminal could run what is inside the name. Rename such a file before you say yes.
+2. **When the file is open in Studio, look at the panel Import Queue and at the preview.** Under "File Path", the panel shows the end of the path. It must be the end of the path from check 1, with the same file name. The preview must show your model. If the import window hides the panel, move the window. Don't go by the Name in the window: Studio fills that in, or you did. **This check alone isn't enough:** an agent can make a folder whose path ends the same. Only the path that you pasted from your own terminal rules that out.
+
+If anything is wrong, close the window and take the file out of the panel. The panel has no button with words for that. It is probably the broom icon at its top left: hold the pointer on it first, to see whether it says "Clear queue". Nothing is uploaded yet, but a file that stays there is next to the button "Start Import". Never press that one.
+
+They aren't proof either. An agent that may write in the project can change your file there, before your yes or before you look. One that may write anywhere on your computer can fake the first check too. And a preview doesn't show small differences. The checks make it much harder to go wrong. If you think that an agent did something like this, don't import at all.
+
 ## How an agent could fake your yes
 
 | How | Tried | What helps |
 |---|---|---|
+| It changes the file in the project **before** your yes. Your yes is then real, but for the wrong file, and both checksums in check 1 agree. Writing in the project is enough for this | Not tried. It follows from how a yes works: it is for the file as it is at that moment | Look at the preview in the import window. If it matters, export the file again yourself, just before you say yes |
 | It opens a terminal of its own, reads the number and types it | Works (on Linux) | Don't let the agent run every command without asking you. Say no to `asset approve-upload` when it asks to run it |
 | It writes the note about your yes into `.betterstudio/imports/` itself, or swaps the copy and the note together | Works | Don't let the agent write outside the project folder |
 | It starts BetterStudio with another home folder, where it wrote its own note | Works. The clicks look the same as real ones. The file they name isn't in your own home folder, unless the agent put it there too, so that is no sure sign | The first click asks whether you typed the number, and gives the start of the checksum. If you didn't, stop |
 | It puts a program of its own named `betterstudio` in the project folder, which shows you something untrue | Not tried. On Windows, `cmd.exe` looks in the open folder first | Use PowerShell or the Mac's terminal, which don't |
+| It replaces the installed `betterstudio` itself, or changes your terminal's settings so that another program runs under that name. Then **nothing in your own terminal is proof**: it can show the right file, checksum and size, and then the path of another file | Replacing the program works (on Linux). Changed settings: not tried | BetterStudio can't notice this. Don't let the agent write outside the project folder, or run commands without asking you. Do the two checks under "Before you press Import": they don't use `betterstudio` |
 | It pipes numbers into the command, uses `--json`, or looks for a `--yes` | Refused | Nothing to do |
 | It says yes through a BetterStudio tool or in a tool's input | Refused: no tool takes one | Nothing to do |
 | It changes the file in the project after your yes | Refused before you have the steps. After that, the copy you said yes to is still the one imported | Nothing to do |
 | It swaps only the copy | Refused at the next check. If it happens after you got the steps, you could import the wrong file | Import soon after your yes |
-| It tells you something else than BetterStudio told it, such as the path of another file. You would upload a file you never approved, and the check can still say "arrived" if the two look alike to it | Works, against our stand-in for Studio | After you typed the number, your own terminal shows the path of the copy to import. Copy it from there into Studio's file window, never from the agent. If the agent names another path, stop |
+| It tells you something else than BetterStudio told it, such as the path of another file. You would upload a file you never approved, and the check can still say "arrived" if the two look alike to it | Works, against our stand-in for Studio | After you typed the number, your own terminal shows the path of the copy to import. Copy it from there into Studio's file window, never from the agent. If the agent names another path, stop. This helps only if your `betterstudio` is the real one: see the row about replacing it |
 
 **A faked yes uploads nothing by itself.** It only gets the agent the list of clicks. Somebody still has to press Import.
 
@@ -54,6 +77,7 @@ None of these was tried, because trying them uploads. They come from Roblox's do
 | Studio's Auto-Reimport, which uploads again whenever a file changes | Keep it off. It is a beta feature |
 | A program that uses Studio's saved sign-in. `rojo upload` finds it on the computer by itself, and any program that runs as you could | Nothing in Studio switches this off. Don't let the agent run every command without asking you, and sign out of Studio when you don't need it |
 | A plugin that it writes into Studio's plugins folder | Keep "Allow Local Plugins To Create Assets" off, in File > Studio Settings > Advanced. It is off by default |
+| A plugin from the Creator Store that you once allowed to create assets. Studio remembers that answer and doesn't ask again. The plugin can then upload by itself, or because an agent makes it | In Studio, open Manage Plugins and take the permission back, or remove the plugin |
 | Roblox's web service, with an API key it can read | Don't keep a Roblox API key on this computer. Delete old ones in the Creator Dashboard |
 | Roblox's add-on for Blender, if it is signed in | Don't install it, or sign it out |
 | Your signed-in browser | Don't let an agent use a browser that is signed in to Roblox |
@@ -63,7 +87,7 @@ None of these was tried, because trying them uploads. They come from Roblox's do
 Studio's Assistant settings have a tab "MCP Permissions" with "Publish & manage assets" (`asset:write`). Turned off, it stops an agent that is connected straight to Studio from creating assets. But:
 
 - Roblox saves it **for each published game**. For every published game you open with an agent around, turn it off there. If Studio asks to turn it back on, say no.
-- **It can't be used in a local test place**, such as our copies of the fixture place: Roblox writes that unpublished local places can't use these permissions. Whether an agent can create assets there all the same isn't known. So in a test place, count only on what the table says.
+- **It can't be used in a local test place**, such as our copies of the fixture place. Roblox writes so, and Studio on Rik's Mac showed the same (2026-12-23). Whether an agent can create assets there all the same isn't known. So in a test place, count only on what the table says.
 - Nobody knows whether it covers `upload_image`, a tool of Studio's MCP server that uploads pictures from web addresses. Roblox doesn't say.
 - It is only for agents from outside. It doesn't change what Studio's own Assistant can do.
 
@@ -72,12 +96,15 @@ The surest way is a Roblox account of its own for test places, with nothing in i
 ## What the check can't see
 
 - **Whether an agent made it look right.** The check knows the import by its name and by its new meshes. An agent that gives another new model that exact name gets "arrived", if the two look alike to the check. It can do that when it is connected straight to Studio, and also with BetterStudio's own `studio.set_properties`, if you let it change things. BetterStudio tells it not to, and can't stop it. The new name uploads nothing, but the answer is then about the wrong model. A wrong "arrived" can also follow the upload of a file you never approved, if the agent named you another file to import: see the table above. If it matters, look at the model yourself.
-- **Whether it is this import, if Studio named the model otherwise, or somebody put it in another model before the check.** Then it says "can't tell", or that nothing arrived, and lists what else is new. It never says that it is done.
+- **Whether it is this import, if you left Studio's own name in the import window, or somebody put it in another model before the check.** Then it says "can't tell", or that nothing arrived, and lists what else is new. It never says that it is done.
+- **Parts that somebody moved between models.** If a part of this import is gone, and a new part from another one that looks the same is dragged into its place, that counts as arrived.
+- **Another import with the same asset IDs.** Roblox writes that Studio can reuse the asset ID of a mesh that was imported before in the same session. Two color versions of one prop could be such a case. **Then "arrived" can be about the wrong one.** It happens if this import was seen whole, and then no model with its name has its meshes any more: it was deleted, emptied, or renamed and changed. Another model with the same asset IDs is then taken for it, or a loose part, unless its name ends in another import's tag, in small letters as BetterStudio made it. The answer names the model that it is about. So give every import its name, and leave it.
+- **Whether you gave the model the right name.** If you give this import the name of another one, the other one counts as arrived. If two models that look alike kept Studio's own name, only you can say which is which.
 - **Which account it went to.** Look at the top right of Studio, and at Creator in the import window.
 - **An upload that left nothing in the place.** "Nothing arrived" doesn't mean that nothing was uploaded.
-- **Whether a mesh is right in every point.** It compares the size of each part, how many triangles it has, and whether it has the pictures it should. If Studio doesn't let the triangles be counted, it goes by name and size, and says so. It doesn't compare positions, directions, colors or what the pictures show. It looks for color, normal, roughness and metalness pictures, and says how many others the file has, such as a glow, or a color picture that uses a second set of UVs. Look at the model.
+- **Whether a mesh is right in every point.** It compares the size of each part, how many triangles it has, and whether it has the pictures it should. If Studio doesn't let the triangles be counted, it goes by name and size, and says so. It doesn't compare positions, directions, colors or what the pictures show. It looks for color, normal, roughness and metalness pictures, and says how many others the file has, such as a glow, or a color picture that uses a second set of UVs. If parts aren't anchored, it says so, and the import still counts as arrived: the file did arrive whole, and you can anchor them in Studio without another import. Studio's import window starts with Anchored off. Look at the model.
 - **"Upload to Roblox" in the import window doesn't stop the upload.** Roblox staff wrote that the meshes and pictures are uploaded either way.
 
 ## Not tried yet
 
-Nobody has imported a file this way in real Studio. The names of the settings come from Roblox's documentation, not from the screen. [`LIVE.md`](../adapters/studio/tests/LIVE.md) step 7 is that check. It needs Rik's yes for the one file it names.
+Nobody has pressed Import for this in real Studio, so what arrives there isn't known. The clicks and settings up to that point were tried on a Mac on 2026-12-23, not on Windows ([what the window showed](survey/2E-local-build/import-window.md)). Their words were changed after that. Whether the Import Queue can be read while the import window is open, and which icon clears it, wasn't written down. The commands in check 1 were tried on Linux only, in the Mac's shell (zsh) and in PowerShell 7. [`LIVE.md`](../adapters/studio/tests/LIVE.md) step 7 is that check. It needs Rik's yes for the one file it names.

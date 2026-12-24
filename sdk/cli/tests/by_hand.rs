@@ -197,6 +197,8 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         "It can't be undone",
         "Creator",
         "nothing was uploaded",
+        "blob/main/docs/upload-by-hand.md",
+        "Keep this window open",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }

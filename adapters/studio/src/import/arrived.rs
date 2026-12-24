@@ -2,10 +2,11 @@
 //! never imports that way itself: Studio's own importer puts the meshes on Roblox, so a person does it.
 //!
 //! What arrived has to pass two checks. The person imports a copy of the file whose name ends in a tag
-//! made for that one import, and Studio names the model after the file: so a model whose name ends in
-//! it, and that is in no other model, is this import and not one that only looks like it. And the asset
-//! IDs in the place are noted before the person gets the steps, and only a part whose mesh has another
-//! one counts afterwards. So nothing that was there before, and no local build, can be taken for it.
+//! made for that one import, and gives the model that name in Studio's import window: so a model whose
+//! name ends in it, and that is in no other model, is this import and not one that only looks like it.
+//! Studio itself would name it otherwise, such as `Scene`. And the asset IDs in the place are noted
+//! before the person gets the steps, and only a part whose mesh has another one counts afterwards. So
+//! nothing that was there before, and no local build, can be taken for it.
 //!
 //! Studio's importer arranges things its own way: it makes one part for each material, adds models
 //! around them, and changes names. So parts are matched by their size and triangles, and by name only
@@ -74,6 +75,9 @@ pub enum Doubt {
     /// It has the tag and the right sizes, but other names inside, and Studio didn't let the triangles
     /// be counted.
     OtherNames,
+    /// It fits, and has meshes that were seen in this import, but another name now. It was never seen
+    /// whole under its own, so some of it may be of something else that was in the same model then.
+    NeverWhole,
 }
 
 /// One part that arrived.
@@ -133,6 +137,12 @@ pub struct Arrival {
     /// Whether one of those is this import too, with meshes of its own, so that it seems to have been
     /// done more than once.
     pub twice: bool,
+    /// How many of the parts aren't anchored. The file doesn't say it, so it is no difference.
+    #[serde(skip)]
+    pub not_anchored: usize,
+    /// Whether this import isn't known, and more than one model without its tag could be it.
+    #[serde(skip)]
+    pub several_fit: bool,
 }
 
 /// A part the file makes: one material's share of an object.
@@ -162,6 +172,7 @@ struct Found {
     size: [f64; 3],
     mesh_id: String,
     triangles: Option<usize>,
+    anchored: bool,
     /// "" for none.
     pictures: [String; 4],
 }
@@ -190,6 +201,8 @@ pub struct Sought<'a> {
     pub name: &'a str,
     /// The asset IDs of its meshes, if it was seen before. It is known by them once it was renamed.
     pub seen: &'a [String],
+    /// Whether it was ever found whole. Then `seen` has only meshes that are in the file.
+    pub seen_whole: bool,
     /// What is in it.
     pub file: &'a ModelFile,
 }
@@ -449,12 +462,14 @@ struct Matched {
 }
 
 /// `by_mesh` says that the parts are known by their asset IDs, wherever they are now. Then what else is
-/// in `model` isn't about them, and a copy of one is no part too many.
+/// in `model` isn't about them, and a copy of one is no part too many. A part for which `is_foreign`
+/// says yes is of another import, so it matches nothing.
 fn match_up(
     wanted: &[Wanted<'_>],
     parts: &[&Found],
     model: Option<&FoundModel>,
     by_mesh: bool,
+    is_foreign: impl Fn(&Found) -> bool,
 ) -> Matched {
     let model = model.filter(|_| !by_mesh);
     let names: Vec<Vec<String>> = (parts.iter())
@@ -481,6 +496,7 @@ fn match_up(
             let fits = |i: &usize| {
                 let (want, part) = (&wanted[at], parts[*i]);
                 !taken[*i]
+                    && !is_foreign(part)
                     && picture_fit(want, part) == pictures
                     && name_fit(want, &names[*i]) == pass
                     && size_fit(want, part.size) != SizeFit::No
@@ -517,6 +533,7 @@ fn match_up(
     let mut could_be = !extra.is_empty() && parts.len() <= wanted.len();
     for part in &extra {
         could_be &= part.triangles.is_none()
+            && !is_foreign(part)
             && (wanted.iter()).any(|want| size_fit(want, part.size) != SizeFit::No);
         let triangles = part.triangles.map_or("unknown".into(), |n| n.to_string());
         differences.push(ArrivedDifference {
@@ -625,15 +642,42 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
         arranged_differently: Vec::new(),
         also_there: Vec::new(),
         twice: false,
+        not_anchored: 0,
+        several_fit: false,
     };
+    // Another import, which someone put in this one's model, isn't a part of it. But the file itself can
+    // have an object with such a name.
+    let own_tag = last_tag(sought.name);
+    let is_foreign = |name: &str| {
+        last_tag(name).is_some_and(|tag| {
+            let is_same = |other: &str| other.eq_ignore_ascii_case(tag);
+            let mut objects = sought.file.objects.iter();
+            !own_tag.is_some_and(is_same)
+                && !objects.any(|object| last_tag(&object.name).is_some_and(is_same))
+        })
+    };
+    let in_another = |part: &Found| {
+        let model = part.model.and_then(|at| models.get(at - 1));
+        let around = model.map(|model| &model.name);
+        part.above.iter().chain(around).any(|name| is_foreign(name))
+    };
+    let is_ours = |model: &FoundModel| model.has_tag && model.inside.is_none();
+    let is_named = found.iter().any(|part| {
+        let model = part.model.and_then(|at| models.get(at - 1));
+        model.is_some_and(is_ours)
+    });
     let mut groups: Vec<Group<'_>> = (models.iter().map(Some).chain([None]))
         .enumerate()
         .map(|(at, model)| {
             let is_in = |part: &&Found| part.model.unwrap_or(models.len() + 1) == at + 1;
             let mut parts: Vec<&Found> = found.iter().filter(is_in).collect();
-            let was_seen = |part: &&Found| sought.seen.contains(&part.mesh_id);
-            let has_tag = model.is_some_and(|model| model.has_tag && model.inside.is_none());
-            let by_mesh = !has_tag && parts.iter().any(was_seen);
+            // Studio may give two imports that look alike the same asset ID. So what is under another
+            // import's name is never known by its meshes.
+            let was_seen = |part: &&Found| sought.seen.contains(&part.mesh_id) && !in_another(part);
+            let has_tag = model.is_some_and(is_ours);
+            // Until it was seen whole, its name says more than its meshes.
+            let by_mesh =
+                !has_tag && (sought.seen_whole || !is_named) && parts.iter().any(was_seen);
             if by_mesh {
                 // Whatever else is in that model now isn't about this import.
                 parts.retain(was_seen);
@@ -652,18 +696,27 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
     // could be: rather one with the tag than one that only fits.
     arrival.is_ours = groups.iter().any(|group| group.is_ours);
     let was_seen = !sought.seen.is_empty();
-    let own_tag = last_tag(sought.name);
     let all: Vec<Option<Matched>> = (groups.iter())
         .map(|group| {
-            let compared = || match_up(&wanted, &group.parts, group.model, group.by_mesh);
+            let compared = || {
+                let (model, by_mesh) = (group.model, group.by_mesh);
+                let mut matched = match_up(&wanted, &group.parts, model, by_mesh, in_another);
+                let is_whole = matched.result == ArrivedResult::Arrived;
+                if by_mesh && !sought.seen_whole && is_whole {
+                    let outer = model.filter(|model| model.has_tag);
+                    let outer = outer.and_then(|model| model.inside.clone());
+                    let doubt = outer.map_or(Doubt::NeverWhole, Doubt::Inside);
+                    matched.result = ArrivedResult::CantTell(doubt);
+                }
+                matched
+            };
             if arrival.is_ours || was_seen {
                 return group.is_ours.then(compared);
             }
             if group.has_tag() {
                 return Some(compared());
             }
-            let tag = group.model.and_then(|model| last_tag(&model.name));
-            if tag.is_some_and(|tag| !own_tag.is_some_and(|own| own.eq_ignore_ascii_case(tag))) {
+            if group.model.is_some_and(|model| is_foreign(&model.name)) {
                 return None;
             }
             let fits = |matched: &Matched| {
@@ -682,8 +735,8 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
     let rank = |at: &usize| {
         let matched = all[*at].as_ref()?;
         let count = matched.of.iter().flatten().count();
-        let is_named = !arrival.is_ours && groups[*at].has_tag();
-        Some((is_named, is_whole(*at), count))
+        // Its name says more than its meshes, which another import could share.
+        Some((groups[*at].has_tag(), is_whole(*at), count))
     };
     let best = (0..all.len()).rev().max_by_key(rank);
     let best = best.filter(|at| all[*at].is_some());
@@ -698,6 +751,8 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
         let mut others = (0..all.len()).filter(|at| *at != best && groups[*at].is_ours);
         arrival.is_ours && others.any(is_another)
     });
+    let mut could_be = (0..all.len()).filter(|at| all[*at].is_some() && !groups[*at].has_tag());
+    arrival.several_fit = !arrival.is_ours && could_be.nth(1).is_some();
     arrival.also_there = (groups.iter().enumerate())
         .filter(|(at, _)| Some(*at) != best)
         .map(|(_, group)| group.line())
@@ -731,6 +786,7 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
     cut(&mut arrival.arranged_differently, |more| {
         format!("And {more} more like these")
     });
+    arrival.not_anchored = parts.iter().filter(|part| !part.anchored).count();
     let without_id = model.map_or(0, |m| m.without_id - m.first_without_id.len());
     let more = matched.differences.len().saturating_sub(MOST_NAMED) + without_id;
     arrival.differences = matched.differences;
