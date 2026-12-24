@@ -244,7 +244,8 @@ impl World {
 
     /// As a person who said yes.
     pub fn update_folder(&self, make: &Make) -> Result<Done, OperationError> {
-        self.store().update_approved(make.package(), false)
+        let shown = self.store().update_approved(make.package(), None)?;
+        (self.store()).update_approved(make.package(), shown.was.as_ref())
     }
 
     pub fn roll_back(&self, names: &[&str]) -> Result<Vec<Done>, OperationError> {

@@ -110,9 +110,15 @@ impl Store<'_> {
     }
 
     /// Changes the project's own skill to another version from a folder. **Only for a person who was
-    /// shown what the package may do and said yes:** their yes is saved first. With `dry_run`, checks
-    /// everything and changes nothing, which is what to do before asking.
-    pub fn update_approved(&self, package: Package, dry_run: bool) -> Result<Done, OperationError> {
+    /// shown what the package may do and said yes:** their yes is saved first. `shown` is the version
+    /// they were told it takes the place of. Without it, checks everything and changes nothing, which
+    /// is what to do before asking.
+    pub fn update_approved(
+        &self,
+        package: Package,
+        shown: Option<&Pin>,
+    ) -> Result<Done, OperationError> {
+        let dry_run = shown.is_none();
         let _turn = self.turn(dry_run)?;
         let (before, lock) = self.lock()?;
         let m = package.manifest();
@@ -126,6 +132,17 @@ impl Store<'_> {
                 ),
             ));
         };
+        if shown.is_some_and(|shown| *shown != was.current) {
+            return Err(refused(
+                "changed_meanwhile",
+                format!(
+                    "this project has `{id}` {} now, which isn't the one that this was to take the \
+                     place of, so nothing was changed. Something else changed {LOCK_FILE}. Run the \
+                     command again to see what it would do now",
+                    was.current.version
+                ),
+            ));
+        }
         let pin = Pin {
             version,
             sha256: package.checksum(),
@@ -186,26 +203,31 @@ impl Store<'_> {
                 ),
             ));
         };
-        // A changed copy of one that BetterStudio has is put aside later, and kept.
-        let package = match self.shelf.exact(id, pin) {
-            Some(package) => package.clone(),
-            None => {
-                let trusted = self.trusted(id, pin, EARLIER_FROM_FOLDER);
-                trusted.map_err(|Unusable(_, why)| OperationError {
-                    message: format!(
-                        "`{id}` can't be rolled back to {}, so it stays at {version}: {}",
-                        pin.version,
-                        fit::brief(id, &why.message)
-                    ),
-                    ..why
-                })?
-            }
-        };
+        let package = self.earlier(id, pin).map_err(|why| OperationError {
+            message: format!(
+                "`{id}` can't be rolled back to {}, so it stays at {version}: {}",
+                pin.version, why.message
+            ),
+            ..why
+        })?;
         Ok(Move {
             id: id.clone(),
             package,
             pin: pin.clone(),
             was: was.clone(),
+        })
+    }
+
+    /// The package from before an update, if it can be used here.
+    fn earlier(&self, id: &SkillId, pin: &Pin) -> Result<Package, OperationError> {
+        // A changed copy of one that BetterStudio has is put aside later, and kept.
+        if let Some(package) = self.shelf.exact(id, pin) {
+            return Ok(package.clone());
+        }
+        let trusted = self.trusted(id, pin, EARLIER_FROM_FOLDER);
+        trusted.map_err(|Unusable(_, why)| OperationError {
+            message: fit::brief(id, &why.message),
+            ..why
         })
     }
 
@@ -255,6 +277,7 @@ impl Store<'_> {
 
         let mut notes: BTreeMap<&SkillId, Vec<String>> = BTreeMap::new();
         let mut flaws: BTreeMap<&SkillId, Vec<String>> = BTreeMap::new();
+        let mut can_go_back = BTreeSet::new();
         for one in &moves {
             let refuse = |why: OperationError| OperationError {
                 message: format!("{}: {}", how.refused(one), why.message),
@@ -285,7 +308,16 @@ impl Store<'_> {
                     one.id
                 ));
             }
-            notes.extend(self.about_the_one_before(one, how));
+            notes.extend(self.about_the_one_before(one));
+            if how != How::RollBack {
+                match self.no_way_back(one, &set[&one.id]) {
+                    None => _ = can_go_back.insert(&one.id),
+                    Some(why) => notes.push(format!(
+                        "Rolling back to {} would be refused on this computer: {}.",
+                        one.was.current.version, why.message
+                    )),
+                }
+            }
             if let Ok(Some(_)) = &set[&one.id].changes {
                 notes.push(format!(
                     "The project's own changes in {OVERRIDES_FOLDER}/{}.toml fit this version, and \
@@ -297,7 +329,8 @@ impl Store<'_> {
         self.fit_together(&moves, &set, how, lock)?;
         self.note_who_does_without(&moves, &set, lock, &mut notes);
 
-        let offers = Fit::new(&set, self.shelf, self.computer, None);
+        let waiting = self.waiting_changes(&set);
+        let offers = Fit::new(&set, &waiting, self.shelf, self.computer, None);
         if how == How::FromFolder {
             // Before the person is asked, not after.
             self.approvals.as_ref().map_err(Clone::clone)?.check()?;
@@ -329,6 +362,7 @@ impl Store<'_> {
                 pin: next.skills[id].current.clone(),
                 what,
                 was,
+                can_go_back: can_go_back.contains(id),
                 before: before.clone(),
                 after: after.clone(),
                 flaws,
@@ -372,27 +406,24 @@ impl Store<'_> {
     }
 
     /// What becomes of the version that a move takes the place of.
-    fn about_the_one_before(&self, one: &Move, how: How) -> Vec<String> {
+    fn about_the_one_before(&self, one: &Move) -> Option<String> {
         let (id, was) = (&one.id, &one.was.current);
-        let version = was.version;
-        let mut notes = Vec::new();
-        if let Err(Bad::Changed(_)) = self.copies.read(id, was, None) {
-            notes.push(format!(
-                "The files of {version} had been changed. They stay in {}, and nothing reads them \
-                 there now.",
+        let changed = matches!(self.copies.read(id, was, None), Err(Bad::Changed(_)));
+        changed.then(|| {
+            format!(
+                "The files of {} had been changed. They stay in {}, and nothing reads them there now.",
+                was.version,
                 Copies::name(id, was)
-            ));
+            )
+        })
+    }
+
+    /// Why an update couldn't be rolled back on this computer, as far as the skill itself goes.
+    fn no_way_back(&self, one: &Move, new: &Member) -> Option<OperationError> {
+        match self.earlier(&one.id, &one.was.current) {
+            Ok(package) => fit::misfit_changes(&package, &new.changes),
+            Err(why) => Some(why),
         }
-        if how != How::RollBack && self.shelf.exact(id, was).is_none() {
-            let trusted = self.trusted(id, was, EARLIER_FROM_FOLDER);
-            if let Err(Unusable(_, why)) = trusted {
-                notes.push(format!(
-                    "Rolling back to {version} would be refused on this computer: {}.",
-                    fit::brief(id, &why.message)
-                ));
-            }
-        }
-        notes
     }
 
     /// Refuses versions that don't go with each other or with the project's other skills, and says
@@ -456,7 +487,9 @@ impl Store<'_> {
             }
             _ => aim.update = moves.iter().map(|one| &one.package).collect(),
         }
-        let mut planner = Planner::new(&project, self.shelf, &self.computer.operations, None);
+        let waiting = self.waiting_changes(&now);
+        let operations = &self.computer.operations;
+        let mut planner = Planner::new(&project, &waiting, self.shelf, operations, None);
         match planner.way(&aim) {
             Ok(steps) if how == How::FromFolder => format!(". {}", fit::first_do(&steps)),
             Ok(steps) => match steps.len() {

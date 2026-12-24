@@ -39,6 +39,9 @@ pub(crate) struct Member {
     pub changes: Result<Option<Overrides>, OperationError>,
 }
 
+/// A project's own changes to skills, or why they can't be read.
+pub(crate) type OwnChanges = BTreeMap<SkillId, Result<Option<Overrides>, OperationError>>;
+
 /// The skills of a project.
 pub(crate) type Set = BTreeMap<SkillId, Member>;
 
@@ -61,7 +64,15 @@ pub(crate) enum Changes<'a> {
     Unread,
 }
 
-impl Changes<'_> {
+impl<'a> Changes<'a> {
+    pub fn of(changes: &'a Result<Option<Overrides>, OperationError>) -> Self {
+        match changes {
+            Ok(None) => Self::None,
+            Ok(Some(changes)) => Self::These(changes),
+            Err(_) => Self::Unread,
+        }
+    }
+
     /// Whether they can be used with this version of the skill.
     pub fn fit(self, package: &Package) -> bool {
         match self {
@@ -111,11 +122,7 @@ fn member_here(member: &Member) -> Here<'_> {
         version: member.version,
         package: member.package.as_ref().ok(),
         own: member.own,
-        changes: match &member.changes {
-            Ok(None) => Changes::None,
-            Ok(Some(changes)) => Changes::These(changes),
-            Err(_) => Changes::Unread,
-        },
+        changes: Changes::of(&member.changes),
     }
 }
 
@@ -284,6 +291,8 @@ fn way_out(circle: &BTreeSet<&SkillId>, view: &View<'_>, inner: &Circles<'_>) ->
 /// A project's skills with everything that is wrong between them and with this computer.
 pub(crate) struct Fit<'a> {
     set: &'a Set,
+    /// The project's own changes to skills that aren't in it.
+    waiting: &'a OwnChanges,
     view: View<'a>,
     shelf: &'a Shelf,
     circles: Circles<'a>,
@@ -302,6 +311,7 @@ impl<'a> Fit<'a> {
     /// `new` is the skill of `set` that isn't in the project yet, if there is one.
     pub fn new(
         set: &'a Set,
+        waiting: &'a OwnChanges,
         shelf: &'a Shelf,
         computer: &'a Computer,
         new: Option<&SkillId>,
@@ -329,7 +339,7 @@ impl<'a> Fit<'a> {
             let why = member.package.as_ref().err()?;
             (new != Some(id)).then(|| unread(id, why))
         });
-        let mut planner = Planner::new(&view, shelf, &computer.operations, closed);
+        let mut planner = Planner::new(&view, waiting, shelf, &computer.operations, closed);
         let mut own = BTreeMap::new();
         let mut planned = BTreeSet::new();
         for (&id, here) in &view {
@@ -379,6 +389,7 @@ impl<'a> Fit<'a> {
         }
         Self {
             set,
+            waiting,
             view,
             shelf,
             circles,
@@ -530,7 +541,8 @@ impl<'a> Fit<'a> {
             Refusal::Unfit(other, need) => {
                 let mut others = self.view.clone();
                 others.remove(id);
-                let mut planner = Planner::new(&others, self.shelf, self.operations, None);
+                let mut planner =
+                    Planner::new(&others, self.waiting, self.shelf, self.operations, None);
                 let instead = match planner.plan(other, false, &[need]) {
                     Ok(plan) => match &plan[..] {
                         [package] => format!(". Install this one instead: {}", command(package)),

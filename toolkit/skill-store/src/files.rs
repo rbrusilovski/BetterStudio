@@ -169,8 +169,8 @@ pub(crate) enum Finish {
     Done,
     /// Something else had changed the file, and it is as that left it.
     Changed,
-    /// Something else changed it at the very same moment, and its change couldn't be put back. It is
-    /// kept in this file.
+    /// Something else changed it at the very same moment, and something it wrote couldn't be put back.
+    /// That is kept in this file.
     Unknown(PathBuf),
 }
 
@@ -198,11 +198,12 @@ fn make(new: &Path, to: &Path) -> io::Result<Finish> {
     }
 }
 
-/// Puts `new` in the place of `to`, which was seen to have the bytes `before`. Another program can
-/// still change it after that look, so the two files are swapped in one step, and what came out is
-/// looked at. If it is a change of someone's, it goes back.
+/// Puts `new`, with the bytes `ours`, in the place of `to`, which was seen to have the bytes
+/// `before`. Another program can still change it after that look, so the two files are swapped in one
+/// step, and what came out is looked at. If it is a change of someone's, it goes back. What then
+/// comes out is looked at too, because they may have written once more, over ours.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn swap(new: &Path, to: &Path, before: &[u8]) -> io::Result<Finish> {
+fn swap(new: &Path, to: &Path, before: &[u8], ours: &[u8]) -> io::Result<Finish> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     use rustix::io::Errno;
 
@@ -222,7 +223,7 @@ fn swap(new: &Path, to: &Path, before: &[u8]) -> io::Result<Finish> {
     if let Ok(true) = looked {
         return Ok(Finish::Done);
     }
-    if swap().is_err() {
+    if swap().is_err() || !matches!(has(new, Some(ours)), Ok(true)) {
         return Ok(Finish::Unknown(new.into()));
     }
     looked.map(|_| Finish::Changed)
@@ -231,7 +232,7 @@ fn swap(new: &Path, to: &Path, before: &[u8]) -> io::Result<Finish> {
 /// The same for Windows, where [`keep_from_writing`] keeps other programs out, and for any system
 /// that can't swap.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn swap(new: &Path, to: &Path, _before: &[u8]) -> io::Result<Finish> {
+fn swap(new: &Path, to: &Path, _before: &[u8], _ours: &[u8]) -> io::Result<Finish> {
     fs::rename(new, to).map(|()| Finish::Done)
 }
 
@@ -257,8 +258,13 @@ impl Unfinished {
     }
 
     /// Replaces the file `to`, which must have the bytes `before`, or not be there if that is none.
-    /// If something else changed it, that stays.
-    pub fn finish_if(mut self, to: &Path, before: Option<&[u8]>) -> io::Result<Finish> {
+    /// If something else changed it, that stays. `ours` is what was written here.
+    pub fn finish_if(
+        mut self,
+        to: &Path,
+        before: Option<&[u8]>,
+        ours: &[u8],
+    ) -> io::Result<Finish> {
         // It looks again at each attempt, because the program we wait for may change the file.
         let finish = wait_while_in_use(|last| {
             // Some disks, such as many USB sticks, replace no file that is open, even by us. And a
@@ -271,7 +277,7 @@ impl Unfinished {
             step()?;
             match before {
                 None => make(self.path(), to),
-                Some(before) => swap(self.path(), to, before),
+                Some(before) => swap(self.path(), to, before, ours),
             }
         })?;
         if let Finish::Unknown(theirs) = &finish {

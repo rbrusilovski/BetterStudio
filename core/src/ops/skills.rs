@@ -287,7 +287,11 @@ impl Handler for SkillsList {
         ctx: &Context<'_>,
         _: NoInput,
     ) -> Result<Outcome<SkillsListOutput>, OperationError> {
-        let skills = with_store(ctx, |store| store.look())?;
+        let (skills, unused) = with_store(ctx, |store| {
+            let skills = store.look()?;
+            let unused = store.unused_changes(&skills);
+            Ok((skills, unused))
+        })?;
         let shelf = Shelf::released();
         let available = shelf
             .ids()
@@ -313,10 +317,11 @@ impl Handler for SkillsList {
             problems: skill.stops.into_iter().map(Into::into).collect(),
             gaps: skill.gaps,
         });
-        Ok(Outcome::output(SkillsListOutput {
+        let output = SkillsListOutput {
             skills: listed.collect(),
             available,
-        }))
+        };
+        Ok(about_unused(output, unused))
     }
 }
 
@@ -520,8 +525,11 @@ impl Handler for SkillsInspect {
         input: SkillInput,
     ) -> Result<Outcome<SkillsInspectOutput>, OperationError> {
         let id = skill_id(&input.id)?;
+        let mut unused = None;
         let output = with_store(ctx, |store| {
-            if let Some(skill) = store.look()?.remove(&id) {
+            let mut skills = store.look()?;
+            unused = store.unused_changes(&skills);
+            if let Some(skill) = skills.remove(&id) {
                 return Ok(SkillsInspectOutput {
                     id: id.to_string(),
                     version: skill.pin.version.to_string(),
@@ -563,7 +571,7 @@ impl Handler for SkillsInspect {
                 about: Some(about(package, &tools)),
             })
         })?;
-        Ok(Outcome::output(output))
+        Ok(about_unused(output, unused))
     }
 }
 
@@ -659,6 +667,18 @@ fn lock_file() -> ResourceRef {
     ResourceRef {
         kind: ResourceKind::parse(FILE_KIND).expect("a valid kind"),
         id: ResourceId::parse(LOCK_FILE).expect("a valid ID"),
+    }
+}
+
+/// A look at the project's skills, with what `Store::unused_changes` says.
+fn about_unused<T>(output: T, unused: Option<String>) -> Outcome<T> {
+    let warnings = unused.into_iter().map(|message| Warning {
+        message,
+        resource: None,
+    });
+    Outcome {
+        warnings: warnings.collect(),
+        ..Outcome::output(output)
     }
 }
 

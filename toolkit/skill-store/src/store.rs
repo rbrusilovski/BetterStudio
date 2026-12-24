@@ -1,6 +1,7 @@
 //! A project's skills: looking at them, using them and changing which ones there are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,7 @@ use crate::approvals::Approvals;
 use crate::computer::{Computer, Offer, ToolChoice};
 use crate::copies::{Bad, Copies, Put};
 use crate::files::{self, Finish};
-use crate::fit::{self, Fit, Member, Set, names};
+use crate::fit::{self, Fit, Member, OwnChanges, Set, names};
 use crate::problem::{failed, missing, of, problem, refused, with};
 use crate::shelf::Shelf;
 
@@ -124,6 +125,8 @@ pub struct Done {
     pub what: What,
     /// The version that this one took the place of, in an update or a rollback.
     pub was: Option<Pin>,
+    /// Whether this was an update that a rollback on this computer would undo, as things are now.
+    pub can_go_back: bool,
     /// The lock file before.
     pub before: Option<Vec<u8>>,
     /// And after, as it was read back. The same bytes when the lock file didn't change.
@@ -174,6 +177,9 @@ enum Source {
 /// Why a skill can't be read, and in which state that leaves it.
 pub(crate) struct Unusable(pub State, pub OperationError);
 
+/// The longest file name that is repeated in a message.
+const MOST_NAME: usize = 60;
+
 /// What a person runs to bring a package back: the version the project uses, or the one from before
 /// its last update.
 pub(crate) const FROM_FOLDER: &str = "`betterstudio skills install --folder <folder>`";
@@ -200,7 +206,8 @@ impl<'a> Store<'a> {
     pub fn look(&self) -> Result<BTreeMap<SkillId, Skill>, OperationError> {
         let (_, lock) = self.lock()?;
         let (set, states) = self.read(&lock);
-        let fit = Fit::new(&set, self.shelf, self.computer, None);
+        let waiting = self.waiting_changes(&set);
+        let fit = Fit::new(&set, &waiting, self.shelf, self.computer, None);
         let look = |(id, locked): (&SkillId, &Locked)| {
             let mut skill = Skill {
                 pin: locked.current.clone(),
@@ -373,6 +380,7 @@ impl<'a> Store<'a> {
             pin,
             what: What::Removed,
             was: None,
+            can_go_back: false,
             before,
             after: Some(after),
             flaws: Vec::new(),
@@ -516,9 +524,18 @@ impl<'a> Store<'a> {
             package: Ok(package.clone()),
             changes: self.own_changes(&id),
         };
+        // The project may have them from before the skill was removed.
+        let misfit = fit::misfit_changes(&package, &member.changes);
+        if let (None, Some(why)) = (&known, misfit) {
+            return Err(OperationError {
+                message: format!("`{id}` {} can't be installed: {}", pin.version, why.message),
+                ..why
+            });
+        }
         set.insert(id.clone(), member);
         let new = known.is_none().then_some(&id);
-        let fit = Fit::new(&set, self.shelf, self.computer, new);
+        let waiting = self.waiting_changes(&set);
+        let fit = Fit::new(&set, &waiting, self.shelf, self.computer, new);
         if known.is_none() {
             fit.newcomer(&id).map_err(|err| OperationError {
                 message: format!("`{id}` {} can't be installed: {}", pin.version, err.message),
@@ -561,6 +578,7 @@ impl<'a> Store<'a> {
             pin,
             what,
             was: None,
+            can_go_back: false,
             before,
             after,
             flaws,
@@ -685,7 +703,7 @@ impl<'a> Store<'a> {
         let what = format!("{LOCK_FILE} couldn't be written, so nothing changed");
         files::write_new(new.path(), &text).map_err(|err| failed(&what, &err))?;
         let finish = new
-            .finish_if(&self.project.join(LOCK_FILE), before)
+            .finish_if(&self.project.join(LOCK_FILE), before, &text)
             .map_err(|err| failed(&what, &err))?;
         match finish {
             Finish::Done => {}
@@ -708,8 +726,8 @@ impl<'a> Store<'a> {
                     UNCONFIRMED,
                     format!(
                         "{LOCK_FILE} was changed by something else at the same moment, so what it \
-                         says now isn't known. `betterstudio skills list` shows it. What the other \
-                         program wrote is kept in {}",
+                         says now isn't known. Compare it with what the other program wrote and we \
+                         couldn't leave there, which is kept in {}",
                         theirs
                             .strip_prefix(&self.project)
                             .unwrap_or(&theirs)
@@ -761,6 +779,60 @@ impl<'a> Store<'a> {
             let what = format!("the project's own changes to `{id}` can't be used");
             with(of(&what, &err), json!({ "reason": "project_changes" }))
         })
+    }
+
+    /// The project's own changes to skills that BetterStudio comes with and that aren't in `set`. They
+    /// apply once such a skill is installed.
+    pub(crate) fn waiting_changes(&self, set: &Set) -> OwnChanges {
+        let ids = self.shelf.ids().into_iter();
+        let ids = ids.filter(|id| !set.contains_key(id));
+        let changes = ids.map(|id| (id.clone(), self.own_changes(id)));
+        changes
+            .filter(|(_, changes)| !matches!(changes, Ok(None)))
+            .collect()
+    }
+
+    /// A sentence about the files beside the project's own changes that nothing uses, if there are
+    /// any: a wrong name would otherwise go unnoticed. `skills` are the project's.
+    pub fn unused_changes(&self, skills: &BTreeMap<SkillId, Skill>) -> Option<String> {
+        let folder = self.project.join(OVERRIDES_FOLDER);
+        // A link isn't followed. Every skill says that its changes can't be read then.
+        if !folder.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return None;
+        }
+        let used: BTreeSet<_> = skills.keys().map(|id| format!("{id}.toml")).collect();
+        let files = folder
+            .read_dir()
+            .ok()?
+            .flatten()
+            .map(|file| file.file_name());
+        let unused = files.filter(|name| {
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && !used.contains(&*name)
+        });
+        // A name with any other sign could say anything, so it is only counted.
+        let plain = |name: &OsString| {
+            let name = name.to_str()?;
+            let is_plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            (name.len() <= MOST_NAME && name.chars().all(is_plain)).then(|| name.to_string())
+        };
+        let unused: Vec<_> = unused.collect();
+        let mut plain: Vec<_> = unused.iter().filter_map(plain).collect();
+        plain.sort();
+        let which = match (plain.len(), unused.len() - plain.len()) {
+            (0, 0) => return None,
+            (_, 0) => names(plain),
+            (0, others) => format!("{others} with other signs in their names"),
+            (_, others) => format!(
+                "{}, and {others} with other signs in their names",
+                names(plain)
+            ),
+        };
+        Some(format!(
+            "These files in {OVERRIDES_FOLDER} belong to no skill of this project: {which}. The \
+             project's own changes to a skill only count in `<its ID>.toml`, named exactly so, in \
+             small letters."
+        ))
     }
 
     /// The package that `pin` names, if this computer has it, exactly, and it is trusted here. No

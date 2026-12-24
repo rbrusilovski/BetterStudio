@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterstudio_protocol::OperationDescriptor;
 use betterstudio_skill_package::{NeededSkill, Package, SkillId, SkillVersion};
 
-use crate::fit::{self, Here, NONE_FITS, Refusal, View, fits, needs_of};
+use crate::fit::{self, Changes, Here, NONE_FITS, OwnChanges, Refusal, View, fits, needs_of};
 use crate::shelf::Shelf;
 
 /// What to install, in order.
@@ -22,6 +22,8 @@ const TOO_MUCH_WORK: &str = "there are too many skills and versions to look for 
 
 pub(crate) struct Planner<'a> {
     project: View<'a>,
+    /// The project's own changes to skills that aren't in it.
+    waiting: &'a OwnChanges,
     shelf: &'a Shelf,
     operations: &'a [OperationDescriptor],
     /// Why nothing at all can be added.
@@ -77,6 +79,7 @@ impl<'a> Planner<'a> {
     /// why nothing can be added to it, if that is so.
     pub fn new(
         project: &View<'a>,
+        waiting: &'a OwnChanges,
         shelf: &'a Shelf,
         operations: &'a [OperationDescriptor],
         closed: Option<String>,
@@ -85,6 +88,7 @@ impl<'a> Planner<'a> {
         Self {
             size: needs.sum(),
             project: project.clone(),
+            waiting,
             shelf,
             operations,
             closed,
@@ -163,10 +167,11 @@ impl<'a> Planner<'a> {
         for package in fit::fitting(&need.id, &required, self.shelf) {
             self.look()?;
             let id = &package.manifest().id;
-            let tried = match fit::at_odds(package, &draft.view) {
+            let odds = fit::at_odds(package, &draft.view).or_else(|| self.misfit(package));
+            let tried = match odds {
                 Some(why) => Err(why),
                 None => {
-                    draft.view.insert(id, fit::here(package));
+                    draft.view.insert(id, self.here(package));
                     draft.put.insert(id, package);
                     let mut left = left.clone();
                     let more = fit::needs(package).iter().rev();
@@ -216,7 +221,7 @@ impl<'a> Planner<'a> {
             if let Some(why) = self.check(package) {
                 return Err(refused(why));
             }
-            now.insert(id, fit::here(package));
+            now.insert(id, self.here(package));
             self.join(id, &now, false).map_err(refused)?;
             plan.push(package);
         }
@@ -280,13 +285,34 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// The package as it would be in the project, with the project's own changes to that skill.
+    fn here(&self, package: &'a Package) -> Here<'a> {
+        let id = &package.manifest().id;
+        let changes = match self.project.get(id) {
+            Some(now) => now.changes,
+            None => self.waiting.get(id).map_or(Changes::None, Changes::of),
+        };
+        Here {
+            changes,
+            ..fit::here(package)
+        }
+    }
+
+    /// Why the project's own changes keep this version out, if they do.
+    fn misfit(&self, package: &'a Package) -> Option<String> {
+        let m = package.manifest();
+        let fits = self.here(package).changes.fit(package);
+        (!fits).then(|| {
+            format!(
+                "the project's own changes don't fit `{}` {}",
+                m.id, m.version
+            )
+        })
+    }
+
     fn put(&self, package: &'a Package, draft: &mut Draft<'a>) {
         let id = &package.manifest().id;
-        let mut here = fit::here(package);
-        if let Some(now) = self.project.get(id) {
-            here.changes = now.changes;
-        }
-        draft.view.insert(id, here);
+        draft.view.insert(id, self.here(package));
         draft.put.insert(id, package);
     }
 
@@ -326,10 +352,6 @@ impl<'a> Planner<'a> {
             });
             let problem = if let Some(need) = lacks {
                 Some(fit::what(id, need))
-            } else if now.is_some_and(|now| !now.changes.fit(package)) {
-                Some(format!(
-                    "the project's own changes don't fit `{id}` {version}"
-                ))
             } else {
                 fit::at_odds(package, &draft.view).or_else(|| self.check(package))
             };
@@ -391,8 +413,11 @@ impl<'a> Planner<'a> {
         Ok(steps)
     }
 
-    /// What the command would refuse this package for, whatever the project has.
+    /// What the command would refuse this package for, whatever other skills the project has.
     fn check(&mut self, package: &'a Package) -> Option<String> {
+        if let Some(why) = self.misfit(package) {
+            return Some(why);
+        }
         let m = package.manifest();
         let check = || {
             package

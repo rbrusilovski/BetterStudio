@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Barrier;
 
 use betterstudio_protocol::OperationError;
+use betterstudio_skill_package::{Origin, Pin};
 use betterstudio_skill_store::test_steps::{self, Then};
 use betterstudio_skill_store::{Approvals, Computer, Shelf, State, Store, UNCONFIRMED, What};
 use support::{Make, World, id, make, reason, version, world};
@@ -35,8 +36,13 @@ const CHANGES: [(&str, Change); 9] = [
         s.update(&two, false).map(drop)
     }),
     ("update_from_folder", |s| {
+        let was = Pin {
+            version: version("1.0.0"),
+            sha256: make("gamma", "1.0.0").package().checksum(),
+            from: Origin::Folder,
+        };
         let package = make("gamma", "2.0.0").package();
-        s.update_approved(package, false).map(drop)
+        s.update_approved(package, Some(&was)).map(drop)
     }),
     ("roll_back_two", |s| {
         s.roll_back(&["left", "right"].map(id), false).map(drop)
@@ -368,24 +374,68 @@ fn a_first_lock_file_that_appears_meanwhile_is_left_alone() {
     assert!(refused >= 3);
 }
 
+/// The number of the step of installing `beta` that is right before the swap. The next one, which is
+/// the last, is right after it.
+#[cfg(unix)]
+fn right_before_the_swap() -> usize {
+    let mut steps = 0;
+    loop {
+        let world = before("install");
+        test_steps::at(steps, Then::Do(Box::new(|| {})));
+        world.install("beta").unwrap();
+        if test_steps::clear() {
+            return steps - 2;
+        }
+        steps += 1;
+    }
+}
+
+/// The file with what another program wrote, which the message names.
+#[cfg(unix)]
+fn kept_file(world: &World, err: &OperationError) -> std::path::PathBuf {
+    assert_eq!(reason(err), UNCONFIRMED);
+    assert!(!err.retriable);
+    let (_, kept) = err.message.rsplit_once(" is kept in ").unwrap();
+    assert!(kept.starts_with(".betterstudio"), "{kept}");
+    world.project().join(kept)
+}
+
+/// The other program saves right before the swap and once more right after it. Only one of the two can
+/// be in place. The other is kept, and nobody is told that the file was left as it is.
+#[cfg(unix)]
+#[test]
+fn a_second_save_right_after_the_first_is_kept() {
+    let over: fn(&Path, &str) = |path, text| std::fs::write(path, text).unwrap();
+    let instead: fn(&Path, &str) = |path, text| {
+        let new = path.with_extension("theirs");
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(new, path).unwrap();
+    };
+    let swap = right_before_the_swap();
+    for save in [over, instead] {
+        let world = before("install");
+        let first = world.lock_text().unwrap() + "\n";
+        let second = first.clone() + "\n";
+        let (path, texts) = (world.lock_path(), (first.clone(), second.clone()));
+        let saves = move || {
+            save(&path, &texts.0);
+            let again = move || save(&path, &texts.1);
+            test_steps::at(0, Then::Do(Box::new(again)));
+        };
+        test_steps::at(swap, Then::Do(Box::new(saves)));
+        let err = world.install("beta").unwrap_err();
+        assert!(!test_steps::clear(), "both saves were made");
+        let kept = std::fs::read_to_string(kept_file(&world, &err)).unwrap();
+        assert_eq!((world.lock_text().unwrap(), kept), (first, second));
+        assert!(!err.message.contains("left as it is"), "{err:?}");
+    }
+}
+
 /// The other program takes the lock file away again in the moment that its change would go back. What
 /// it wrote is kept, and the message says where.
 #[cfg(unix)]
 #[test]
 fn a_change_that_cant_go_back_is_kept() {
-    // The last step but one is right before the swap, and the last one right after it.
-    let last = {
-        let mut steps = 0;
-        loop {
-            let world = before("install");
-            test_steps::at(steps, Then::Do(Box::new(|| {})));
-            world.install("beta").unwrap();
-            if test_steps::clear() {
-                break steps - 1;
-            }
-            steps += 1;
-        }
-    };
     let world = before("install");
     let (path, theirs) = (world.lock_path(), world.lock_text().unwrap() + "\n");
     let text = theirs.clone();
@@ -396,13 +446,9 @@ fn a_change_that_cant_go_back_is_kept() {
             Then::Do(Box::new(move || std::fs::remove_file(path).unwrap())),
         );
     };
-    test_steps::at(last - 1, Then::Do(Box::new(swap)));
+    test_steps::at(right_before_the_swap(), Then::Do(Box::new(swap)));
     let err = world.install("beta").unwrap_err();
-    assert_eq!(reason(&err), UNCONFIRMED);
-    assert!(!err.retriable);
-    let (_, kept) = err.message.rsplit_once(" is kept in ").unwrap();
-    assert!(kept.starts_with(".betterstudio"), "{kept}");
-    let kept = world.project().join(kept);
+    let kept = kept_file(&world, &err);
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), theirs);
     // Also by the next change.
     world.install("beta").unwrap();

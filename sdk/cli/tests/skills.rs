@@ -438,6 +438,18 @@ fn a_skill_is_updated_and_rolled_back_and_keeps_the_projects_changes() {
     assert_eq!(output["project_changes"]["notes"], true, "{output}");
     assert_eq!(output["project_changes"]["replaces"], json!([]), "{output}");
 
+    // A wrong name would go unnoticed.
+    let other = changes.with_file_name("Full-Fixture.toml.txt");
+    fs::write(&other, mine).unwrap();
+    for args in [
+        &["skills", "list"][..],
+        &["skills", "inspect", "full-fixture"],
+    ] {
+        let run = world.cli(args);
+        let named = "belong to no skill of this project: `Full-Fixture.toml.txt`";
+        assert!(run.stdout.contains(named), "{run:?}");
+    }
+
     let run = world.cli(&["skills", "rollback", "full-fixture"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(fs::read(world.lock()).unwrap(), old, "byte for byte");

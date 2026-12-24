@@ -527,11 +527,15 @@ pub fn installed(done: &Done, shown: &Done) -> String {
         What::Installed => format!(
             "Installed {which}. Add {LOCK_FILE} to Git, so others get this exact version.\n"
         ),
-        What::Updated => format!(
-            "Updated to {which}. Add {LOCK_FILE} to Git, so others get this exact version. To go back: \
-             `betterstudio skills rollback {}`\n",
-            done.id
-        ),
+        What::Updated => {
+            let back = match done.can_go_back {
+                true => format!(" To go back: `betterstudio skills rollback {}`", done.id),
+                false => String::new(),
+            };
+            format!(
+                "Updated to {which}. Add {LOCK_FILE} to Git, so others get this exact version.{back}\n"
+            )
+        }
         _ => format!(
             "Approved {which}, and its files are on this computer. The project already had it, so \
              {LOCK_FILE} didn't change.\n"

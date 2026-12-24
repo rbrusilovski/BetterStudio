@@ -7,7 +7,7 @@ use betterstudio_protocol::OperationError;
 
 use super::*;
 use crate::computer::Computer;
-use crate::fit::{Fit, Member, Set};
+use crate::fit::{Fit, Member, OwnChanges, Set};
 
 /// The same numbers each time.
 struct Dice(u64);
@@ -74,6 +74,8 @@ fn shelf(dice: &mut Dice) -> Shelf {
     Shelf::with(packages)
 }
 
+static NONE_WAITING: OwnChanges = OwnChanges::new();
+
 /// As the command does.
 fn install(set: &mut Set, shelf: &Shelf, package: &Package) -> Result<(), OperationError> {
     let m = package.manifest();
@@ -85,7 +87,7 @@ fn install(set: &mut Set, shelf: &Shelf, package: &Package) -> Result<(), Operat
     };
     assert!(set.insert(m.id.clone(), member).is_none(), "an update");
     let computer = Computer::default();
-    let done = Fit::new(set, shelf, &computer, Some(&m.id)).newcomer(&m.id);
+    let done = Fit::new(set, &NONE_WAITING, shelf, &computer, Some(&m.id)).newcomer(&m.id);
     if done.is_err() {
         set.remove(&m.id);
     }
@@ -257,7 +259,7 @@ fn every_plan_works_and_without_one_there_is_hardly_a_way() {
         let mut dice = Dice(seed);
         let shelf = shelf(&mut dice);
         let set = project(&mut dice, &shelf, &mut new);
-        let fit = Fit::new(&set, &shelf, &computer, None);
+        let fit = Fit::new(&set, &NONE_WAITING, &shelf, &computer, None);
         for id in set.keys() {
             assert!(fit.offer(id).stops.is_empty(), "{:?}", fit.offer(id));
         }
@@ -266,7 +268,7 @@ fn every_plan_works_and_without_one_there_is_hardly_a_way() {
         merged.extend(set);
         let gone = merged.keys().nth(dice.below(6) as usize).cloned();
         gone.map(|id| merged.remove(&id));
-        let fit = Fit::new(&merged, &shelf, &computer, None);
+        let fit = Fit::new(&merged, &NONE_WAITING, &shelf, &computer, None);
         for (id, member) in &merged {
             let own = |stop: &&OperationError| stop.message.starts_with("it needs the skill ");
             let stops = fit.offer(id).stops;
@@ -317,7 +319,8 @@ fn what_goes_with_an_update_works() {
                 update: vec![package],
                 ..Aim::default()
             };
-            let steps = Planner::new(&fit::view(&before), &shelf, &[], None).way(&aim);
+            let steps =
+                Planner::new(&fit::view(&before), &NONE_WAITING, &shelf, &[], None).way(&aim);
             let Ok(steps) = steps else {
                 none += 1;
                 continue;

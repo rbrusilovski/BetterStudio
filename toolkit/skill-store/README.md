@@ -9,7 +9,7 @@ A project's skills: installs, updates, rolls back and removes them, says how eac
 | Installing one that comes with BetterStudio | `Store::install` | Safe to give an agent: it takes an ID, never a folder |
 | Installing one from a folder | `Store::install_approved` | **Only after a person saw what the package may do and said yes.** Never call it from an operation or an MCP tool |
 | Updating skills that come with BetterStudio | `Store::update` | One or more in one step. The version before stays in the lock file as `previous` |
-| Updating one from a folder | `Store::update_approved` | **Only after a person's yes,** like `install_approved` |
+| Updating one from a folder | `Store::update_approved` | **Only after a person's yes,** like `install_approved`. It takes the version that the person was shown, and is refused if the project has another one by now. Without one it only checks |
 | Going back | `Store::roll_back` | One or more in one step, to `previous`, byte for byte. Refused before anything changes if the earlier version can't be had in full |
 | Removing one | `Store::remove` | Refused while another skill requires it. Skills in a circle don't count for each other, so a circle that Git merged can be undone |
 
@@ -41,7 +41,7 @@ Copies are written first, under names nothing reads, and the lock file is replac
 - A file that another program holds open on Windows is waited for up to 1 s. Then nothing changes, and the message says so.
 - Two changes to one project wait for each other, at most 10 s.
 - If something else, such as Git, changes the lock file during a change, nothing is done and the message says to try again. It is looked at one last time just before it is replaced, and the instant between is covered too:
-  - **On macOS and Linux** the new file and the old one are swapped in one step, and the one that came out is looked at. If it isn't the one we knew, they are swapped back. If even that fails, the other program's file is kept in `.betterstudio/skills/.kept-<uuid>` and the message says where. What is left: being killed between the swap and the look, a program that opened the old file before and writes to it after, and a disk that can't swap, where the file is simply replaced.
+  - **On macOS and Linux** the new file and the old one are swapped in one step, and the one that came out is looked at. If it isn't the one we knew, they are swapped back, and what comes out then has to be ours. If it isn't, because the other program saved once more, or if swapping back fails, what it wrote is kept in `.betterstudio/skills/.kept-<uuid>`, and the message says where and that the file has to be looked at. It says that the lock file "was left as it is" only when that is so. What is left: being killed between the swap and the look, a program that opened the old file before and writes to it after, and a disk that can't swap, where the file is simply replaced.
   - **On Windows** no program can write into a lock file that is there in that instant: its write fails and isn't lost.
   - **A project's first lock file** is put in place in a way that never replaces one, on every system whose disk has hard links.
 - A change in that instant can still be lost on Windows when:

@@ -94,15 +94,18 @@ impl By {
         }
     }
 
+    /// `shown` is what the person said yes to. Without it, this only checks.
     fn run(
         self,
         store: &Store<'_>,
         package: Package,
-        dry_run: bool,
+        shown: Option<&Done>,
     ) -> Result<Done, OperationError> {
         match self {
-            Self::Install => store.install_approved(package, dry_run),
-            Self::Update => store.update_approved(package, dry_run),
+            Self::Install => store.install_approved(package, shown.is_none()),
+            Self::Update => {
+                store.update_approved(package, shown.and_then(|shown| shown.was.as_ref()))
+            }
         }
     }
 }
@@ -151,7 +154,7 @@ fn ask_and_run(
         Approvals::in_home(),
         &computer,
     );
-    let plan = by.run(&store, package.clone(), true).map_err(failure)?;
+    let plan = by.run(&store, package.clone(), None).map_err(failure)?;
     out.human(&skill_text::question(&package, &plan, &computer));
     if dry_run {
         out.human("\nThis was a dry run: nothing was changed.");
@@ -166,7 +169,7 @@ fn ask_and_run(
         });
     }
     // The very package that was shown: the folder isn't read again.
-    let done = by.run(&store, package, false).map_err(failure)?;
+    let done = by.run(&store, package, Some(&plan)).map_err(failure)?;
     out.human(&skill_text::installed(&done, &plan));
     Ok(())
 }

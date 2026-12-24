@@ -251,7 +251,7 @@ fn a_skill_from_a_folder_is_updated_by_a_person_and_rolled_back_by_anyone() {
     // Before the yes, nothing is approved.
     world
         .store()
-        .update_approved(newer.package(), true)
+        .update_approved(newer.package(), None)
         .unwrap();
     assert!(!world.approvals().has(&newer.package().checksum()).unwrap());
     let done = world.update_folder(&newer).unwrap();
@@ -507,6 +507,135 @@ fn the_projects_own_changes_survive_an_update_and_a_rollback() {
         "{done:?}"
     );
     assert_eq!(fs::read(world.changes_path("alpha")).unwrap(), file);
+}
+
+/// A skill that was removed left the project's changes to it. They count before it is there again.
+#[test]
+fn changes_that_wait_for_a_skill_count_for_an_install_and_for_advice() {
+    let one = make("alpha", "1.0.0").facts("Old.\n");
+    let newer = make("alpha", "2.0.0").facts("New.\n");
+    let user = make("user", "1.0.0").needs("alpha", "1.0.0", "3.0.0", false);
+    let world = world(&[&one, &newer, &user]);
+    let first = Some(version("1.0.0"));
+    world.store().install(&id("alpha"), first, false).unwrap();
+    let lock = world.lock_text().unwrap();
+    world.remove("alpha").unwrap();
+    world.change("alpha", &replace(FACTS, &["Old.\n"], "Ours.\n"));
+
+    let err = refused(&world, || world.install("alpha"));
+    assert_eq!(reason(&err), "project_changes");
+    assert!(
+        err.message.contains("`alpha` 2.0.0 can't be installed"),
+        "{err:?}"
+    );
+    // The advice is for the version they fit, though there is a newer one.
+    let err = refused(&world, || world.install("user"));
+    let advised = "`betterstudio skills install alpha --version 1.0.0`";
+    assert!(err.message.ends_with(advised), "{err:?}");
+    world.store().install(&id("alpha"), first, false).unwrap();
+    world.install("user").unwrap();
+    world.open("user").unwrap();
+
+    // If they fit none, no install is advised that would be refused.
+    world.remove("user").unwrap();
+    world.remove("alpha").unwrap();
+    world.change("alpha", &replace(FACTS, &["Other.\n"], "Ours.\n"));
+    let err = refused(&world, || world.install("user"));
+    assert!(!err.message.contains("skills install alpha"), "{err:?}");
+    assert!(
+        err.message.contains("the project's own changes don't fit"),
+        "{err:?}"
+    );
+
+    // Putting back the files of a version that the lock file names isn't refused. It stops then.
+    world.bring(&lock);
+    fs::remove_dir_all(world.copy("alpha")).unwrap();
+    let done = world.install("alpha").unwrap();
+    assert_eq!(done.what, What::PutBack);
+    assert_eq!(reason(&done.stops[0]), "project_changes");
+    assert_eq!(world.lock_text().unwrap(), lock);
+}
+
+/// A file that nothing uses is mentioned, and one with an odd name only counted.
+#[test]
+fn a_wrong_name_for_the_projects_changes_is_mentioned() {
+    let world = world(&[&make("alpha", "1.0.0")]);
+    let said = || {
+        let store = world.store();
+        store.unused_changes(&store.look().unwrap())
+    };
+    world.install("alpha").unwrap();
+    assert_eq!(said(), None);
+    world.change("alpha", "notes = \"Ours.\"\n");
+    let folder = world.project().join("betterstudio.overrides");
+    fs::write(folder.join(".gitkeep"), "").unwrap();
+    assert_eq!(said(), None);
+    fs::write(folder.join("alpha.toml.txt"), "").unwrap();
+    fs::write(folder.join("alfa.toml"), "skill = \"alpha\"").unwrap();
+    let text = said().unwrap();
+    assert!(
+        text.contains("of this project: `alfa.toml`, `alpha.toml.txt`. "),
+        "{text}"
+    );
+    fs::write(folder.join(format!("{SECRET} now.toml")), "").unwrap();
+    let text = said().unwrap();
+    assert!(
+        text.contains("and 1 with other signs in their names"),
+        "{text}"
+    );
+    assert!(!text.contains(SECRET), "{text}");
+    // Also of a skill that isn't in the project any more.
+    world.remove("alpha").unwrap();
+    assert!(said().unwrap().contains("`alpha.toml`,"));
+}
+
+/// The person says yes to one version taking the place of another, and Git brings a third meanwhile.
+#[test]
+fn a_yes_is_only_for_the_version_that_was_shown() {
+    let [one, two] = two("mine");
+    let three = make("mine", "3.0.0");
+    let world = world(&[]);
+    world.install_folder(&one).unwrap();
+    let store = world.store();
+    let shown = store.update_approved(two.package(), None).unwrap().was;
+    world.update_folder(&three).unwrap();
+    let err = refused(&world, || {
+        store.update_approved(two.package(), shown.as_ref())
+    });
+    assert_eq!(reason(&err), "changed_meanwhile");
+    assert!(err.message.contains("3.0.0"), "{err:?}");
+    assert!(!world.approvals().has(&two.package().checksum()).unwrap());
+}
+
+/// Whoever updated isn't told to go back in a way that would be refused.
+#[test]
+fn an_update_says_whether_there_is_a_way_back() {
+    let [one, two] = two("mine");
+    let world = world(&[]);
+    let no_way = |done: &betterstudio_skill_store::Done| {
+        let mut notes = done.notes.iter();
+        notes.any(|note| note.starts_with("Rolling back to 1.0.0 would be refused"))
+    };
+    world.install_folder(&one).unwrap();
+    let done = world.update_folder(&two).unwrap();
+    assert!(done.can_go_back && !no_way(&done), "{done:?}");
+    let done = world.roll_back(&["mine"]).unwrap().remove(0);
+    assert!(!done.can_go_back && !no_way(&done), "{done:?}");
+
+    let page = world.copy("mine").join(FACTS);
+    let good = fs::read(&page).unwrap();
+    fs::write(&page, "Changed.\n").unwrap();
+    let done = world.update_folder(&two).unwrap();
+    assert!(!done.can_go_back && no_way(&done), "{done:?}");
+    refused(&world, || world.roll_back(&["mine"]));
+
+    // The project's own changes can be in the way too.
+    fs::write(&page, good).unwrap();
+    world.roll_back(&["mine"]).unwrap();
+    world.change("mine", &replace(FACTS, &["Newer.\n"], "Ours.\n"));
+    let done = world.update_folder(&two).unwrap();
+    assert!(!done.can_go_back && no_way(&done), "{done:?}");
+    refused(&world, || world.roll_back(&["mine"]));
 }
 
 /// Changes that the other version doesn't fit are never dropped: whoever wants it hears it first.
