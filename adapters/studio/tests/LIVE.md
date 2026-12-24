@@ -298,11 +298,13 @@ Install this version first, from the repo root, or an older one answers:
    - Can you replace the name as the step says, by hand?
    - Can you read "File Path" in the panel while the import window is open?
    - What clears the panel? The steps guess that it is the broom icon.
-   - Which name does Studio fill in for a file whose scene has another name? Any `.glb` exported from a
-     Blender scene that isn't named `Scene` will do. Only open it, close the window and clear the panel.
-9. With the window still open, run the tool again. It must say `nothing_arrived`: a preview is no import.
-   Keep the answer. Then close the import window, and clear the panel as the steps say: closing the
+9. With this file's window still open, run the tool again. It must say `nothing_arrived`: a preview is no
+   import. Keep the answer. Then close the import window, and clear the panel as the steps say: closing the
    window leaves the file there. Nothing was uploaded.
+10. Which name does Studio fill in for a file whose scene has another name? Choose File > Import again, and
+    open any `.glb` that was exported from a Blender scene that isn't named `Scene`. Write the name down,
+    close the window and clear the panel. If a file stays in the panel, here or in 9, don't press "Start
+    Import": close Studio without saving, and look at the panel again before part B. It must be empty.
 
 ### Part B: the real import
 
@@ -322,7 +324,7 @@ Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a
 4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it
    again: is it still whole?
 
-Send back the answers of A6, A9 and B3, what A8 and the look at "MCP Permissions" found, and yes or no for
+Send back the answers of A6, A9 and B3, what A8, A10 and the look at "MCP Permissions" found, and yes or no for
 B4.
 
 ## 8. Clean up and send back

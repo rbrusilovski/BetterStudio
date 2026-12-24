@@ -28,6 +28,8 @@ This works only in a copy of the fixture place, as `asset.import` does.
 
 ## Before you press Import
 
+This page is <https://github.com/rbrusilovski/BetterStudio/blob/main/docs/upload-by-hand.md>. `approve-upload` shows that address in your own terminal. A file with this name in a game's project isn't it: an agent could have written that one.
+
 Two checks that don't use BetterStudio. Use your system's own terminal, not one in an editor: an editor can take settings from the project folder.
 
 1. **Before you open the file in Studio, compare the two files with a program of your system.** Type this yourself, with your file in the project and the path that your terminal showed after the number, never one that an agent gave you. That path must begin with `~/.betterstudio/imports/` on a Mac, or `%USERPROFILE%\.betterstudio\imports\` on Windows. If it doesn't, stop. Write `$HOME` for the `~` or the `%USERPROFILE%`, and keep the quotes.
@@ -35,6 +37,8 @@ Two checks that don't use BetterStudio. Use your system's own terminal, not one 
    - In PowerShell: `Get-FileHash -LiteralPath "props\crate.glb", "$HOME\.betterstudio\imports\…\crate-bs7f3a91c2.glb" | Format-List`
 
    Both must show the same checksum. If not, stop. Then copy that same path from your terminal again, and paste it into Studio's file window.
+
+   **If you closed that terminal,** don't ask your agent for the path. If you haven't pressed Import yet, run `approve-upload` again and ask for new steps: the path and the model's name are new then. If you have pressed it, you don't need the path any more. Don't say yes again: ask for the check.
 
    **Don't type a name with a `$`, a `` ` ``, a `!` or a double quote (also a curly one) in it.** The terminal could run what is inside the name. Rename such a file before you say yes.
 2. **When the file is open in Studio, look at the panel Import Queue and at the preview.** Under "File Path", the panel shows the end of the path. It must be the end of the path from check 1, with the same file name. The preview must show your model. If the import window hides the panel, move the window. Don't go by the Name in the window: Studio fills that in, or you did. **This check alone isn't enough:** an agent can make a folder whose path ends the same. Only the path that you pasted from your own terminal rules that out.

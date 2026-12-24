@@ -115,6 +115,10 @@ const SETTINGS: [Setting; 22] = [
     setting(SHAPE, "Ignore Vertex Colors", "Off", ""),
 ];
 
+/// Where a person finds the checks to do before Import, without asking an agent.
+pub const GUIDE: &str =
+    "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/upload-by-hand.md";
+
 /// Where a person sees which account it goes to. BetterStudio can't see it.
 pub const ACCOUNT: &str = "The account or group that Studio's import window shows as Creator. \
     It starts as the account that is signed in to Studio, which is shown at the top right of Studio. \
@@ -129,7 +133,7 @@ pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
     };
     let steps = [
         format!(
-            "You typed a number in your own terminal to say yes to this file, and the SHA-256 shown there began with {}. If you didn't, or it was another, stop here. Now do check 1 under \"Before you press Import\" in BetterStudio's docs/upload-by-hand.md.",
+            "You typed a number in your own terminal to say yes to this file, and the SHA-256 shown there began with {}. If you didn't, or it was another, stop here. Now do check 1 under \"Before you press Import\" on this page, whose address your own terminal showed too: {GUIDE}",
             &sha256[..12]
         ),
         format!(
@@ -138,11 +142,11 @@ pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
         "Look at the top right of Studio: is that the account the model is to belong to? If not, stop here.".into(),
         "Open the File menu and choose Import.".into(),
         format!(
-            "Copy the path that your own terminal showed after you typed the number, not one from your agent. {open} It must be the same path as this one, or stop here: {file}"
+            "Copy the path that your own terminal showed after you typed the number, not one from your agent. It must be the same as the path at the end of this step, or stop here. {open} If that terminal is gone and you haven't pressed Import yet, stop here too, run `betterstudio asset approve-upload` again, and ask your agent for new steps. The path: {file}"
         ),
         "Studio shows a window with the settings, and a panel named Import Queue. If the panel holds any other file, close the window, clear the panel and go back to step 4. The panel has no button with words for that: it is probably the broom icon at its top left. Hold the pointer on it first, to see whether it says \"Clear queue\". If you can't clear it, stop here. If there is no window with settings, click this file's name in the panel. Never press Start Import in the panel.".into(),
         "Some headings are folded shut at first, such as Rig General, File Transform and File Geometry, and so is the list of meshes next to them. Open them all. Then set everything in `settings`, top to bottom. Studio usually starts with three of them wrong: Name, Upload to Roblox and Anchored. Those under Object General and Object Geometry show when you click a mesh in the list. Skip a setting only if it still isn't there with every heading open. If one is shown that isn't in `settings`, leave it as it is.".into(),
-        "Click the top line of that list again. Look once more at Name, Anchored and Creator, and at warnings in the window. Then do check 2 in docs/upload-by-hand.md: the end of File Path in the panel, and the preview. If anything looks wrong, close the window, clear the panel as in step 6, and stop here: nothing is uploaded yet.".into(),
+        "Click the top line of that list again. Look once more at Name, Anchored and Creator, and at warnings in the window. Then do check 2 on the page from step 1: the end of File Path in the panel, and the preview. If anything looks wrong, close the window, clear the panel as in step 6, and stop here: nothing is uploaded yet.".into(),
         "In the window with the settings, press Import, once. This uploads, and can't be undone.".into(),
         "Wait until Studio says it is done. If it shows an error, don't press Import again: write down what it says. If the file is still in the panel, don't press Start Import there.".into(),
         "Leave the model and its name as they are, and tell your agent that you are done. It runs asset.import_by_hand again with the same input, which checks what arrived.".into(),
