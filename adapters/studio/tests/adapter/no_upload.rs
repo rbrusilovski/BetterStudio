@@ -622,7 +622,14 @@ fn every_program_takes_its_turn_to_start() {
     let without = |code: &str| {
         let all = [".spawn()", ".output()", ".status()"].map(|start| code.matches(start).count());
         let turns = (code.split("one_at_a_time(|| ").skip(1))
-            .filter(|rest| rest.split(')').next().unwrap().ends_with(".spawn("))
+            .filter(|rest| match rest.strip_prefix('{') {
+                // More than one thing in the turn: the start is the last of them.
+                Some(rest) => {
+                    let block = rest.split("})").next().unwrap();
+                    block.trim_end().ends_with(".spawn()")
+                }
+                None => rest.split(')').next().unwrap().ends_with(".spawn("),
+            })
             .count();
         all.iter().sum::<usize>() - turns
     };
