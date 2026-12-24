@@ -20,11 +20,11 @@ A sandbox has to come with the system, need no install and no administrator, ask
 4. **Windows: a less privileged AppContainer** ([the trial's](../../core/tests/support/sandbox/windows.rs)). *Waits for question A.*
    - **Two capabilities:** `registryRead`, or Blender doesn't start, and `lpacCom`, or it takes a second longer.
    - **It may start no program.**
-   - **It gets a window station of its own,** which is what holds desktops. A desktop of its own wasn't enough: from there Blender could open the person's, read the titles of its windows and see the screen. From its own station, Windows refused it the person's.
+   - **It gets a window station of its own,** which is what holds desktops. A desktop of its own wasn't enough: from there Blender could open the person's, read the titles of its windows and see the screen. From its own station, Windows refused it the person's. All runs share that station, each on a desktop of its own. Whether two runs can see something of each other there, such as a clipboard, wasn't tried.
    - **Each run has its own,** with a random name, and its folder is opened to that name only. That should keep two runs apart, but no run in a sandbox has tried to open another's folder yet.
    - **It needs a profile,** a folder in the person's AppData and a few registry keys. Blender's own temporary folder is in it. BetterStudio deletes it after the run, from outside, and the next run clears what a killed daemon left.
    - **Rust's `Command` can't start it.** BetterStudio starts Blender with `CreateProcessW` and names the three handles it gets, so Blender inherits no other.
-   - **A Blender outside Program Files doesn't start in it.** BetterStudio changes no permission on Blender's folder. It refuses, and says to install Blender in the usual place.
+   - **A Blender outside Program Files didn't start in it.** One folder was tried. BetterStudio changes no permission on Blender's folder. It refuses, and says to install Blender in the usual place.
 5. **Attempts are judged from outside.** The test looks at the planted files, listeners and programs. What the script says counts only when it brings back a secret. Without a sandbox every attempt has to work, so a sandbox that does nothing can't pass.
 6. **"On" means what was checked.** Each run tries one forbidden read, write and connection before it opens the file. That catches a sandbox that has stopped working, not every weakening: our first macOS profile passed those three and still gave away another program's arguments. So on macOS the check also asks about another program, and the whole test runs again on GitHub when this code changes, and on a person's computer after a big system update.
 7. **No sandbox is switched on before pull request 2.** Until BetterStudio reads a run's folder safely, a link left there would lead it to a private file, past any sandbox.
@@ -35,7 +35,7 @@ A sandbox has to come with the system, need no install and no administrator, ask
 In the trial, files in the home folder, the project, the temporary folder and another drive were closed, and so were the network, the clipboard, saved passwords and other programs. These stay open:
 - most of `C:\Windows` and of both Program Files folders: which programs are installed, and anything they keep beside themselves;
 - most of the computer's part of the registry, and a few keys of the person's;
-- asking Windows' own services. The two known for starting programs, the management service and the task scheduler, answer "access denied". The others weren't tried.
+- asking Windows' own services. Two that can start programs, the management service and the task scheduler, answer "access denied". Some of the others can start programs too, and none of those was tried.
 
 With no network, what it reads can only leave inside Blender's answer. The list isn't complete: we looked at files on `C:` two folders down, and at the top of the registry.
 
@@ -65,5 +65,6 @@ This list isn't complete either. For example, nothing in the trial looked for ot
 
 - A new Blender, macOS or Windows can need another allowance, and until then its runs are refused. `.github/workflows/blender.yml` tries both Blenders whenever this code changes.
 - A person with Blender outside Program Files has to move it.
+- On Windows, Blender is also refused while another of the person's programs holds that hidden window station with narrower rights.
 - **It doesn't stop a false answer.** A broken Blender can still lie, or fill the disk.
 - **Not proven yet:** Windows 10 Home and Tay's own PC, macOS 27 on Rik's Mac, eight runs at once, and a killed daemon. GitHub's computers can't show the first two. If a trial there fails, the rule for that system comes back here.

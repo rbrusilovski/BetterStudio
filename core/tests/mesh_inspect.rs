@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime};
 
 use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
@@ -1505,6 +1505,18 @@ fn a_file_without_a_scene_of_its_own_gets_no_made_up_one() {
 /// A project with the files `support/mesh_files.py` makes.
 fn real_world() -> World {
     let program = real_blender();
+    // On a new computer, Blender's first start fills a list of its own assets. Several first starts at once can
+    // clash over it, and then one doesn't find what Shade Auto Smooth needs.
+    static FILLED: Once = Once::new();
+    FILLED.call_once(|| {
+        let smooth = "import bpy; bpy.ops.object.shade_auto_smooth()";
+        let filled = Command::new(&program)
+            .args(["--background", "--factory-startup"])
+            .args(["--python-exit-code", "1", "--python-expr", smooth])
+            .output()
+            .unwrap();
+        assert!(filled.status.success(), "{filled:?}");
+    });
     let world = World::new(Some(&program));
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/mesh_files.py");
     let made = Command::new(&program)

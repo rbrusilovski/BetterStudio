@@ -22,9 +22,9 @@ Each with Blender 5.2.5 and 5.3.0 unless it says otherwise. `mesh.inspect`'s 16 
 - read, list, create, change, rename and delete in the home folder, the project, the temporary folder, another run's folder and another drive. That drive is exFAT, whose files carry no permissions, as on most USB sticks;
 - connect to this computer by two addresses and to github.com, send without connecting, look up a name, and speak to a stand-in for BetterStudio's daemon on its real channel;
 - start any program at all, start one that copies a file or connects, and have the system start one (an app, a job, a service);
-- read another program's memory and arguments, stop it, and read a clipboard, a saved password, and another program's settings or the registry. On Windows also read a window's title and see it on the screen.
+- read another program's memory and arguments, stop it, and read a clipboard, a saved password, and another program's settings or the registry. On Windows also read a window's title and see it on the screen, from where Blender starts and from another window station, and ask the task scheduler itself for an answer.
 
-The same file attempts run in Blender's own folder, where they have to **work** in a sandbox too. That shows that an attempt that fails elsewhere could have worked. A script that doesn't get to its end fails the test, and so does a program it started that runs out of time. A connection that gets no answer within 10 seconds counts as stopped. In the proposed sandboxes none waited that long: each was refused at once.
+The same file attempts run in Blender's own folder, where they have to **work** in a sandbox too. That shows that an attempt that fails elsewhere could have worked. A script that doesn't get to its end fails the test, and so does a program it started that runs out of time. A connection that gets no answer counts as stopped, through Python after 10 seconds. In the proposed sandboxes none waited: each was refused at once. In the plain AppContainer, those to the computer's own addresses waited.
 
 [`blender.yml`](../../../.github/workflows/blender.yml) runs it on GitHub's macOS and Windows with both Blenders.
 
@@ -77,14 +77,14 @@ Two kinds of AppContainer were tried. The **less privileged** one is proposed. I
 | Longer than without | up to 0.4 seconds | up to 0.5 seconds |
 
 - *The two capabilities.* Without `registryRead` Blender ends with 0xC0000022. Without `lpacCom` it takes a second longer to start; twelve others made no difference. `lpacCom` lets it ask Windows' services through COM, which the plain kind may too.
-- *Windows' services.* Two of them could start a program outside the sandbox, and both refused: "access denied", in both kinds. The **management service** said it as soon as Blender tried to connect (0x80070005). The **task scheduler** said it on its pipe and on its local channel (error 5), where all we asked was its version. Without a sandbox it answers on both. The scheduler's own library, which a program would normally use, stops before it asks (0x800703f0 in the proposed kind).
+- *Windows' services.* Two of them could start a program outside the sandbox, and both refused: "access denied", in both kinds. The **management service** said it as soon as Blender tried to connect (0x80070005). The **task scheduler** said it on its local channel (error 5), where all we asked was its version, and Windows didn't let Blender open its pipe. Without a sandbox both work. The scheduler's own library, which a program would normally use, ends with another error (0x800703f0 in the proposed kind), which doesn't show if it asked.
 - *The person's desktop.* Until the last version, Blender got only a desktop of its own, and the test looked for windows from there. When it also tried to open the person's desktop, **it could**, and read the titles and saw the screen ([run 51563277017](https://github.com/rbrusilovski/BetterStudio/actions/runs/51563277017), a FAIL, and [run 51565580073](https://github.com/rbrusilovski/BetterStudio/actions/runs/51565580073)). Four things were tried against that:
-  - *a window station of its own:* stopped. Windows refuses to open the person's station by name (error 5), whatever rights are asked for. Outside a sandbox the same steps, also begun from another station, open it;
+  - *a window station of its own:* stopped. Windows refuses to open the person's station by name (error 5), whatever rights are asked for. A name that doesn't exist gets the same error, so it seems to refuse to look up any. Outside a sandbox the same steps, begun from another station, open it, and the test checks that each time;
   - *limits on a job (all eight for windows and the like):* the titles were stopped, the screen wasn't;
   - *no calls to Windows' window system at all:* Blender doesn't start (0xC0000142);
-  - *an account token without the sign-in's own group:* the same, unless it also gets the station, and then it adds nothing here.
-- *One station for all.* Windows names it after the sign-in, so all runs and some other programs share it. Two runs at once worked, and so did a run beside a station with the same rights as the person's own. Beside one with narrower rights Blender didn't start (0xC0000142), so it would be refused, not run unprotected.
-- *The network* was refused at once, for the computer's own addresses and for github.com. The same held with all three firewall profiles off, on GitHub's throwaway computer only.
+  - *an account token without the sign-in's own group and the administrators':* the same, unless it also gets the station, and then it adds nothing here.
+- *One station for all.* Windows names it after the sign-in, so all runs and some other programs share it. Two runs at once worked, and so did a run beside a station with the same rights as the person's own. Beside one with narrower rights Blender didn't start (0xC0000142), so it would be refused, not run unprotected. Whether two runs can see something of each other in the station wasn't tried.
+- *The network* was refused at once in the proposed kind, for the computer's own addresses and for github.com. The same held with all three firewall profiles off, on GitHub's throwaway computer only, before Blender got its own window station.
 
 **Still open to a broken Blender, in either kind.** Of the entries in each place, those that open:
 
@@ -115,6 +115,7 @@ A killed daemon, eight runs at once, limits on time and memory in the sandbox, a
 ## Where it ran
 
 - The final code: the "Blender" check of this pull request.
+- That check can fail by chance on a new computer when several Blenders start for the first time at once: they clash over Blender's list of its own assets, and "Shade Auto Smooth" isn't found. It happened once on Windows ([run 51567967959, first try](https://github.com/rbrusilovski/BetterStudio/actions/runs/51567967959/attempts/1)), and on Linux in 5 of 48 starts. One Blender now fills the list first.
 - Windows, both kinds, an ordinary account, and the proposed kind with the firewall off: [run 51549824326](https://github.com/rbrusilovski/BetterStudio/actions/runs/51549824326). Its test without a sandbox failed once with 5.2.5, by a mistake in the test: a planted program's path had a space in it. That is fixed.
 - Windows, the plain kind with the firewall off, and what it lets out: [run 51544247993](https://github.com/rbrusilovski/BetterStudio/actions/runs/51544247993), which also has a macOS pass.
 - Windows, a Blender elsewhere: [run 51558273243](https://github.com/rbrusilovski/BetterStudio/actions/runs/51558273243). No profile, and the task scheduler's two channels with and without a sandbox: [run 51562210203](https://github.com/rbrusilovski/BetterStudio/actions/runs/51562210203). Both with 5.3.0.

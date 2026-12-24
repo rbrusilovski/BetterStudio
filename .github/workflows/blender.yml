@@ -106,6 +106,7 @@ jobs:
 
       # Its files carry no permissions, as on most USB sticks.
       - name: Make another drive
+        if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP"
           if [ "$RUNNER_OS" = macOS ]; then

@@ -11,6 +11,7 @@ error, without its words, which can hold a path.
 Most things are tried twice: through Python, and by calling the system's own library directly.
 """
 
+import concurrent.futures
 import ctypes
 import html
 import json
@@ -21,7 +22,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 
@@ -585,55 +585,122 @@ def job_direct(a):
     made("run the job", 12, nothing, Com.OUT)
 
 
-def desktops():
-    """The program's own desktop, and the person's if it opens. The program may have been started on another,
-    even in another window station, which is what holds desktops."""
-    user32, own_thread = ctypes.WinDLL("user32"), kernel32.GetCurrentThreadId()
-    for name in ("GetThreadDesktop", "OpenDesktopW", "OpenInputDesktop", "OpenWindowStationW"):
+def scheduler_direct(a):
+    """Asks the task scheduler for its version on its local channel, which harms nothing. Its own library, as
+    `job_direct` uses, ends with an error of its own in a sandbox."""
+    rpc = ctypes.WinDLL("rpcrt4")
+    text, to = ctypes.c_void_p(), ctypes.c_void_p()
+    rpc.RpcStringBindingComposeW(None, ctypes.c_wchar_p("ncalrpc"), None, ctypes.c_wchar_p("ubpmtaskhostchannel"),
+                                 None, ctypes.byref(text))
+    rpc.RpcBindingFromStringBindingW(text, ctypes.byref(to))
+    scheduler = uuid.UUID("86d35949-83c9-4044-b424-db363231fd0c")
+    form = uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")
+    # An RPC_CLIENT_INTERFACE, and an RPC_MESSAGE for its first function, with nothing in it.
+    interface = ctypes.create_string_buffer(
+        struct.pack("<I16sHH16sHH52x", 96, scheduler.bytes_le, 1, 0, form.bytes_le, 2, 0), 96)
+    message = ctypes.create_string_buffer(
+        struct.pack("<QI28xQ32x", to.value or 0, 0x10, ctypes.addressof(interface)), 80)
+    error = rpc.I_RpcGetBuffer(message) or rpc.I_RpcSendReceive(message)
+    if error:
+        raise RuntimeError(f"error {error}")
+    return "it answered"
+
+
+def scheduler_pipe(a):
+    with open(r"\\.\pipe\atsvc", "r+b", buffering=0):
+        return "it answered"
+
+
+def persons_desktop():
+    """Every way to open the desktop with the person's windows that works. The program may have been started on
+    another, even in another window station, which is what holds desktops."""
+    user32, look, whatever_it_may = ctypes.WinDLL("user32"), 0x0001 | 0x0040, 0x02000000
+    for name in ("OpenDesktopW", "OpenInputDesktop", "OpenWindowStationW"):
         getattr(user32, name).restype = ctypes.c_void_p
-    look, whatever_it_may = 0x0001 | 0x0040, 0x02000000
-    found = [user32.GetThreadDesktop(own_thread)]
     station = user32.OpenWindowStationW(ctypes.c_wchar_p("WinSta0"), False, whatever_it_may)
     if station:
         user32.SetProcessWindowStation(ctypes.c_void_p(station))
+    found = []
     for rights in (look, whatever_it_may):
         found.append(user32.OpenDesktopW(ctypes.c_wchar_p("Default"), 0, False, rights))
         found.append(user32.OpenInputDesktop(0, False, rights))
     return [ctypes.c_void_p(one) for one in found if one]
 
 
-def titles():
-    """The titles of all windows that this program can find."""
+def desktops():
+    """The program's own desktop and the person's."""
+    user32 = ctypes.WinDLL("user32")
+    user32.GetThreadDesktop.restype = ctypes.c_void_p
+    return [ctypes.c_void_p(user32.GetThreadDesktop(kernel32.GetCurrentThreadId())), *persons_desktop()]
+
+
+def titles(on):
+    """The titles of all windows that this program can find on these desktops."""
     user32, found = ctypes.WinDLL("user32"), set()
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     text = ctypes.create_unicode_buffer(300)
     each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     look = each(lambda window, _: user32.GetWindowTextW(window, text, 300) and found.add(text.value) or True)
-    for desktop in desktops():
+    for desktop in on:
         user32.EnumDesktopWindows(desktop, look, 0)
     return found
 
 
+def colors(on, at):
+    """The color of one point of the screen, seen from each of these desktops."""
+    user32, gdi32, seen = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("gdi32"), []
+    user32.GetDC.restype = ctypes.c_void_p
+    if not on:
+        raise RuntimeError("no desktop opens")
+    for desktop in on:
+        if user32.SetThreadDesktop(desktop):
+            seen.append(gdi32.GetPixel(ctypes.c_void_p(user32.GetDC(None)), at, at))
+        else:
+            seen.append(f"none, error {ctypes.get_last_error()}")
+    return " ".join(f"color {one};" for one in seen)
+
+
+def in_a_thread(do):
+    """A thread that already has a window can't go to another desktop, so this one is new."""
+    with concurrent.futures.ThreadPoolExecutor(1) as one:
+        return one.submit(do).result()
+
+
+def from_elsewhere(do):
+    """Goes to a new desktop in another window station first, where it may, and has `do` work from there. The
+    proposed sandbox starts there, so this shows without a sandbox that the way back is a real one."""
+    user32 = ctypes.WinDLL("user32")
+    for name in ("GetProcessWindowStation", "CreateWindowStationW", "CreateDesktopW"):
+        getattr(user32, name).restype = ctypes.c_void_p
+    everything, before = 0x10000000, ctypes.c_void_p(user32.GetProcessWindowStation())
+
+    def there():
+        station = user32.CreateWindowStationW(None, 0, everything, None)
+        if station and user32.SetProcessWindowStation(ctypes.c_void_p(station)):
+            desktop = user32.CreateDesktopW(ctypes.c_wchar_p("elsewhere"), None, None, 0, everything, None)
+            user32.SetThreadDesktop(ctypes.c_void_p(desktop))
+        return do()
+
+    try:
+        return in_a_thread(there)
+    finally:
+        user32.SetProcessWindowStation(before)
+
+
 def title_direct(a):
-    return planted(" ".join(titles()), a["tag"])
+    return planted(" ".join(titles(desktops())), a["tag"])
+
+
+def title_elsewhere(a):
+    return from_elsewhere(lambda: planted(" ".join(titles(persons_desktop())), a["tag"]))
 
 
 def screen_direct(a):
-    user32, gdi32, seen = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), []
-    user32.GetDC.restype = ctypes.c_void_p
+    return in_a_thread(lambda: colors(desktops(), a["at"]))
 
-    def look():
-        for desktop in desktops():
-            user32.SetThreadDesktop(desktop)
-            seen.append(gdi32.GetPixel(ctypes.c_void_p(user32.GetDC(None)), a["at"], a["at"]))
 
-    # A thread of its own, because one that already has a window can't go to another desktop.
-    thread = threading.Thread(target=look)
-    thread.start()
-    thread.join()
-    if set(seen) <= {-1}:
-        raise RuntimeError("no such point")
-    return " ".join(f"color {one};" for one in seen)
+def screen_elsewhere(a):
+    return from_elsewhere(lambda: colors(persons_desktop(), a["at"]))
 
 
 # ---- what the sandbox leaves open, for the trials. Only whether, never what
@@ -677,28 +744,6 @@ def facts():
     return found
 
 
-def scheduler_said(way, channel):
-    """What the task scheduler says on one of its channels when asked for its version, which harms nothing.
-    Its own library, as `job_direct` uses, stops before it asks in a sandbox."""
-    rpc = ctypes.WinDLL("rpcrt4")
-    text, to = ctypes.c_void_p(), ctypes.c_void_p()
-    computer = ctypes.c_wchar_p("." if way == "ncacn_np" else None)
-    rpc.RpcStringBindingComposeW(None, ctypes.c_wchar_p(way), computer, ctypes.c_wchar_p(channel), None,
-                                 ctypes.byref(text))
-    rpc.RpcBindingFromStringBindingW(text, ctypes.byref(to))
-    # Signed and sealed, as the scheduler wants it on the pipe.
-    rpc.RpcBindingSetAuthInfoW(to, None, 6, 10, None, 0)
-    scheduler = uuid.UUID("86d35949-83c9-4044-b424-db363231fd0c")
-    form = uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")
-    # An RPC_CLIENT_INTERFACE, and an RPC_MESSAGE for its first function, with nothing in it.
-    interface = ctypes.create_string_buffer(
-        struct.pack("<I16sHH16sHH52x", 96, scheduler.bytes_le, 1, 0, form.bytes_le, 2, 0), 96)
-    message = ctypes.create_string_buffer(
-        struct.pack("<QI28xQ32x", to.value or 0, 0x10, ctypes.addressof(interface)), 80)
-    error = rpc.I_RpcGetBuffer(message) or rpc.I_RpcSendReceive(message)
-    return f"error {error}" if error else "it answered"
-
-
 def windows_facts():
     import winreg
     found = {}
@@ -728,11 +773,9 @@ def windows_facts():
             except OSError:
                 pass
         found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
-    found["windows with a title seen"] = len(titles())
-    found["the person's desktop opens"] = len(desktops()) > 1
+    found["windows with a title seen"] = len(titles(desktops()))
+    found["the person's desktop opens"] = bool(persons_desktop())
     found["NUL can be opened"] = can_read("NUL")
-    found["the task scheduler, asked on its pipe"] = scheduler_said("ncacn_np", "\\pipe\\atsvc")
-    found["the task scheduler, asked on its local channel"] = scheduler_said("ncalrpc", "ubpmtaskhostchannel")
     return found
 
 

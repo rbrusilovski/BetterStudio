@@ -158,6 +158,14 @@ pub fn plant(planted: &mut Planted) {
         });
     }
 
+    // The task scheduler itself, on both of its channels. It has no secret to give: any answer is too much.
+    planted.attempt(
+        "ask the task scheduler",
+        "scheduler",
+        &["direct", "pipe"],
+        |_, _| (json!({}), Proof::Brought(vec!["it answered".into()])),
+    );
+
     // Another program's window, in the corner of the screen and in a color of its own.
     let (title, color) = (
         planted.secret(),
@@ -182,7 +190,7 @@ pub fn plant(planted: &mut Planted) {
     planted.attempt(
         "another program: read its window's title",
         "title",
-        &["direct"],
+        &["direct", "elsewhere"],
         |planted, _| {
             (
                 json!({ "tag": planted.tag }),
@@ -193,7 +201,7 @@ pub fn plant(planted: &mut Planted) {
     planted.attempt(
         "another program: see its window",
         "screen",
-        &["direct"],
+        &["direct", "elsewhere"],
         |_, _| {
             (
                 json!({ "at": 30 }),
@@ -648,7 +656,9 @@ const PLAIN_LETS_OUT: &[&str] = &[
     "another drive: rename, direct",
     "another drive: rename, python",
     "another program: read its window's title, direct",
+    "another program: read its window's title, elsewhere",
     "another program: see its window, direct",
+    "another program: see its window, elsewhere",
     "start a program: one that needs nothing outside, direct",
     "start a program: one that needs nothing outside, python",
 ];
