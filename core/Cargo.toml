@@ -73,14 +73,10 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# The trial of an AppContainer around Blender (`tests/blender_sandbox.rs`, roadmap 2I). The crate is
-# already a dependency; no build that ships gets these parts of it.
+# What the tests of the sandbox around Blender plant and look at (`tests/blender_sandbox.rs`, roadmap
+# 2I). The crate is already a dependency.
 windows-sys = { workspace = true, features = [
-    "Win32_Graphics_Gdi",
-    "Win32_Security_Isolation",
-    "Win32_System_Console",
     "Win32_System_StationsAndDesktops",
-    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 
