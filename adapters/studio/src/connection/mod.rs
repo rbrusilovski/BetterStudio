@@ -614,6 +614,17 @@ impl Connection {
         self.call_as(None, tool, arguments).await
     }
 
+    /// [`Self::call`], for whoever may drop it halfway and needs to know then whether Studio may
+    /// have it: `sent` is set just before the call itself goes out.
+    pub(crate) async fn call_noting(
+        &self,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+        sent: &AtomicBool,
+    ) -> Result<Answer, CallError> {
+        self.call_with(None, tool, arguments, Some(sent)).await
+    }
+
     /// [`Self::call`], for whoever `held` the Studio, or else beside everyone's calls.
     ///
     /// For a server process that has just started, a "No Roblox Studio instances are connected"
@@ -631,6 +642,17 @@ impl Connection {
         tool: StudioTool,
         arguments: Map<String, Value>,
     ) -> Result<Answer, CallError> {
+        self.call_with(held, tool, arguments, None).await
+    }
+
+    /// [`Self::call_as`] and [`Self::call_noting`].
+    async fn call_with(
+        &self,
+        held: Option<&Held<'_>>,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+        sent: Option<&AtomicBool>,
+    ) -> Result<Answer, CallError> {
         let studio_id = arguments
             .get("studio_id")
             .and_then(Value::as_str)
@@ -641,9 +663,10 @@ impl Connection {
         loop {
             // On the heap, with starting a server in [`Self::ensure`]: an operation holds many calls,
             // and a debug build moves each of them over the stack more than once.
-            let sent = Box::pin(self.send(held, tool, &arguments, sid, waited_on.as_ref())).await?;
+            let send = self.send(held, tool, &arguments, sid, waited_on.as_ref(), sent);
+            let outcome = Box::pin(send).await?;
             let sid = sid.unwrap_or_default();
-            let (process, answer) = match sent {
+            let (process, answer) = match outcome {
                 Sent::NotAttached(process) => (process, None),
                 Sent::Answered(answer) => {
                     let waited = |on: &Arc<Process>| Arc::ptr_eq(on, &answer.process);
@@ -709,7 +732,7 @@ impl Connection {
             .map(|end| end.checked_sub(self.config.min_call_time).unwrap_or(end));
         loop {
             let tool = StudioTool::ListRobloxStudios;
-            let answer = match self.send(None, tool, &Map::new(), None, None).await {
+            let answer = match self.send(None, tool, &Map::new(), None, None, None).await {
                 Ok(Sent::Answered(answer)) => answer,
                 Err(e) if given_up_for(&e) => return Err(e),
                 Ok(Sent::NotAttached(_)) | Err(_) => return Ok(None),
@@ -751,6 +774,7 @@ impl Connection {
         arguments: &Map<String, Value>,
         studio_id: Option<&str>,
         waited_on: Option<&Arc<Process>>,
+        sent: Option<&AtomicBool>,
     ) -> Result<Sent, CallError> {
         let stage = Stage::Call(tool);
         let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments.clone());
@@ -784,6 +808,9 @@ impl Connection {
         let pid = slot.as_ref().and_then(|live| live.pid);
         drop(slot);
         let cap = self.time_for(self.config.call_timeout, stage)?;
+        if let Some(sent) = sent {
+            sent.store(true, Ordering::SeqCst);
+        }
         #[cfg(feature = "test-support")]
         if let Some(after) = self.hooks.take(tool) {
             let report = test_hooks_cut(&self.hooks, &peer, tool, params, after).await;

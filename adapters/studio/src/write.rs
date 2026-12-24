@@ -47,6 +47,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, Operation, OperationError,
@@ -57,7 +58,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::StudioAdapter;
 use crate::agent::{Arrival, Told};
 use crate::connection::{CallError, Stage, deadline};
 use crate::contract::Feature;
@@ -68,6 +68,7 @@ use crate::read::{Inspected, LOOKS, check_text, instance_resource};
 use crate::recover::{Found, RecoveryState, Target};
 use crate::revisions::{InDoubt, InstanceKey, LostReason, Revisions, SentProperty, WriteBlocked};
 use crate::tools::StudioTool;
+use crate::{SEND_AFTER_STOP, StudioAdapter, TIME_AFTER_STOP};
 
 /// The most properties one write may set.
 pub const MAX_PROPERTIES: usize = 64;
@@ -1012,17 +1013,31 @@ impl StudioAdapter {
             end.checked_sub(self.connection().config().recovery_budget)
                 .unwrap_or(end)
         });
-        let contract = match in_phase(send_end, self.connection().contract()).await {
+        // A stopping daemon still sends an edit that passes its checks soon, and answers it (decision
+        // 0006 rule 5).
+        let contract = async {
+            let contract = in_phase(send_end, self.connection().contract()).await;
+            contract.map_err(|e| errors::from_call_error(&e))
+        };
+        let not_sent = async {
+            self.stopping_for(SEND_AFTER_STOP).await;
+            Err(errors::edit_not_sent(sid))
+        };
+        let contract = match self.unless(not_sent, contract).await {
             Ok(c) => c,
-            Err(e) => return draft.fail(errors::from_call_error(&e)),
+            Err(e) => return draft.fail(e),
         };
         if !contract.allows(Feature::SetProperties) {
             return draft.fail(errors::feature_off(Feature::SetProperties, &contract));
         }
 
         // Is the instance at the path still the one that was read, with the read's values?
-        let look = self.look_for_write(sid, &tracked.path, &key);
-        let (now, looked_at) = in_phase(send_end, look).await;
+        let look = in_phase(send_end, self.look_for_write(sid, &tracked.path, &key));
+        let not_sent = async {
+            self.stopping_for(SEND_AFTER_STOP).await;
+            (Err(errors::edit_not_sent(sid)), self.revisions().mark())
+        };
+        let (now, looked_at) = self.unless(not_sent, look).await;
 
         // What the check before sending found: the instance replaced, or a written property
         // changed. Decision 0011 rule 9: the baseline (and its history) is dropped only if the
@@ -1211,15 +1226,27 @@ impl StudioAdapter {
             class: &tracked.class,
             steps: &params.steps,
         };
-        let answer = match in_phase(send_end, self.connection().call(tool, args)).await {
-            Ok(answer) => answer,
-            Err(e) => {
-                let error = errors::from_call_error(&e);
-                if maybe_sent(tool, &e) {
-                    return self.cut_off(draft, &target, &key, &subject, error).await;
-                }
-                return draft.fail(error);
+        // Whether it went out: a server that went away since the checks is started anew first.
+        let sent = AtomicBool::new(false);
+        let send = async {
+            let call = self.connection().call_noting(tool, args, &sent);
+            let answer = in_phase(send_end, call).await;
+            answer.map_err(|e| (errors::from_call_error(&e), maybe_sent(tool, &e)))
+        };
+        let unanswered = async {
+            self.stopping_for(TIME_AFTER_STOP).await;
+            if sent.load(Ordering::SeqCst) {
+                Err((errors::edit_cut_short(sid), true))
+            } else {
+                Err((errors::edit_not_sent(sid), false))
             }
+        };
+        let answer = match self.unless(unanswered, send).await {
+            Ok(answer) => answer,
+            Err((error, true)) => {
+                return self.cut_off(draft, &target, &key, &subject, error).await;
+            }
+            Err((error, false)) => return draft.fail(error),
         };
         let cx = ReplyContext {
             studio_id: Some(sid),
@@ -1333,7 +1360,15 @@ impl StudioAdapter {
 
         // An independent readback: what it confirms is verified (0005 R7, 0007 rule 11).
         let mut readback_baseline = None;
-        let (back, mark) = self.look_for_write(sid, &now.path, &key).await;
+        let cut_short = async {
+            self.stopping_for(TIME_AFTER_STOP).await;
+            (
+                Err(errors::read_cut_short(Some(sid))),
+                self.revisions().mark(),
+            )
+        };
+        let look = self.look_for_write(sid, &now.path, &key);
+        let (back, mark) = self.unless(cut_short, look).await;
         match back {
             Ok(back) if back.unique_id.as_deref() == Some(uid.as_str()) => {
                 for (i, step) in steps.iter().enumerate() {

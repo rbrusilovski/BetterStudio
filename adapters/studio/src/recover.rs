@@ -10,16 +10,17 @@
 //! 4's allowlist, and never sends the write again. It only looks; `write.rs` decides what the
 //! result says.
 
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
-use crate::StudioAdapter;
 use crate::connection::deadline;
 use crate::contract::ToolStatus;
 use crate::errors::ReplyKind;
 use crate::luau::{self, Step};
 use crate::tools::StudioTool;
+use crate::{StudioAdapter, TIME_AFTER_STOP};
 
 /// How the recovery ended (decision 0010 rule 13's `details.recovery.state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,28 +131,55 @@ fn failure_reason(e: &betterstudio_protocol::OperationError) -> &'static str {
     }
 }
 
+/// A readback that found nothing, and why.
+fn not_attempted(reason: &'static str) -> Readback {
+    Readback {
+        state: RecoveryState::NotAttempted,
+        reason: Some(reason),
+        server_restarted: false,
+        readback_ms: None,
+        seen: None,
+    }
+}
+
+/// The first readback, when there was no time for the second: what it found stands.
+fn out_of_time(first: Readback) -> Readback {
+    Readback {
+        reason: Some("deadline"),
+        ..first
+    }
+}
+
 impl StudioAdapter {
     /// Reads `target` back after its write was cut off, within the recovery budget (or the
-    /// current phase, if that ends sooner). Call it with the instance already in doubt: a
-    /// readback that finds its Studio gone drops the Studio, moving the record to the lost list.
+    /// current phase, or the time a stopping daemon has, if that ends sooner). Call it with the
+    /// instance already in doubt: a readback that finds its Studio gone drops the Studio, moving
+    /// the record to the lost list.
     pub(crate) async fn recovery_readback(&self, target: &Target<'_>) -> Readback {
         let config = self.connection().config();
         let end = Instant::now() + config.recovery_budget;
         let starts = self.connection().starts();
-        let mut back = deadline::within(end, self.readback_in_budget(target)).await;
+        let first = OnceLock::new();
+        let readback = deadline::within(end, self.readback_in_budget(target, &first));
+        let no_time = async {
+            self.stopping_for(TIME_AFTER_STOP).await;
+            match first.get().cloned() {
+                Some(first) => out_of_time(first),
+                None => not_attempted("deadline"),
+            }
+        };
+        let mut back = self.unless(no_time, readback).await;
         back.server_restarted = self.connection().starts() > starts;
         back
     }
 
-    async fn readback_in_budget(&self, target: &Target<'_>) -> Readback {
+    /// `first` gets what the first readback found when there is a second one to come.
+    async fn readback_in_budget(
+        &self,
+        target: &Target<'_>,
+        first: &OnceLock<Readback>,
+    ) -> Readback {
         let config = self.connection().config();
-        let not_attempted = |reason| Readback {
-            state: RecoveryState::NotAttempted,
-            reason: Some(reason),
-            server_restarted: false,
-            readback_ms: None,
-            seen: None,
-        };
         // 1. The next call: a new server if the old one is gone, and the contract check.
         let contract = match self.connection().contract().await {
             Ok(contract) => contract,
@@ -174,9 +202,7 @@ impl StudioAdapter {
                 let room =
                     deadline::time_left().is_none_or(|left| left >= wait + config.min_call_time);
                 if !room {
-                    let mut out = last.expect("a first readback");
-                    out.reason = Some("deadline");
-                    return out;
+                    return out_of_time(last.expect("a first readback"));
                 }
                 tokio::time::sleep(wait).await;
             }
@@ -250,6 +276,7 @@ impl StudioAdapter {
             if reason != Some("not_landed_yet") {
                 return out;
             }
+            first.get_or_init(|| out.clone());
             last = Some(out);
         }
         last.expect("two readbacks")

@@ -229,7 +229,8 @@ elseif params.step == "aim" then
 	kept.captures[params.token] = "moved"
 	local ok, why = pcall(function()
 		-- The camera's own scripts run during a playtest and would move it on, unless it is
-		-- Scriptable. In Edit, Studio moves it only when the person does.
+		-- Scriptable. Studio 0.751 sets that back at once, so BetterStudio doesn't ask for this now
+		-- (`camera_in_playtest`). In Edit, Studio moves it only when the person does.
 		if not out.is_edit then
 			camera.CameraType = Enum.CameraType.Scriptable
 		end
