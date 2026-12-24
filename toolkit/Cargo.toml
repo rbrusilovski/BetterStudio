@@ -21,7 +21,7 @@ schemars.workspace = true
 serde.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# Signals to a whole process group, without `unsafe`.
+# Signals to a whole process group, and files opened without following a link, without `unsafe`.
 rustix.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -29,10 +29,11 @@ rustix.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# Job objects, which hold a program and everything it starts.
+# Job objects, which hold a program and everything it starts, and files opened without following a link.
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

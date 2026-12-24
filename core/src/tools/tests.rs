@@ -820,3 +820,36 @@ fn a_tool_fits_only_an_earlier_version_of_itself() {
         assert!(std::panic::catch_unwind(|| fits(Some(wrong))).is_err());
     }
 }
+
+/// Whoever answers for a run says whether its Blender was in a sandbox, however long the rest is.
+#[test]
+fn an_error_says_which_sandbox_blender_ran_in_whoever_gives_it() {
+    let world = World::new();
+    let request = json!({
+        "envelope_version": 1,
+        "project": world.session.project_id(),
+        "session": world.session.id(),
+        "operation": { "name": "test.letters", "version": 3 },
+        "input": { "letters": 1 },
+    });
+    let request = request.to_string();
+    let given_up = |sandbox| {
+        let call = world.dispatcher.tool_run(request.as_bytes()).unwrap();
+        call.gate.label(sandbox);
+        world.dispatcher.given_up(call, &Stop::default())
+    };
+    let details = |result: &OperationResult| result.errors[0].details.clone().unwrap();
+    let without = given_up(None);
+    assert_eq!(details(&without).get("sandbox"), None);
+    assert_eq!(without.warnings, []);
+    let without = given_up(Some(SandboxLabel::NOT_ON_THIS_SYSTEM));
+    assert_eq!(without.warnings, [warning(NO_SANDBOX)]);
+    let mut result = given_up(Some(SandboxLabel::NOT_CONFIRMED));
+    let label = json!({ "on": false, "reason": "not_confirmed" });
+    assert_eq!(details(&result)["sandbox"], label);
+
+    let many = vec!["x"; TOOL_ANSWER_BYTES as usize];
+    result.errors[0].details.as_mut().unwrap()["many"] = json!(many);
+    let expected = json!({ "reason": "details_too_big", "sandbox": label });
+    assert_eq!(details(&fit(result)), expected);
+}
