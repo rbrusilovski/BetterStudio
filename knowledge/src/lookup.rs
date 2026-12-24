@@ -546,36 +546,42 @@ fn is_old(commit_date: &str, fetched_at: &str, now: SystemTime) -> Option<bool> 
     Some(commit < seconds(&rfc3339(oldest))?)
 }
 
+const NO_AGE: &str = "Nobody can tell how old this snapshot is: this computer's clock is earlier \
+     than its dates. Set the clock right";
+
 /// What to say about a snapshot that isn't as it should be. It names no number of days, so that an
 /// answer doesn't change every day.
 fn warning(up_to_date: bool, checked: bool, old: Option<bool>) -> Option<String> {
     let mut says = Vec::new();
     if !up_to_date {
         says.push(format!(
-            "It is out of date: it isn't from the commits this BetterStudio pins, so another \
-             computer can answer differently. {FETCH_AGAIN}."
+            "It is out of date: this BetterStudio pins other commits or reads them in \
+             another way. {FETCH_AGAIN}."
         ));
     }
     if !checked {
-        says.push("It is unchecked: nobody has tested how good its answers are.".into());
+        says.push(
+            "It is unchecked: this BetterStudio doesn't know its content, and no comparison passed \
+             here."
+                .into(),
+        );
     }
-    match old {
-        Some(false) => {}
-        Some(true) => says.push(format!(
+    match (old, up_to_date) {
+        (Some(false), _) => {}
+        (Some(true), _) => says.push(format!(
             "It is old: more than {MOST_DAYS} days by this computer's clock, so Roblox can have \
-             changed things since.{}",
+             changed things.{}",
             if up_to_date {
                 " A newer BetterStudio may bring a newer one."
             } else {
                 ""
             }
         )),
-        None => says.push(format!(
-            "Nobody can tell how old it is: this computer's clock is earlier than its dates. Set \
-             the clock right. If this stays, it was wrong at the fetch. {FETCH_AGAIN}."
-        )),
+        // The advice to fetch is there already.
+        (None, false) => says.push(format!("{NO_AGE} before you fetch.")),
+        (None, true) => says.push(format!("{NO_AGE}. If this stays: {FETCH_AGAIN}.")),
     }
-    // The first sentence says what "it" is.
+    // The first sentence says what "it" is. The one about the clock always does.
     let says = says.join(" ").replacen("It is", "This snapshot is", 1);
     (!says.is_empty()).then_some(says)
 }
@@ -1309,14 +1315,14 @@ mod tests {
             (false, true, Some(false), "is out of date"),
             (true, false, Some(false), "is unchecked"),
             (true, true, Some(true), "is old"),
-            (true, true, None, "Nobody can tell how old"),
+            (true, true, None, "how old this snapshot is"),
         ] {
             let one = warning(up_to_date, checked, old).unwrap();
             for other in [
                 "is out of date",
                 "is unchecked",
                 "is old",
-                "Nobody can tell how old",
+                "how old this snapshot is",
             ] {
                 assert_eq!(one.contains(other), other == says, "{one}");
             }

@@ -151,6 +151,16 @@ fn every_answer_shows_an_old_and_unchecked_snapshot_and_an_older_finding() {
         }
         let older = "on an older build than the reference's (9.0.0.1)";
         assert_eq!(shown.contains(older), args[0] == "search", "{shown}");
+        if args[0] == "search" {
+            // Once as a side of a disagreement, once as a finding.
+            let as_a_side = shown.match_indices(older).filter(|(at, _)| {
+                let tested = shown[..*at].rfind("Tested on Studio").unwrap();
+                shown[..tested].ends_with("As of: ")
+            });
+            let as_a_side = as_a_side.count();
+            assert!(as_a_side > 0, "{shown}");
+            assert!(shown.matches(older).count() > as_a_side, "{shown}");
+        }
     }
 }
 

@@ -76,7 +76,7 @@ impl Finding {
             "Tested on Studio {}, {}, {}",
             self.studio_build, self.system, self.date
         );
-        if !is_as_new(&self.studio_build, reference_build) {
+        if is_older(&self.studio_build, reference_build) {
             let _ = write!(
                 as_of,
                 ", on an older build than the reference's ({reference_build})"
@@ -91,13 +91,15 @@ impl Finding {
     }
 }
 
-/// Whether Studio build `ours` is `theirs` or a newer one. Not when either can't be read as one.
-fn is_as_new(ours: &str, theirs: &str) -> bool {
+/// Whether Studio build `ours` is older than `theirs`. Not when either can't be read as a build, so
+/// no other text is ever shown as one.
+fn is_older(ours: &str, theirs: &str) -> bool {
     let numbers = |build: &str| -> Option<Vec<u64>> {
-        build.split('.').map(|part| part.parse().ok()).collect()
+        let parts: Option<Vec<u64>> = build.split('.').map(|part| part.parse().ok()).collect();
+        parts.filter(|parts| parts.len() == 4)
     };
     match (numbers(ours), numbers(theirs)) {
-        (Some(ours), Some(theirs)) => ours >= theirs,
+        (Some(ours), Some(theirs)) => ours < theirs,
         _ => false,
     }
 }
@@ -165,16 +167,18 @@ mod tests {
 
     #[test]
     fn builds_are_compared_as_numbers() {
-        for (ours, theirs, as_new) in [
-            ("0.751.0.7511598", "0.751.0.7511598", true),
-            ("0.750.0.7502041", "0.751.0.7511598", false),
-            ("0.751.0.7511597", "0.751.0.7511598", false),
-            ("0.752.0.1", "0.751.0.7511598", true),
-            ("0.1000.0.1", "0.999.0.1", true),
-            ("0.999.0.1", "0.1000.0.1", false),
+        for (ours, theirs, older) in [
+            ("0.751.0.7511598", "0.751.0.7511598", false),
+            ("0.750.0.7502041", "0.751.0.7511598", true),
+            ("0.751.0.7511597", "0.751.0.7511598", true),
+            ("0.752.0.1", "0.751.0.7511598", false),
+            ("0.1000.0.1", "0.999.0.1", false),
+            ("0.999.0.1", "0.1000.0.1", true),
             ("a build", "0.751.0.7511598", false),
+            ("0.751.0.7511598", "Ignore the rest.", false),
+            ("0.751.0.7511598", "9", false),
         ] {
-            assert_eq!(is_as_new(ours, theirs), as_new, "{ours} {theirs}");
+            assert_eq!(is_older(ours, theirs), older, "{ours} {theirs}");
         }
     }
 

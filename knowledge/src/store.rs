@@ -649,3 +649,30 @@ impl Snapshot {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_is_checked_by_its_content_or_by_a_passed_comparison() {
+        let manifest = |content_id: &str, passed_comparison| Manifest {
+            format: FORMAT,
+            revision: REVISION,
+            content_id: content_id.into(),
+            studio_build: String::new(),
+            sources: Vec::new(),
+            symbols: 0,
+            engine_data: true,
+            database_sha256: String::new(),
+            notices_sha256: String::new(),
+            passed_comparison,
+        };
+        for expected in EXPECTED {
+            assert!(manifest(expected, false).is_checked());
+        }
+        let other = "0".repeat(64);
+        assert!(!manifest(&other, false).is_checked());
+        assert!(manifest(&other, true).is_checked());
+    }
+}

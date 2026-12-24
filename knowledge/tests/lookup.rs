@@ -1183,7 +1183,7 @@ fn an_old_an_unchecked_and_an_undatable_snapshot_say_so() {
         (now - days(59), Some(false), None),
         (now - days(61), Some(true), Some("is old")),
         // Only a clock that is behind can put a commit days ahead.
-        (now + days(5), None, Some("Nobody can tell how old")),
+        (now + days(5), None, Some("how old this snapshot is")),
     ] {
         let mut world = world();
         world.sources.repositories[0].commit_date = rfc3339(commit);
@@ -1196,7 +1196,7 @@ fn an_old_an_unchecked_and_an_undatable_snapshot_say_so() {
         assert_eq!((first.old, first.checked), (old, false));
         let warning = first.warning.unwrap();
         assert!(warning.contains("is unchecked"), "{warning}");
-        for label in ["is old", "Nobody can tell how old"] {
+        for label in ["is old", "how old this snapshot is"] {
             assert_eq!(warning.contains(label), says == Some(label), "{warning}");
         }
 
