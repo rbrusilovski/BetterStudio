@@ -305,8 +305,21 @@ fn no_template_can_upload_or_reach_the_web() {
         // Every service is named in plain text, and only the listed ones are.
         let services = names_after(&code, "GetService(\"");
         assert_eq!(services.len(), code.matches("GetService").count(), "{path}");
+        let captures = path.ends_with("capture.luau");
         for service in &services {
-            assert!(SERVICES.contains(service), "{path} uses {service}");
+            let marks = captures && *service == "CoreGui";
+            assert!(SERVICES.contains(service) || marks, "{path} uses {service}");
+        }
+        if captures {
+            // It draws its mark there: it looks for it by name and puts it in, and nothing else.
+            let line = "local CoreGui = game:GetService(\"CoreGui\")";
+            let found = code.matches("CoreGui:FindFirstChild(MARK)").count();
+            let put = code.matches("mark.Parent = CoreGui\n").count();
+            assert_eq!(
+                code.matches("CoreGui").count(),
+                found + put + 2 * code.matches(line).count(),
+                "{path}: CoreGui"
+            );
         }
         assert_eq!(code.matches("FindService").count(), 0, "{path}");
         assert_eq!(code.matches("ServiceProvider").count(), 0, "{path}");

@@ -1,5 +1,5 @@
-//! Opens a picture and says whether it shows anything (spec §24: a failed capture can't become a
-//! passing visual check). Knows nothing of where the picture came from.
+//! Opens a picture and says whether it shows anything, or a given row of colours (spec §24: a failed
+//! capture can't become a passing visual check). Knows nothing of where the picture came from.
 
 use std::io::Cursor;
 
@@ -30,7 +30,7 @@ const SHOWS: u64 = 1000;
 /// dark room. Nothing in the picture tells those apart, so they are blank as well.
 const MOSTLY: u64 = 2;
 
-/// A picture that opens and shows something.
+/// What an opened picture is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Picture {
     /// `jpeg` or `png`.
@@ -41,40 +41,96 @@ pub struct Picture {
     pub height: u32,
 }
 
-/// Why a picture is no use.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unusable {
-    /// It doesn't open, or isn't whole. Completes the sentence "the picture …".
-    Unreadable(String),
-    /// It opens, but is one flat colour, or most of it is exactly one.
-    Blank,
+/// The least width of one colour in a row of four, in pixels, for the row to be found.
+const ROW_WIDTH: usize = 6;
+/// How far a pixel's red, green and blue may each be from a colour of the row. The colours should be
+/// more than twice this apart.
+const ROW_COLOUR: u8 = 60;
+/// On how many lines of pixels, one below the other, a row of colours must be.
+const ROW_LINES: usize = 4;
+
+/// A picture that opened.
+pub struct Opened {
+    /// What it is.
+    pub info: Picture,
+    pixels: DynamicImage,
 }
 
-/// Opens `bytes` and looks at the pixels that `judged` picks, given where one is (from the top left)
-/// and the picture's size: leave out what may be drawn over a view that shows nothing. Whether most of
-/// it is exactly one colour is judged on the whole picture.
+/// Opens `bytes`, or says why it can't be used: that completes the sentence "the picture …".
 ///
 /// A picture cut short or with a part missing is unreadable, even where a lenient viewer would show
 /// the rest of it. Damage that still unpacks into a picture of the right size can't be told from a
 /// real one.
-pub fn check(
-    bytes: &[u8],
-    judged: impl Fn((u32, u32), (u32, u32)) -> bool,
-) -> Result<Picture, Unusable> {
+pub fn open(bytes: &[u8]) -> Result<Opened, String> {
     let (format, picture) = match image::guess_format(bytes) {
         Ok(ImageFormat::Jpeg) => ("jpeg", open_jpeg(bytes)),
         Ok(ImageFormat::Png) => ("png", open_png(bytes)),
-        _ => return Err(Unusable::Unreadable("isn't a JPEG or PNG file".into())),
+        _ => return Err("isn't a JPEG or PNG file".into()),
     };
-    let picture = picture.map_err(Unusable::Unreadable)?;
-    let (width, height) = picture.dimensions();
-    if is_blank(&picture, judged) {
-        return Err(Unusable::Blank);
-    }
-    Ok(Picture {
+    let pixels = picture?;
+    let (width, height) = pixels.dimensions();
+    let info = Picture {
         format,
         width,
         height,
+    };
+    Ok(Opened { info, pixels })
+}
+
+impl Opened {
+    /// Whether it is one flat colour, going by the pixels that `judged` picks, given where one is
+    /// (from the top left) and the picture's size: leave out what may be drawn over a view that shows
+    /// nothing. Or whether most of it is exactly one colour, going by the whole picture.
+    pub fn is_blank(&self, judged: impl Fn((u32, u32), (u32, u32)) -> bool) -> bool {
+        is_blank(&self.pixels, judged)
+    }
+
+    /// Whether these four colours, which differ much from each other, are somewhere in it side by
+    /// side, from left to right and equally wide. At any size and place, also if the picture's
+    /// colours are a little off.
+    pub fn has_row(&self, colours: &[[u8; 3]; 4]) -> bool {
+        let is = |pixel: &[u8; 4], colour: &[u8; 3]| {
+            (0..3).all(|c| pixel[c].abs_diff(colour[c]) <= ROW_COLOUR)
+        };
+        let width = self.info.width as usize;
+        let mut line = Vec::with_capacity(width);
+        let mut lines = 0;
+        for (_, pixel) in pixels(&self.pixels) {
+            line.push(colours.iter().position(|colour| is(&pixel, colour)));
+            if line.len() == width {
+                lines = if row_in(&line) { lines + 1 } else { 0 };
+                if lines == ROW_LINES {
+                    return true;
+                }
+                line.clear();
+            }
+        }
+        false
+    }
+}
+
+/// Whether a line of pixels, each given as the number of its colour in the row, has the whole row.
+fn row_in(line: &[Option<usize>]) -> bool {
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+    let mut start = 0;
+    for run in line.chunk_by(|a, b| a == b) {
+        // Where two colours meet there are a few pixels of neither (three in real Studio's pictures),
+        // and maybe one or two that look like a third.
+        if let Some(colour) = run[0].filter(|_| run.len() >= ROW_WIDTH / 2) {
+            runs.push((colour, start, run.len()));
+        }
+        start += run.len();
+    }
+    runs.windows(4).any(|four| {
+        let wide = (four[3].1 - four[0].1) / 3;
+        let near = wide / 4 + 2;
+        wide >= ROW_WIDTH
+            && four.iter().enumerate().all(|(i, (colour, at, long))| {
+                *colour == i
+                    && at.abs_diff(four[0].1 + i * wide) <= near
+                    // The last colour ends where the row does.
+                    && long.abs_diff(wide) <= near
+            })
     })
 }
 
@@ -215,8 +271,94 @@ mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
 
+    #[derive(Debug, PartialEq)]
+    enum Unusable {
+        Unreadable(String),
+        Blank,
+    }
+
     fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
-        super::check(bytes, |_, _| true)
+        judge(bytes, |_, _| true)
+    }
+
+    fn judge(
+        bytes: &[u8],
+        judged: impl Fn((u32, u32), (u32, u32)) -> bool,
+    ) -> Result<Picture, Unusable> {
+        let opened = open(bytes).map_err(Unusable::Unreadable)?;
+        match opened.is_blank(judged) {
+            true => Err(Unusable::Blank),
+            false => Ok(opened.info),
+        }
+    }
+
+    const ROW: [[u8; 3]; 4] = [[255, 0, 255], [0, 255, 0], [255, 255, 0], [0, 0, 255]];
+
+    /// `colours` side by side from (30, 40), each `wide` by `high`, on something colourful.
+    fn with_row(colours: &[[u8; 3]], wide: u32, high: u32) -> RgbaImage {
+        let mut picture = RgbaImage::from_fn(300, 200, |x, y| {
+            Rgba([(x * 3 % 256) as u8, (y * 5 % 256) as u8, 90, 255])
+        });
+        for (i, [r, g, b]) in (0..).zip(colours) {
+            let square = RgbaImage::from_pixel(wide, high, Rgba([*r, *g, *b, 255]));
+            image::imageops::overlay(&mut picture, &square, i64::from(30 + i * wide), 40);
+        }
+        picture
+    }
+
+    fn has_row(picture: RgbaImage, format: ImageFormat) -> bool {
+        let opened = open(&written(picture.into(), format)).unwrap();
+        opened.has_row(&ROW)
+    }
+
+    #[test]
+    fn a_row_of_colours_is_found_at_any_size() {
+        for (format, _) in BOTH {
+            for side in [8, 12, 24, 38, 64] {
+                assert!(has_row(with_row(&ROW, side, side), format), "{side}");
+            }
+            // Cut off below, and with colours that are a little off.
+            assert!(has_row(with_row(&ROW, 24, 8), format));
+            let off = [[230, 40, 220], [50, 230, 40], [240, 215, 50], [30, 45, 210]];
+            assert!(has_row(with_row(&off, 24, 24), format));
+        }
+    }
+
+    /// Real Studio's edges are three pixels wide.
+    #[test]
+    fn a_row_with_soft_edges_is_found() {
+        for (format, _) in BOTH {
+            for edge in 1..=3 {
+                let mut picture = with_row(&ROW, 38, 38);
+                for i in 1..4 {
+                    let blend = [0, 1, 2].map(|c| ROW[i - 1][c] / 2 + ROW[i][c] / 2);
+                    let [r, g, b] = blend;
+                    let strip = RgbaImage::from_pixel(edge, 38, Rgba([r, g, b, 255]));
+                    image::imageops::overlay(&mut picture, &strip, 29 + 38 * i as i64, 40);
+                }
+                assert!(has_row(picture, format), "{edge}");
+            }
+        }
+    }
+
+    #[test]
+    fn anything_but_the_whole_row_isnt_one() {
+        let [a, b, c, d] = ROW;
+        for (format, _) in BOTH {
+            assert!(!has_row(with_row(&[], 24, 24), format));
+            for other in [
+                vec![a, b, c],
+                vec![b, c, d],
+                vec![d, c, b, a],
+                vec![a, b, b, c, d],
+                vec![a, [128; 3], c, d],
+                vec![a, [128; 3], b, c, d],
+            ] {
+                assert!(!has_row(with_row(&other, 24, 24), format), "{other:?}");
+            }
+            // One line is no row.
+            assert!(!has_row(with_row(&ROW, 24, 1), format));
+        }
     }
 
     /// A `width` by `height` grey picture, a little shaded as what a 3D view draws is, with a white
@@ -275,11 +417,10 @@ mod tests {
     fn what_isnt_judged_doesnt_make_a_picture_show_something() {
         for (format, _) in BOTH {
             let spot = made(400, 400, 40, format);
-            let without_the_spot =
-                super::check(&spot, |(x, y), (width, _)| x >= width / 2 || y >= 60);
+            let without_the_spot = judge(&spot, |(x, y), (width, _)| x >= width / 2 || y >= 60);
             assert_eq!(without_the_spot, Err(Unusable::Blank));
-            assert!(super::check(&spot, |(x, _), _| x < 200).is_ok());
-            assert_eq!(super::check(&spot, |_, _| false), Err(Unusable::Blank));
+            assert!(judge(&spot, |(x, _), _| x < 200).is_ok());
+            assert_eq!(judge(&spot, |_, _| false), Err(Unusable::Blank));
         }
     }
 

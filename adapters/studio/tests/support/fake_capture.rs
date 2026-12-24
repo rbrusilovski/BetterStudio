@@ -4,23 +4,27 @@
 //!
 //! The answers' shape is `screen_capture`'s as the 0.2 spike saw it (one JPEG, no text). A picture
 //! shows one scene from where the camera starts and another from anywhere else, so a test can tell
-//! which camera it was taken with. Pictures and templates here are made up, but for two pictures from
-//! real Studio: `hidden` and `real`. Their pixels are Studio's. The files also hold a signed label
+//! which camera it was taken with. Pictures and templates here are made up, but for four pictures from
+//! real Studio: `hidden.jpg`, `real.jpg`, and `hidden_marked.jpg` and `menu_marked.jpg` with a trial of
+//! the mark, at the bottom left only. Their pixels are Studio's. The files also hold a signed label
 //! that says Claude provided them, added when they were handed over.
 //!
 //! Logs `luau capture <step>`, `camera <x>, <y>, <z>` whenever a camera is somewhere else than
-//! before, and `picture <Edit or Client>`.
+//! before, `mark put` and `mark taken`, and `picture <Edit or Client>`.
 //!
 //! `capture=<what>` (repeatable):
 //! - The picture: `hidden` (what real Studio 0.751 on macOS gave with a script tab in front: white,
 //!   with only the view cube), `hidden_notice` (made up: dark, with the cube and a
 //!   plugin's notice, as real Studio gave it), `real` (what it gave of the fixture place), `blank`, `truncated`,
+//!   `menu` (a full-screen menu on a shown view), `menu_hidden` (on a hidden one), `night`,
 //!   `garbage` (no picture at all), `bad_base64`, `png`, `none`, `two`, `error`.
 //! - The view: `not_drawing`, `frames_unknown` (they can't be counted), `no_camera`, `other_view`
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
 //!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back), `silent_on_back` (`done` doesn't say whether it is),
 //!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one),
-//!   `small_view` (360 by 300), `narrow_view` (300 by 720), `shrinks` (small once the camera was moved).
+//!   `small_view` (360 by 300), `narrow_view` (300 by 720), `thin_view` (150 by 720), `shrinks` (small once the camera was moved).
+//! - BetterStudio's mark, which a picture has only of a hidden view (`hidden`, `hidden_notice`,
+//!   `menu_hidden`): `no_mark` (it can't be drawn), `mark_goes` (something else takes it away).
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
 //!
@@ -36,6 +40,10 @@ const SCENE_PNG: &[u8] = include_bytes!("../fixtures/pictures/scene.png");
 const ELSEWHERE: &[u8] = include_bytes!("../fixtures/pictures/elsewhere.jpg");
 const HIDDEN: &[u8] = include_bytes!("../fixtures/pictures/hidden.jpg");
 const HIDDEN_NOTICE: &[u8] = include_bytes!("../fixtures/pictures/hidden_notice.jpg");
+const HIDDEN_MARKED: &[u8] = include_bytes!("../fixtures/pictures/hidden_marked.jpg");
+const MENU: &[u8] = include_bytes!("../fixtures/pictures/menu.jpg");
+const MENU_MARKED: &[u8] = include_bytes!("../fixtures/pictures/menu_marked.jpg");
+const NIGHT: &[u8] = include_bytes!("../fixtures/pictures/night.jpg");
 const REAL: &[u8] = include_bytes!("../fixtures/pictures/real.jpg");
 const BLANK: &[u8] = include_bytes!("../fixtures/pictures/blank.jpg");
 
@@ -59,6 +67,8 @@ pub struct Cameras {
     /// What the template keeps between chunks, for the edit view and the player's: `captures`,
     /// `moved` (`token`, `was`, `aimed`, `ends_ms`) and `came_home`.
     kept: [Value; 2],
+    /// The token of the capture whose mark is on the edit view and the player's.
+    marks: [Option<Value>; 2],
     /// `capture=closes` has happened.
     pub closed: bool,
     /// `capture=other_place` has happened.
@@ -71,6 +81,7 @@ impl Default for Cameras {
             edit: home("Fixed"),
             client: home("Custom"),
             kept: [json!({}), json!({})],
+            marks: [None, None],
             closed: false,
             other_place: false,
         }
@@ -191,6 +202,14 @@ impl Fake {
         }
     }
 
+    fn take_mark(&mut self, client: bool) -> Option<Value> {
+        let mark = self.cameras.marks[usize::from(client)].take();
+        if mark.is_some() {
+            self.log("mark taken");
+        }
+        mark
+    }
+
     /// What Studio does by itself once a run's time is up.
     pub fn end_captures(&mut self) {
         for client in [false, true] {
@@ -261,6 +280,15 @@ impl Fake {
                 if params["again"] != true && state.is_null() {
                     *state = json!("open");
                 }
+                self.take_mark(client);
+                if params["mark"].is_string() {
+                    if self.capture("no_mark") {
+                        out["no_mark"] = json!("The fake Studio's CoreGui can't be used");
+                    } else {
+                        self.log("mark put");
+                        self.cameras.marks[view] = Some(params["mark"].clone());
+                    }
+                }
                 if !self.capture("frames_unknown") {
                     let frames = if self.capture("not_drawing") { 0 } else { 3 };
                     out["frames"] = json!(frames);
@@ -270,6 +298,7 @@ impl Fake {
                     _ if self.capture("other_viewport") => json!([720, 720]),
                     _ if self.capture("small_view") => json!([360, 300]),
                     _ if self.capture("shrinks") && params["again"] == true => json!([360, 300]),
+                    _ if self.capture("thin_view") => json!([150, 720]),
                     _ if self.capture("narrow_view") => json!([300, 720]),
                     _ => json!([1280, 720]),
                 };
@@ -309,6 +338,10 @@ impl Fake {
             }
             _ => {
                 out["camera"] = camera;
+                let mark = self.take_mark(client);
+                if params["mark"].is_string() {
+                    out["marked"] = json!(mark == Some(params["mark"].clone()));
+                }
                 if is_mine && is_moved {
                     out["is_back"] = json!(self.put_back(client, true) == "put_back");
                 } else if let Some(name) = token.as_str() {
@@ -345,7 +378,12 @@ impl Fake {
         let client = self.playing;
         let home = is_at(&self.cameras.view(client)["cframe"], &json!(HOME));
         let shows = |what: &str| self.capture(what);
+        let marked = self.cameras.marks[usize::from(client)].is_some();
         let bytes = match home {
+            _ if marked && (shows("hidden") || shows("hidden_notice")) => HIDDEN_MARKED,
+            _ if marked && shows("menu_hidden") => MENU_MARKED,
+            _ if shows("menu") || shows("menu_hidden") => MENU,
+            _ if shows("night") => NIGHT,
             _ if shows("hidden") => HIDDEN,
             _ if shows("hidden_notice") => HIDDEN_NOTICE,
             _ if shows("real") => REAL,
@@ -371,6 +409,9 @@ impl Fake {
             () => 1,
         };
 
+        if self.capture("mark_goes") {
+            self.take_mark(client);
+        }
         if self.capture("person_moves") {
             let mut moved = self.cameras.view(client).clone();
             moved["cframe"][0] = json!(-77.0);

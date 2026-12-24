@@ -155,7 +155,74 @@ version = function()
 end
 shared = {}
 
+-- Instances, as far as the mark needs them. CoreGui refuses what a script does while `studio.locked`.
+local InstanceType = {}
+local function made()
+	return setmetatable({}, {
+		__index = function(self, key)
+			return InstanceType[key] or rawget(self, "_" .. key)
+		end,
+		__newindex = function(self, key, value)
+			if key == "Parent" then
+				assert(not (studio.locked and value and value.ClassName == "CoreGui"), "CoreGui is locked")
+				local old = rawget(self, "_Parent")
+				if old then
+					table.remove(old.children, table.find(old.children, self))
+				end
+				if value then
+					table.insert(value.children, self)
+				end
+			end
+			rawset(self, "_" .. key, value)
+		end,
+	})
+end
+Instance = {}
+function Instance.new(class)
+	local new = made()
+	new.ClassName = class
+	new.Enabled = true
+	rawset(new, "children", {})
+	rawset(new, "attributes", {})
+	return new
+end
+function InstanceType:FindFirstChild(name)
+	for _, child in self.children do
+		if child.Name == name then
+			return child
+		end
+	end
+	return nil
+end
+function InstanceType:GetChildren()
+	return table.clone(self.children)
+end
+function InstanceType:SetAttribute(name, value)
+	self.attributes[name] = value
+end
+function InstanceType:GetAttribute(name)
+	return self.attributes[name]
+end
+function InstanceType:Destroy()
+	self.Parent = nil
+end
+UDim2 = {
+	new = function(xScale, x, yScale, y)
+		return { xScale, x, yScale, y }
+	end,
+	fromOffset = function(x, y)
+		return { 0, x, 0, y }
+	end,
+}
+Color3 = {
+	fromRGB = function(r, g, b)
+		return { r, g, b }
+	end,
+}
+CoreGui = Instance.new("CoreGui")
+
 local services = {
+	CoreGui = CoreGui,
 	HttpService = {
 		JSONDecode = function(_, text)
 			return json_decode(text)

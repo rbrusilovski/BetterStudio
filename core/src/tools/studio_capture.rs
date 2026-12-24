@@ -22,8 +22,8 @@ pub struct StudioCapture;
 /// What `studio.capture` returns.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CaptureAnswer {
-    /// The picture. It was opened, and isn't one flat colour or mostly one. It can still be of a
-    /// hidden view with much drawn on it: what it shows is for whoever looks at it.
+    /// The picture. It was opened, and as far as BetterStudio can tell the view was in front. What it
+    /// shows is for whoever looks at it.
     pub picture: SavedPicture,
     /// The Studio it was taken in.
     pub studio_id: String,
@@ -72,16 +72,20 @@ impl Tool for StudioCapture {
                           the mode, and where the camera was and looked. With a camera, which only \
                           works in Edit mode, takes it from there: the person's camera moves for a \
                           second or two and is put back. In a playtest a camera is refused before \
-                          anything moves; leave it out for the player's view. Fails if the picture \
-                          is one flat colour, or most of it is exactly one: so it is when a \
-                          script tab hides the view, but also for a true picture of a loading \
-                          screen or plain menu. A hidden view with much drawn on it, such as a \
-                          detailed menu, can still succeed. Also fails if the picture can't be \
-                          opened, if the camera isn't where it was asked to be, or if Studio isn't \
-                          seen drawing the view. It can't tell what the picture shows: look at it. \
-                          That it is new is judged only by counting the frames Studio draws, which \
-                          it also does while the view is hidden, and in a playtest the game's own \
-                          scripts can change the view.",
+                          anything moves; leave it out for the player's view. Right before each \
+                          picture BetterStudio draws two small coloured marks on the view, and takes \
+                          them away right after: the person sees them flash for under a second. Studio \
+                          leaves them out of a picture of a shown view and draws them on a hidden \
+                          one, so a hidden view is refused, and a dark place is given with a warning. \
+                          Where a mark can't settle it (on Windows, where this is unproven, in a \
+                          very narrow view, or if it couldn't be drawn), it fails if the picture is \
+                          one flat colour or most of it is exactly one, which can refuse a true \
+                          picture and let through a hidden view with much drawn on it; a warning says \
+                          so. Also fails if the picture can't be opened, if the camera isn't where it \
+                          was asked to be, or if Studio isn't seen drawing the view. It can't tell \
+                          what the picture shows: look at it. That it is new is judged only by \
+                          counting the frames Studio draws, which it also does while the view is \
+                          hidden, and in a playtest the game's own scripts can change the view.",
             duration: DurationClass::Seconds,
             cost: "Two execute_luau calls, or four with a camera, and one more if an answer is \
                    lost; they empty that Studio's Redo. Waits its turn behind the live edits, test runs and other captures \
@@ -134,22 +138,38 @@ impl Tool for StudioCapture {
         }
         let studio_id = input.studio_id;
         let seen = captured.check(&studio_id)?;
+        if !seen.by_mark {
+            run.warn(
+                "Whether the 3D view was in front was judged by the picture alone, because \
+                 BetterStudio's mark can't settle it here. Look at the picture with care.",
+            );
+        }
+        if seen.plain {
+            run.warn(
+                "The picture is one colour or nearly so. The 3D view was in front, so it can be a \
+                 dark place, an empty sky or a loading screen.",
+            );
+        }
         let shape = |width: f64, height: f64| width / height;
         let view = shape(captured.viewport.width, captured.viewport.height);
-        let picture = shape(seen.width.into(), seen.height.into());
+        let picture = shape(seen.picture.width.into(), seen.picture.height.into());
         if (picture / view - 1.0).abs() > SAME_SHAPE {
             run.warn(
                 "The picture's shape isn't the 3D view's, so it may show more or less than the view.",
             );
         }
-        let extension = if seen.format == "jpeg" { "jpg" } else { "png" };
+        let extension = if seen.picture.format == "jpeg" {
+            "jpg"
+        } else {
+            "png"
+        };
         let file = run.save(extension, &captured.picture)?;
         Ok(CaptureAnswer {
             picture: SavedPicture {
                 file,
-                format: seen.format.to_string(),
-                width: seen.width,
-                height: seen.height,
+                format: seen.picture.format.to_string(),
+                width: seen.picture.width,
+                height: seen.picture.height,
             },
             studio_id,
             studio_build: captured.studio_build,

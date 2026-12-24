@@ -6,7 +6,7 @@
 use mlua::{Function, Lua, LuaSerdeExt as _};
 use serde_json::{Value, json};
 
-use super::{Earlier, StepAnswer, code};
+use super::{Earlier, MARK, StepAnswer, code};
 
 /// What the stand-in's clock says at the start, in milliseconds.
 const START: u64 = 1_000_000;
@@ -78,6 +78,23 @@ impl Studio {
         self.step("aim", params)
     }
 
+    /// As a capture looks right before the picture.
+    fn mark(&self, token: &str) -> StepAnswer {
+        self.step(
+            "look",
+            json!({ "token": token, "mark": token, "rows": MARK }),
+        )
+    }
+
+    fn done_marked(&self, token: &str) -> Option<bool> {
+        self.step("done", json!({ "mark": token })).marked
+    }
+
+    /// How many marks are on the view.
+    fn marks(&self) -> usize {
+        self.0.load("return #CoreGui.children").eval().unwrap()
+    }
+
     fn done(&self, token: &str) -> StepAnswer {
         self.step("done", json!({ "token": token }))
     }
@@ -123,6 +140,86 @@ fn a_whole_capture_moves_the_camera_and_puts_it_back() {
     studio.pass(100.0);
     assert_eq!(studio.camera().0, [1.0, 2.0, 3.0]);
     assert_eq!(studio.look("b").earlier, None);
+}
+
+#[test]
+fn the_mark_is_drawn_whole_in_two_corners_and_taken_away() {
+    let studio = Studio::new();
+    studio.look("a");
+    assert_eq!(studio.marks(), 0, "not before it is asked for");
+    assert_eq!(studio.mark("a").no_mark, None);
+    assert_eq!(studio.marks(), 1);
+    // Each square, as x and y in a view of 1280 by 720, and its colour.
+    let said = "local all = {}
+        for _, square in CoreGui.children[1].children do
+            local p, c = square.Position, square.BackgroundColor3
+            assert(square.Size[2] == 24 and square.Size[4] == 24)
+            table.insert(all, { p[1] * 1280 + p[2], p[3] * 720 + p[4], c[1], c[2], c[3] })
+        end
+        return json_encode(all)";
+    let drawn: String = studio.0.load(said).eval().unwrap();
+    let drawn: Vec<[i64; 5]> = serde_json::from_str(&drawn).unwrap();
+    let mut expected = Vec::new();
+    for (left, top) in [(20, 720 - 20 - 48), (1280 - 20 - 96, 20)] {
+        for (row, y) in MARK.iter().zip([top, top + 24]) {
+            for ([r, g, b], x) in row.iter().zip((left..).step_by(24)) {
+                expected.push([x, y, (*r).into(), (*g).into(), (*b).into()]);
+            }
+        }
+    }
+    assert_eq!(drawn, expected);
+    assert_eq!(studio.done_marked("a"), Some(true));
+    assert_eq!(studio.marks(), 0);
+    assert_eq!(studio.done_marked("a"), Some(false), "gone by now");
+}
+
+#[test]
+fn a_mark_that_nobody_takes_away_goes_by_itself_or_with_the_next_look() {
+    let studio = Studio::new();
+    studio.mark("a");
+    studio.pass(9.0);
+    assert_eq!(studio.marks(), 1);
+    studio.pass(2.0);
+    assert_eq!(studio.marks(), 0);
+
+    let studio = Studio::new();
+    studio.set("studio.threads = false");
+    studio.mark("a");
+    studio.pass(60.0);
+    assert_eq!(studio.marks(), 1);
+    studio.look("b");
+    assert_eq!(studio.marks(), 0);
+
+    // The old one's end doesn't take the next one's mark away.
+    let studio = Studio::new();
+    studio.mark("a");
+    studio.pass(8.0);
+    studio.mark("b");
+    studio.pass(4.0);
+    assert_eq!(studio.done_marked("b"), Some(true));
+}
+
+#[test]
+fn a_mark_that_isnt_surely_there_isnt_claimed() {
+    let studio = Studio::new();
+    studio.set("studio.locked = true");
+    let look = studio.mark("a");
+    assert!(look.no_mark.unwrap().contains("CoreGui is locked"));
+    assert_eq!(look.frames, Some(3.0), "the picture can still be taken");
+    assert_eq!(studio.done_marked("a"), Some(false));
+
+    for meddles in [
+        "CoreGui.children[1].Enabled = false",
+        "CoreGui.children[1]:Destroy()",
+        "CoreGui.children[1].children[1]:Destroy()",
+        "CoreGui.children[1]:SetAttribute('Token', 'b')",
+    ] {
+        let studio = Studio::new();
+        studio.mark("a");
+        studio.set(meddles);
+        assert_eq!(studio.done_marked("a"), Some(false), "{meddles}");
+        assert_eq!(studio.marks(), 0, "{meddles}");
+    }
 }
 
 #[test]

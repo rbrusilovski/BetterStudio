@@ -5,6 +5,12 @@
 --   done  says where the camera is after the picture, and puts it back if aim moved it
 -- It changes only the view's own camera, and only until it is put back. PARAMS is data.
 --
+-- A look with `mark` also draws a small mark on the view, for the picture that comes next. Studio
+-- leaves what is in CoreGui out of a picture of a shown view and draws it on a hidden one, so the
+-- picture itself then says which it is. done takes the mark away and says whether it was still whole.
+-- If done never comes, Studio takes it away by itself after MARK_SECONDS, or the next look does. It
+-- isn't in the place: CoreGui is never saved.
+--
 -- Where the person's camera was is kept here, in Studio, so that a camera BetterStudio moved goes
 -- back whatever becomes of BetterStudio: by done, else by itself when the run's time is up, else by
 -- the next capture. A capture is known by its token, and a closed one can't move the camera again,
@@ -144,7 +150,74 @@ local function putBack(moved, always)
 	return if toItsPlace then "put_back" else "left_there"
 end
 
+local MARK = "BetterStudioCaptureMark"
+-- Longer than a picture takes (up to about 0.7 s), and short for a mark that was left behind.
+local MARK_SECONDS = 10
+
+local function takeMarks()
+	pcall(function()
+		local CoreGui = game:GetService("CoreGui")
+		-- More than one only if two daemons capture at once. Never without end.
+		for _ = 1, 10 do
+			local mark = CoreGui:FindFirstChild(MARK)
+			if not mark then
+				return
+			end
+			mark:Destroy()
+		end
+	end)
+end
+
+-- Draws `rows` of colours twice, at the bottom left and the top right, in case something covers one.
+-- Fails if CoreGui can't be used.
+local function putMark(token, rows)
+	local mark = Instance.new("ScreenGui")
+	mark.Name = MARK
+	mark:SetAttribute("Token", token)
+	mark.DisplayOrder = 2147483647
+	mark.IgnoreGuiInset = true
+	mark.Archivable = false
+	local side, margin = 24, 20
+	for _, corner in { "bottom left", "top right" } do
+		for down, row in rows do
+			for along, colour in row do
+				local square = Instance.new("Frame")
+				square.Size = UDim2.fromOffset(side, side)
+				square.Position = if corner == "bottom left"
+					then UDim2.new(0, margin + (along - 1) * side, 1, -margin - (#rows - down + 1) * side)
+					else UDim2.new(1, -margin - (#row - along + 1) * side, 0, margin + (down - 1) * side)
+				square.BorderSizePixel = 0
+				square.BackgroundColor3 = Color3.fromRGB(table.unpack(colour))
+				square.Parent = mark
+			end
+		end
+	end
+	local CoreGui = game:GetService("CoreGui")
+	mark.Parent = CoreGui
+	task.spawn(function()
+		task.wait(MARK_SECONDS)
+		mark:Destroy()
+	end)
+end
+
+-- Whether the mark that this capture drew is still there as it was drawn.
+local function isMarked(token)
+	local ok, whole = pcall(function()
+		local CoreGui = game:GetService("CoreGui")
+		local mark = CoreGui:FindFirstChild(MARK)
+		return mark ~= nil
+			and mark:GetAttribute("Token") == token
+			and mark.Enabled
+			and #mark:GetChildren() == 16
+	end)
+	return ok and whole
+end
+
 if params.step == "done" then
+	if params.mark then
+		out.marked = isMarked(params.mark)
+	end
+	takeMarks()
 	-- Read before it is put back: this is where the picture was taken from.
 	local camera = workspace.CurrentCamera
 	if camera then
@@ -185,6 +258,16 @@ if params.step == "look" then
 	-- Not when it looks again after aim: a capture that is forgotten by then has moved the camera.
 	if not params.again and kept.captures[params.token] == nil then
 		kept.captures[params.token] = "open"
+	end
+
+	takeMarks()
+	if params.mark then
+		-- Before the frames are counted, so that Studio has drawn it by the time of the picture.
+		local ok, why = pcall(putMark, params.mark, params.rows)
+		if not ok then
+			takeMarks()
+			out.no_mark = tostring(why)
+		end
 	end
 
 	local frames = 0

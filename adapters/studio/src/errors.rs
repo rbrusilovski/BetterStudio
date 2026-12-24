@@ -689,6 +689,9 @@ pub fn with_viewport(mut error: OperationError, width: f64, height: f64) -> Oper
 /// A capture that gives no picture to rely on, and why. `text` is Studio's own.
 pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> OperationError {
     let message = match reason {
+        "view_hidden" => {
+            "The 3D view is hidden, so there is no picture of it: BetterStudio's mark, which Studio leaves out of a picture of a shown view, is in this one. A script or another tab is in front of the 3D view, or Studio is minimised. Click the 3D view's tab, also if it already seems to be in front, and try again."
+        }
         "blank_picture" => {
             "Studio's picture may show nothing of the 3D view, so it isn't given: more than half of it is exactly one colour, or nearly all of it is one flat colour, leaving out its top right corner, where Studio may draw its view cube. A hidden 3D view looks like that. If a script or another tab is in front of it, or Studio is minimised, bring the 3D view to the front and try again. But it can also be a true picture, such as of a loading screen, a plain menu, a dark room or an empty sky. Trying again won't help then. Wait until the loading screen is gone, or in Edit mode use a camera that sees more, somewhere with light. Closing a menu or adding light can help too, but in Edit mode that changes the place, so ask the person first. Or ask them to look at it in Studio itself. If the 3D view is small, make it bigger: only a small part of its picture counts then, so a good one can be refused too."
         }

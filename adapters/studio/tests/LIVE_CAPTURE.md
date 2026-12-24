@@ -1,6 +1,8 @@
 # Live check of `studio.capture` (roadmap 2A)
 
-What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. All of it was run on macOS on 2026-12-23 with Studio 0.751.0.7511598, most of it at `b8c5a0e`, and the hidden, small and dark views and the notice again at `8a7bbfb`. No fault is open except the known limit in step 8. Step 7 of the small view's list is new and hasn't been tried. Nothing here has been run on Windows.
+What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. All of it was run on macOS on 2026-12-23 with Studio 0.751.0.7511598, most of it at `b8c5a0e`, and the hidden, small and dark views and the notice again at `8a7bbfb`. A trial mark, drawn by hand and not by BetterStudio, told a hidden view from a shown one there in 32 of 32 tries. BetterStudio's own mark is new: until steps 6 to 8 have been run again, it is unproven in real Studio on both systems. Nothing here has been run on Windows.
+
+**The mark.** Just before each picture, eight small coloured squares show at the bottom left and at the top right of the 3D view, for less than a second. On macOS a hidden view is refused as `view_hidden`. On Windows it is too if Studio draws there as on macOS; if not, as `blank_picture`. Each accepted picture on Windows has the warning that it was judged by the picture alone. **A shown view that is refused as `view_hidden`, on either system, is a FAIL.**
 
 **Only a copy of the fixture place, and nothing private on screen.** A picture shows whatever Studio's 3D view does. Keep the pictures and the evidence folder outside the repo, which is public.
 
@@ -26,7 +28,7 @@ cargo test -p betterstudio-core --locked --test live_capture -- --ignored --noca
 
 | Test | You do | It passes when |
 |---|---|---|
-| `live_capture_by_hand` | What each `NEEDS YOU` line says, within 90 s (20 s to minimise). `shown: seen` can come while Studio is still minimised, because it may go on drawing: bring it back all the same | A playtest gives the player's view, and another camera is refused there (`camera_in_playtest`) and moves nothing; a minimised window is refused or gives a live picture; a script tab in front is refused (`blank_picture` or `not_drawing`); a camera that moves gets a warning |
+| `live_capture_by_hand` | What each `NEEDS YOU` line says, within 90 s (20 s to minimise). `shown: seen` can come while Studio is still minimised, because it may go on drawing: bring it back all the same | A playtest gives the player's view, and another camera is refused there (`camera_in_playtest`) and moves nothing; a minimised window is refused or gives a live picture; a script tab in front is refused (`view_hidden`; `blank_picture` or `not_drawing` on Windows); a camera that moves gets a warning |
 | `live_capture_in_edit` | Nothing, for about a minute | Pictures from your camera and from two others, and five cancels; your camera is back each time |
 | `live_capture_after_a_kill` | Nothing, for about two minutes | The daemon is really killed while the camera is moved. The next daemon's capture puts your camera back; and after a second kill, Studio does it by itself within the time limit |
 
@@ -41,23 +43,23 @@ cargo test -p betterstudio-adapter-studio --locked --test live_capture live_capt
 Then look yourself:
 
 - **1a.** Open the pictures in the evidence folder. `edit-here` shows what your 3D view showed. `edit-aside` looks down at the middle of the place from a corner, and `edit-above` straight down. `play`, `play-here` and `play-back` show the playtest. `minimised`, if there is one, looks straight down. `script-tab` may be white: it was refused, and is only saved to look at. `view-again` shows the 3D view. Does any picture show something else, such as Studio's own panels, or an older view?
-- **1b.** Is the 3D view where you left it?
+- **1b.** Is the 3D view where you left it, with no coloured squares on it? Is any square in a picture that was given? Neither may be.
 - **1c.** Note `frames` in the `.json` file for `edit-here` and `minimised`.
 - **1d.** Was Studio really minimised when `minimised` was taken? The test can't tell. If not, nothing was tested: run it again.
 
-In Part 2, after 2b, run `aside.json` twice more. With a script tab in front it must be refused (`blank_picture` or `not_drawing`). With Studio minimised (macOS: with Stage Manager off too, so that it goes to the Dock) it must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
+In Part 2, after 2b, run `aside.json` twice more. With a script tab in front it must be refused (`view_hidden`; `blank_picture` or `not_drawing` on Windows). With Studio minimised (macOS: with Stage Manager off too, so that it goes to the Dock) it must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
 
-Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.** Only the menu of step 8 is different, also where step 7 uses it.
+Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.** Only the menu of step 8 is different, and only on Windows.
 
 1. Dock panels beside and below the 3D view until it is as narrow and as short as they allow. Run `here.json`. `view_too_small` or `blank_picture` is no FAIL here: a good picture can be refused in a small view, and the message must say to make it bigger. Do so a little at a time until it is `succeeded`. Note each `viewport`, and the picture's `width` and `height` at the end. It is a FAIL if that takes a view of more than about 600 by 600.
-2. Without changing the panels, put a script tab in front and run `aside.json`. It must be refused (`blank_picture`, `not_drawing` or `view_too_small`). Then, with the tab still in front, make the room for the 3D view smaller still and run it again: refused too.
+2. Without changing the panels, put a script tab in front and run `aside.json`. It must be refused (`view_hidden`, `blank_picture`, `not_drawing` or `view_too_small`). Then, with the tab still in front, make the room for the 3D view smaller still and run it again: refused too.
 3. Look at Studio's 3D view with its view cube showing, if it does, once small and once big: does the cube stay the same size? Note it.
 4. Studio may report a bigger view than is on screen. Make the 3D view's room small, and simulate a phone with Studio's device simulator, then a device with a 1920 by 1080 screen. For each, run `here.json`, put a script tab in front, and run `aside.json`: the second must be refused. Note `viewport`, how big the view looks on screen, the picture's size and any warning. Then turn the simulator off.
 5. Windows only: note the screen's scale (Settings > System > Display). Set it as high as it goes, 300% or more if it can, and restart Studio. Make the 3D view about 480 by 480 by its `viewport`, put a script tab in front and run `aside.json`: it must be refused. Then set the scale back.
 6. A notice on the view, on macOS and Windows.
    1. Give the 3D view its usual size again and leave it in front. Open the Command Bar (Window > Script menu, or Ctrl+9 on Windows and Cmd+9 on macOS), paste all of the lines below into it at once and run them with its Run button, or Ctrl+Enter (Cmd+Enter on macOS). Several lines need File > Beta Features > Multi-line Command Bar. Without that, put them behind each other on one line, with a space between, and press Enter. A dark box like a plugin's notice appears at the bottom right of the view. If it says that it may not write to `CoreGui`, change the last line to `gui.Parent = game:GetService("StarterGui")` and note that. If no box appears at all, this step is NOT RUN: say what you saw.
    2. Run `here.json`: `succeeded`, and the picture shows the view. Only the view decides. Note whether the box is in the picture too: on macOS a box in `CoreGui` wasn't, one in `StarterGui` would be, and on Windows nobody has looked.
-   3. Put a script tab in front and run `here.json` and `aside.json`: both must be refused with `blank_picture`.
+   3. Put a script tab in front and run `here.json` and `aside.json`: both must be refused, on macOS with `view_hidden`.
    4. Go back to the 3D view and make it small **while it is in front**, because a hidden view keeps reporting its old size. Aim for about 400 by 450. If `here.json` gives `view_too_small`, that is no FAIL: make the view a little bigger. Then put the script tab in front and run both files again: refused.
    5. If a real plugin's notice is there, such as Rojo's, do 2 and 3 with that too.
    6. Take the box away with the 3D view in front: `game:GetService("CoreGui").CaptureTestNotice:Destroy()`, or with `StarterGui` in it if you used that.
@@ -78,18 +80,17 @@ box.Parent = gui
 gui.Parent = game:GetService("CoreGui")
 ```
 
-Steps 7 and 8 only gather facts for a later change. Write down what you see: there is no PASS or FAIL.
+7. The mark itself, on macOS and Windows. Run every case with `here.json` and look at the 3D view while you do.
+   1. The view shown, five times: `succeeded` each time. Note whether you see the squares flash, and about how long. They may not be in any picture, and must be gone afterwards.
+   2. A script tab in front, five times: refused each time. **On Windows this is what decides whether the mark can be trusted there: note for each run whether the reason is `view_hidden` or `blank_picture`.**
+   3. In a playtest, the same two, once each.
+   4. Studio minimised, on macOS to the Dock with Stage Manager off: refused.
+   5. Studio's view cube off (View > Show View Selector) and a script tab in front: refused. Switch it on again.
+   6. A true night. In the Command Bar run `game:GetService("Lighting").ClockTime = 0`, and turn the camera to the empty sky. The view shown: on macOS `succeeded`, with a warning that the picture is one colour or nearly so. On Windows it may be `blank_picture`: known. With a script tab in front: refused.
+   7. Killed in between. Run `aside.json`, and stop the daemon by force as soon as the squares show (macOS: `pkill -9 -f 'betterstudio daemon run'`; PowerShell: `Get-Process betterstudio | Stop-Process -Force`). Wait 10 seconds without capturing. The squares must be gone, and this line in the Command Bar must print `nil`: `print(game:GetService("CoreGui"):FindFirstChild("BetterStudioCaptureMark"))`. It is hard to hit: try up to five times. If the squares never showed when it was killed, this case is NOT RUN.
+   8. Compare the undo history before and after five runs of `here.json`: note how many steps are new, and their names. None may be about the squares.
 
-7. Whether something drawn on the view tells a hidden one from a shown one. On macOS the box of step 6 and Studio's view cube were in every picture of a hidden view and in none of a shown one, always in Edit mode or in a playtest with the view shown. If that always holds, BetterStudio could draw a small mark itself and look for it. Run the lines of step 6 again, and note for each case below whether the box and the cube are in the picture. A refused picture isn't saved, so let Claude Code take it with `screen_capture` of Roblox's own Studio tools, without a camera.
-   1. The view shown, and then a script tab in front. On Windows both are new.
-   2. In a playtest, the same two. Note too whether the box is on screen then.
-   3. Studio minimised, on macOS to the Dock.
-   4. Studio's view cube (View Selector) switched off, with a script tab in front. Where its switch is hasn't been checked: look in the 3D view's own settings and Studio's menus, and note where it was. Without one this case is NOT RUN. Switch the cube on again before you go on.
-   5. With step 8's menu over the view, and a script tab in front. Do this one during step 8, with the box still there.
-
-   Note also whether putting the box there or taking it away adds an undo step. Take the box away after step 8.
-
-8. Whether Studio draws a place's own menu on a hidden view. With the 3D view in front, run the lines below in the Command Bar: a menu of coloured tiles covers the view. Run `here.json`: the picture shows the tiles. Put a script tab in front and run `here.json` again. Note whether it is `succeeded` or `blank_picture`, and keep the picture. On macOS it was `succeeded` with the tiles on it, which is a known limit. Close the place without saving afterwards.
+8. Whether Studio draws a place's own menu on a hidden view. With the 3D view in front, run the lines below in the Command Bar: a menu of coloured tiles covers the view. Run `here.json`: the picture shows the tiles. Put a script tab in front and run `here.json` again. On macOS it must be refused with `view_hidden`. On Windows note the reason: `succeeded` with the tiles on it, and with the warning that it was judged by the picture alone, is a known limit there. Close the place without saving afterwards.
 
    ```lua
    local gui = Instance.new("ScreenGui")
