@@ -346,6 +346,22 @@ fn doctor_without_a_usable_choice_still_calls_nothing_in_a_silent_studio_ready()
     daemon.stop();
 }
 
+/// With no Studio chosen, one that answers is still ready for whoever names it.
+#[test]
+fn doctor_with_nothing_chosen_doesnt_call_a_healthy_studio_busy() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_choice")["state"], "not_ready");
+    for name in ["studio.read", "studio.run_tests", "sync.check"] {
+        assert_eq!(operation(&report, name)["status"], "ready", "{name}");
+    }
+    daemon.stop();
+}
+
 /// Studio leaves out whether the place is on Roblox: shown, and nothing a person could do about.
 #[test]
 fn doctor_says_when_studio_doesnt_say_whether_a_copy_is_open() {

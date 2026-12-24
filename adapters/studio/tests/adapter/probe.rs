@@ -1,8 +1,8 @@
 //! Phase 3.2: the capability probe against the fake server.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchPlan};
+use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchPlan, deadline};
 use betterstudio_adapter_studio::probe::{
     InstanceState, ProbeReport, Readiness, UnavailableReason,
 };
@@ -112,6 +112,36 @@ async fn a_studio_that_doesnt_answer_is_never_ready_and_never_called_no_fixture_
     }
 }
 
+/// The list still had its mode, but the probe's own Luau got no answer: it froze in between. Only
+/// that counts. A probe that ran out of time before it asked knows nothing new.
+#[tokio::test]
+async fn a_studio_that_freezes_just_after_it_was_listed_is_not_called_ready() {
+    let busy = (Readiness::Unavailable, Some(UnavailableReason::Busy));
+    let ready = (Readiness::Ready, None);
+    for (time, asked, state, expected) in [
+        (Duration::from_secs(3), 1, InstanceState::NotAnswering, busy),
+        (Duration::ZERO, 0, InstanceState::Ready, ready),
+    ] {
+        let log = LogDir::new();
+        let a = adapter("normal,two_studios,never_answer=1:execute_luau", &log);
+        let mut report = a.probe_without_luau(Some(STUDIO)).await;
+        assert_eq!(op(&report, "studio.run_tests"), ready);
+        let until = Instant::now() + time;
+        let details = deadline::within(until, a.studio_details(STUDIO)).await;
+        assert_eq!(details.error.as_ref().unwrap().code, ErrorCode::Timeout);
+        report.add_studio(STUDIO, details);
+        assert_eq!(log.count("tools/call execute_luau"), asked);
+        for name in ["studio.read", "studio.set_properties", "studio.run_tests"] {
+            assert_eq!(op(&report, name), expected, "{name}, {time:?}");
+        }
+        assert_eq!(op(&report, "studio.probe"), ready);
+        let listed = report.instances.value.unwrap();
+        assert_eq!(listed[0].state, state, "{time:?}");
+        assert_eq!(listed[1].state, InstanceState::Ready, "nobody asked it");
+        a.shutdown().await;
+    }
+}
+
 /// Until its place is open, nobody can say that it is no fixture copy either.
 #[tokio::test]
 async fn a_named_studio_whose_place_is_still_opening_is_busy() {
@@ -153,6 +183,35 @@ async fn one_studio_that_answers_is_enough_unless_only_the_other_may_have_a_copy
             false => InstanceState::NotAnswering,
         };
         assert_eq!(states[1].state, other);
+        a.shutdown().await;
+    }
+}
+
+/// With no Studio named, the best that holds for any of them counts: a copy in Edit mode, then one in
+/// a playtest, then one that may be a copy, and only then a Studio that may have one open.
+#[tokio::test]
+async fn with_several_studios_open_the_best_of_them_counts_for_test_runs() {
+    let not = |why| (Readiness::Unavailable, Some(why));
+    for (playtest, expected) in [
+        ("playtest=other_unsaid", (Readiness::Ready, None)),
+        (
+            "playtest=already,playtest=other_unsaid",
+            not(UnavailableReason::Playing),
+        ),
+        (
+            "playtest=already,playtest=other_in_edit",
+            (Readiness::Ready, None),
+        ),
+        (
+            "playtest=unsaid,playtest=other_silent",
+            not(UnavailableReason::NotKnown),
+        ),
+    ] {
+        let log = LogDir::new();
+        let a = adapter(&format!("normal,two_studios,{playtest}"), &log);
+        let report = a.probe(None).await;
+        assert_eq!(report.instances.value.as_ref().unwrap().len(), 2);
+        assert_eq!(op(&report, "studio.run_tests"), expected, "{playtest}");
         a.shutdown().await;
     }
 }

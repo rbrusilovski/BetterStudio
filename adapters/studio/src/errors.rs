@@ -104,6 +104,15 @@ pub fn from_call_error(e: &CallError) -> OperationError {
     }
 }
 
+/// Whether `e` says that `tool` was asked of Studio and gave no answer in time. Running out of time
+/// before asking, or while starting the server, says nothing about Studio.
+pub fn went_unanswered(e: &OperationError, tool: StudioTool) -> bool {
+    let detail = |name: &str| e.details.as_ref().and_then(|d| d.get(name));
+    e.code == ErrorCode::Timeout
+        && detail("after_ms").is_some()
+        && detail("stage").and_then(Value::as_str) == Some(&stage_name(Stage::Call(tool)))
+}
+
 /// What the adapter knows about the request a reply answers, for the error's details.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReplyContext<'a> {
