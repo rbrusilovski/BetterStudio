@@ -251,6 +251,15 @@ async fn diagnose(folder: &Path) -> DoctorReport {
                 .and_then(|p| p.operations.iter().find(|o| o.operation == d.name.as_str()));
             let readiness = match from_probe {
                 Some(o) => o.clone(),
+                // The probe speaks only for `studio.*`; nothing else reaches a Studio that doesn't
+                // answer either.
+                None if d.needs_editor && probe.as_ref().is_ok_and(nobody_answers) => {
+                    OperationReadiness {
+                        operation: d.name.as_str().into(),
+                        status: Readiness::Unavailable,
+                        reason: Some(BUSY.into()),
+                    }
+                }
                 None if d.needs_editor && probe.is_err() => OperationReadiness {
                     operation: d.name.as_str().into(),
                     status: Readiness::Unavailable,
@@ -344,6 +353,19 @@ async fn diagnose(folder: &Path) -> DoctorReport {
     }
 }
 
+/// The probe's reason for a Studio that is open but doesn't answer.
+const BUSY: &str = "busy";
+
+/// What to do about one.
+const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio doctor` again; if Studio \
+                               still doesn't answer, look at its window: it may be frozen";
+
+/// Whether Studio can't be read because no open Studio answers.
+fn nobody_answers(probe: &ProbeView) -> bool {
+    let mut operations = probe.operations.iter();
+    operations.any(|o| o.operation == "studio.read" && o.reason.as_deref() == Some(BUSY))
+}
+
 /// Whether an operation can't run for a reason a person could do something about. A test run that
 /// has no fixture copy open isn't one: in a real game that is how it should be (decision 0013
 /// rule 3).
@@ -363,6 +385,7 @@ fn next_steps(operations: &[OperationReadiness]) -> String {
             Some("os") => "use BetterStudio's Studio operations on Windows or macOS",
             Some("not_checked") => "fix the checks above (not checked yet)",
             Some("playing") => "stop the playtest in Studio",
+            Some(BUSY) => WAIT_FOR_STUDIO,
             _ => "run `betterstudio connect` to reconnect to Studio",
         };
         if !steps.contains(&step) {
@@ -456,12 +479,27 @@ fn studio_checks(
         }
     };
     let studios = view.studios();
+    let silent: Vec<_> = studios
+        .iter()
+        .filter(|s| s.state == "not_answering")
+        .collect();
     checks.push(match choice {
         Err(err) => check("studio_choice", CheckState::Failed, err.message.clone()),
         Ok(None) => check(
             "studio_choice",
             CheckState::NotReady,
             "no Studio is chosen for this project: run `betterstudio connect`",
+        ),
+        Ok(Some(c)) if silent.iter().any(|s| s.studio_id == c.studio_id) => with(
+            check(
+                "studio_choice",
+                CheckState::NotReady,
+                format!(
+                    "the remembered Studio {} is open but isn't answering: {WAIT_FOR_STUDIO}",
+                    c.studio_id
+                ),
+            ),
+            json!(c),
         ),
         Ok(Some(c)) if studios.iter().any(|s| s.studio_id == c.studio_id) => with(
             check(
@@ -555,14 +593,17 @@ fn studio_checks(
             "no Studio is open: open a place in Roblox Studio with its MCP server on",
         )
     } else {
-        with(
-            check(
-                "studio_instances",
-                CheckState::Ok,
-                format!("{} Studio(s) open", studios.len()),
-            ),
-            json!(studios),
-        )
+        let open = format!("{} Studio(s) open", studios.len());
+        let (state, reason) = if silent.is_empty() {
+            (CheckState::Ok, open)
+        } else if silent.len() < studios.len() {
+            let reason = format!("{open}, {} of them not answering", silent.len());
+            (CheckState::Ok, reason)
+        } else {
+            let reason = format!("{open}, but not answering: {WAIT_FOR_STUDIO}");
+            (CheckState::NotReady, reason)
+        };
+        with(check("studio_instances", state, reason), json!(studios))
     });
     checks
 }

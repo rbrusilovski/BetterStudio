@@ -16,7 +16,7 @@ use betterstudio_core::project::{InitOptions, Project, ProjectError};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, STUDIO_CHOICE_FORMAT_VERSION, SideEffects, Status, StudioChoice,
 };
-use betterstudio_sdk::client::Client;
+use betterstudio_sdk::client::{Client, ClientError};
 use betterstudio_sdk::frontdoor::reports::{ConnectReport, ListedStudio, ProbeView, Readiness};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, open_session, project_folder, studio};
 use serde_json::json;
@@ -279,10 +279,7 @@ async fn call(
     input: serde_json::Value,
 ) -> Result<betterstudio_protocol::OperationResult, FrontDoorError> {
     let request = client.request(name, 1, input);
-    let result = client
-        .call(&request)
-        .await
-        .map_err(|err| FrontDoorError::client(&err))?;
+    let result = client.call(&request).await.map_err(|err| cut_off(&err))?;
     if result.status != Status::Succeeded {
         let first = result.errors.first();
         return Err(FrontDoorError {
@@ -296,6 +293,18 @@ async fn call(
         });
     }
     Ok(result)
+}
+
+/// What to say when the daemon didn't answer. A stopping one finishes what it is doing and then
+/// closes its connections without a word, so the next request here finds only that.
+fn cut_off(err: &ClientError) -> FrontDoorError {
+    let mut said = FrontDoorError::client(err);
+    if matches!(err, ClientError::Closed | ClientError::Io(_)) {
+        said.message.push_str(
+            ", as it does when it is being stopped. Nothing was chosen; run connect again",
+        );
+    }
+    said
 }
 
 fn probe_view(
@@ -345,10 +354,11 @@ fn pick(studios: &[ListedStudio]) -> Result<ListedStudio, FrontDoorError> {
                 .as_ref()
                 .map(|n| format!("  {n}"))
                 .unwrap_or_default(),
-            if s.state == "ready" {
-                ""
-            } else {
-                "  (still starting)"
+            match s.state.as_str() {
+                "ready" => "",
+                "starting" => "  (still starting)",
+                "not_answering" => "  (not answering now)",
+                _ => "  (not ready)",
             }
         );
     }

@@ -1,5 +1,7 @@
 //! Phase 3.2: the capability probe against the fake server.
 
+use std::time::Duration;
+
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchPlan};
 use betterstudio_adapter_studio::probe::{
@@ -7,7 +9,7 @@ use betterstudio_adapter_studio::probe::{
 };
 use betterstudio_protocol::ErrorCode;
 
-use crate::support::{LogDir, STUDIO, adapter};
+use crate::support::{LogDir, STUDIO, adapter, patient_config};
 
 fn op(report: &ProbeReport, name: &str) -> (Readiness, Option<UnavailableReason>) {
     let s = report
@@ -75,6 +77,76 @@ async fn no_studios_is_a_good_probe_with_studio_operations_unavailable() {
     assert_eq!(part.error.unwrap().code, ErrorCode::NotConnected);
     assert_eq!(log.count("tools/call execute_luau"), 0);
     a.shutdown().await;
+}
+
+/// A frozen Studio is still listed, without what only Studio itself can say. It is never called
+/// ready, and what it leaves out is never taken for a no: the place may well be a fixture copy.
+#[tokio::test]
+async fn a_studio_that_doesnt_answer_is_never_ready_and_never_called_no_fixture_copy() {
+    let busy = (Readiness::Unavailable, Some(UnavailableReason::Busy));
+    // `silent`: the list says that it doesn't answer. `frozen`: it only leaves its mode out.
+    for scenario in ["normal,playtest=silent", "normal,playtest=frozen"] {
+        for named in [None, Some(STUDIO)] {
+            let log = LogDir::new();
+            let mut config = patient_config(scenario, &log);
+            config.attach_wait = Duration::from_secs(1);
+            let a = StudioAdapter::new(config);
+            let report = a.probe(named).await;
+            let case = format!("{scenario} {named:?}: {report:?}");
+            let studio = &report.instances.value.as_ref().unwrap()[0];
+            assert_eq!(studio.state, InstanceState::NotAnswering, "{case}");
+            assert_eq!(studio.mode, None, "{case}");
+            for name in ["studio.read", "studio.set_properties", "studio.run_tests"] {
+                assert_eq!(op(&report, name), busy, "{name}, {case}");
+            }
+            assert_eq!(op(&report, "studio.probe"), (Readiness::Ready, None));
+            // Its details aren't asked for: that Luau would only wait in it.
+            let why = report.studio.as_ref().map(|part| {
+                let error = part.error.as_ref().unwrap();
+                error.details.as_ref().unwrap()["reason"].clone()
+            });
+            assert_eq!(why, named.map(|_| "studio_busy".into()), "{case}");
+            assert_eq!(log.count("tools/call execute_luau"), 0, "{case}");
+            a.shutdown().await;
+        }
+    }
+}
+
+/// Until its place is open, nobody can say that it is no fixture copy either.
+#[tokio::test]
+async fn a_named_studio_whose_place_is_still_opening_is_busy() {
+    let log = LogDir::new();
+    let a = adapter("normal,playtest=loading", &log);
+    let report = a.probe(Some(STUDIO)).await;
+    let state = report.instances.value.as_ref().unwrap()[0].state;
+    assert_eq!(state, InstanceState::Starting);
+    for name in ["studio.read", "studio.set_properties", "studio.run_tests"] {
+        let busy = (Readiness::Unavailable, Some(UnavailableReason::Busy));
+        assert_eq!(op(&report, name), busy, "{name}");
+    }
+    a.shutdown().await;
+}
+
+/// Beside one that answers, a Studio that doesn't takes nothing away. Only where no copy is known
+/// to be open does it matter that it may have one.
+#[tokio::test]
+async fn one_studio_that_answers_is_enough_unless_only_the_other_may_have_a_copy() {
+    let ready = (Readiness::Ready, None);
+    let busy = (Readiness::Unavailable, Some(UnavailableReason::Busy));
+    for (scenario, tests) in [
+        ("normal,two_studios,playtest=other_silent", ready),
+        ("not_fixture,two_studios,playtest=other_silent", busy),
+    ] {
+        let log = LogDir::new();
+        let a = adapter(scenario, &log);
+        let report = a.probe(None).await;
+        assert_eq!(op(&report, "studio.read"), ready, "{scenario}");
+        assert_eq!(op(&report, "studio.run_tests"), tests, "{scenario}");
+        let states = report.instances.value.unwrap();
+        assert_eq!(states[0].state, InstanceState::Ready);
+        assert_eq!(states[1].state, InstanceState::NotAnswering);
+        a.shutdown().await;
+    }
 }
 
 #[tokio::test]

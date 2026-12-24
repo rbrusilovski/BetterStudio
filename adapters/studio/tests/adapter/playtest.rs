@@ -268,8 +268,6 @@ async fn a_studio_that_never_answers_is_said_to_be_busy() {
     let report = a.probe(Some(STUDIO)).await;
     let tests = report.operations.last().unwrap();
     assert_eq!(tests.reason, Some(UnavailableReason::Busy));
-    // The other operations go on as before: Studio answers those once it can.
-    assert_eq!(report.operations[1].status, Readiness::Ready);
     assert_eq!(log.count("asked to start"), 0);
     a.shutdown().await;
 }

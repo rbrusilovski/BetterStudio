@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::AccessLevel;
 use serde_json::Value;
@@ -341,4 +343,43 @@ fn connect_to_a_stopping_daemon_says_so_and_writes_no_choice() {
         let choice = project.path().join(".betterstudio").join("studio.json");
         assert!(!choice.exists());
     }
+}
+
+/// The daemon finishes the list it was working on, then closes the connection. All that connect
+/// finds then is that, so it says what the likely reason is.
+#[test]
+fn connect_cut_off_between_two_requests_says_the_daemon_may_be_stopping() {
+    let env = Env::with_scenario("normal,answer_late=1:list_roblox_studios:cue");
+    let daemon = Foreground::start(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let folder = arg(project.path());
+    let going = env.start(&[
+        "connect",
+        "--studio",
+        STUDIO,
+        "--json",
+        "--project",
+        &folder,
+    ]);
+    let deadline = Instant::now() + TIMEOUT;
+    while env.fake.count("tools/call list_roblox_studios") < 1 {
+        assert!(Instant::now() < deadline, "{:#?}", env.fake.lines());
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // The list is still out: the daemon is stopping, and hasn't stopped.
+    let stop = env.cli(&["daemon", "stop"]);
+    assert_eq!(stop.code, 0, "{stop:?}");
+    assert!(stop.stdout.contains("is stopping"), "{stop:?}");
+    assert!(!stop.stdout.contains("Stopped"), "{stop:?}");
+    env.fake.cue();
+    let run = going.end();
+    assert_eq!(run.code, 3, "{run:?}");
+    let report = run.json();
+    assert_eq!(report["studios"][0]["studio_id"], STUDIO, "it was listed");
+    let said = report["error"]["message"].as_str().unwrap();
+    assert!(said.contains("being stopped"), "{said}");
+    assert!(said.contains("run connect again"), "{said}");
+    let choice = project.path().join(".betterstudio").join("studio.json");
+    assert!(!choice.exists());
+    drop(daemon);
 }

@@ -196,6 +196,66 @@ fn doctor_during_a_playtest_says_to_stop_it() {
     daemon.stop();
 }
 
+/// A frozen Studio is still listed. Nothing that needs it is ready, and its place isn't called a
+/// real game: nobody can say what it has open.
+#[test]
+fn doctor_with_a_studio_that_doesnt_answer_calls_nothing_there_ready() {
+    for scenario in ["normal,playtest=silent", "normal,playtest=frozen"] {
+        let env = Env::with_scenario(scenario);
+        let daemon = Foreground::start(&env);
+        let project = connected_project();
+        let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+        assert_eq!(run.code, 8, "{run:?}");
+        let report = run.json();
+        let listed = check(&report, "studio_instances");
+        assert_eq!(listed["details"][0]["state"], "not_answering", "{listed}");
+        for name in ["studio_choice", "studio_instances", "operations"] {
+            let found = check(&report, name);
+            assert_eq!(found["state"], "not_ready", "{found}");
+            let said = found["reason"].as_str().unwrap();
+            assert!(said.contains("doesn't answer"), "{said}");
+            assert!(!said.contains("fixture place"), "{said}");
+        }
+        for name in [
+            "studio.read",
+            "studio.set_properties",
+            "studio.run_tests",
+            "studio.capture",
+            "rig.inspect",
+            "asset.import",
+            "sync.check",
+        ] {
+            let found = operation(&report, name);
+            assert_eq!(found["status"], "unavailable", "{found}");
+            assert_eq!(found["reason"], "busy", "{found}");
+        }
+        assert_eq!(operation(&report, "project.info")["status"], "ready");
+        every_problem_names_a_next_step(&report);
+        assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+        daemon.stop();
+    }
+}
+
+/// Of two Studios, the one that doesn't answer matters to a project that chose it.
+#[test]
+fn doctor_with_two_studios_says_whether_the_chosen_one_answers() {
+    let env = Env::with_scenario("normal,two_studios,playtest=other_silent");
+    let daemon = Foreground::start(&env);
+    for (chosen, code) in [(STUDIO, 0), ("<studio-id-2>", 8)] {
+        let project = project(AccessLevel::ReadWrite);
+        remember(project.path(), chosen);
+        let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+        assert_eq!(run.code, code, "{run:?}");
+        let report = run.json();
+        let listed = check(&report, "studio_instances");
+        assert_eq!(listed["state"], "ok");
+        let said = listed["reason"].as_str().unwrap();
+        assert!(said.contains("1 of them not answering"), "{said}");
+        every_problem_names_a_next_step(&report);
+    }
+    daemon.stop();
+}
+
 #[test]
 fn doctor_a_remembered_studio_that_is_not_open_says_to_connect_again() {
     let env = Env::new();
