@@ -443,45 +443,6 @@ fn own_desktop(sid: PSID) -> io::Result<Vec<u16>> {
     }
 }
 
-/// TEMPORARY
-fn own_rights() -> io::Result<String> {
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_WINDOW_OBJECT,
-    };
-    use windows_sys::Win32::System::StationsAndDesktops::GetProcessWindowStation;
-    let (mut descriptor, mut text) = (ptr::null_mut(), ptr::null_mut());
-    // SAFETY: a trial.
-    let all = unsafe {
-        let error = GetSecurityInfo(
-            GetProcessWindowStation(),
-            SE_WINDOW_OBJECT,
-            4,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            &mut descriptor,
-        );
-        if error != 0 {
-            return Err(io::Error::from_raw_os_error(error as i32));
-        }
-        unless_zero(ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor,
-            SDDL_REVISION_1,
-            4,
-            &mut text,
-            ptr::null_mut(),
-        ))?;
-        text_at(text).to_string_lossy().into_owned()
-    };
-    let aces = all.split_once('(').map_or("", |(_, aces)| aces);
-    Ok(aces
-        .split('(')
-        .filter(|ace| !ace.contains(";S-1-15-") && !ace.contains(";AC)"))
-        .map(|ace| format!("({ace}"))
-        .collect())
-}
-
 /// Has `make` make something that this account may use, and `sid` with `rights`, and nobody else.
 fn made_for(
     sid: &str,
@@ -489,13 +450,8 @@ fn made_for(
     make: impl FnOnce(*const SECURITY_ATTRIBUTES) -> HANDLE,
 ) -> io::Result<HANDLE> {
     // The last part lets in a program with a low integrity level, as all in an AppContainer are.
-    let copied = if rights == STATION && Path::new(r"C:\Users\Public\station.txt").exists() {
-        own_rights()?
-    } else {
-        String::new()
-    };
     let rights = wide(format!(
-        "D:{copied}(A;;GA;;;OW)(A;;{rights};;;{sid})S:(ML;;NW;;;LW)"
+        "D:(A;;GA;;;OW)(A;;{rights};;;{sid})S:(ML;;NW;;;LW)"
     ));
     let mut security = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
