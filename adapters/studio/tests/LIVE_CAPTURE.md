@@ -1,6 +1,6 @@
 # Live check of `studio.capture` (roadmap 2A)
 
-What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. It was run once on macOS, on 2026-12-23. Studio has not yet been tried with what changed since: a hidden 3D view, a small one, another camera in a playtest, and a minimised window. 2h and 2i passed on macOS later that day, before those changes. The tool's description has changed since, so do 2h again. Nothing here has been run on Windows.
+What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. All of it passed on macOS on 2026-12-23, at `90ef2fc` with Studio 0.751.0.7511598, except what wasn't tried: minimising without Stage Manager, the undo steps in 2a, 2b and 2d, 2j with Studio fully closed, and what is newer: the end of small view step 2, and steps 4 and 5. Nothing here has been run on Windows.
 
 **Only a copy of the fixture place, and nothing private on screen.** A picture shows whatever Studio's 3D view does. Keep the pictures and the evidence folder outside the repo, which is public.
 
@@ -47,11 +47,13 @@ Then look yourself:
 
 In Part 2, after 2b, run `aside.json` twice more. With a script tab in front it must be refused (`blank_picture` or `not_drawing`). With Studio minimised it must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
 
-Then a small view, which nobody has seen in real Studio:
+Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.**
 
-1. Dock panels beside and below the 3D view until it is as narrow and as short as they allow. Run `here.json`: it must be `succeeded`, or refused with `view_too_small` (then make the view a little bigger and run it again). Note `viewport` and the picture's `width` and `height`.
-2. Without changing the panels, put a script tab in front and run `aside.json`. It must be refused (`blank_picture`, `not_drawing` or `view_too_small`). `succeeded` is a FAIL: keep the picture.
+1. Dock panels beside and below the 3D view until it is as narrow and as short as they allow. Run `here.json`. `view_too_small` or `blank_picture` is no FAIL here: a good picture can be refused in a small view, and the message must say to make it bigger. Do so a little at a time until it is `succeeded`. Note each `viewport`, and the picture's `width` and `height` at the end. It is a FAIL if that takes a view of more than about 600 by 600.
+2. Without changing the panels, put a script tab in front and run `aside.json`. It must be refused (`blank_picture`, `not_drawing` or `view_too_small`). Then, with the tab still in front, make the room for the 3D view smaller still and run it again: refused too.
 3. Look at Studio's 3D view with its view cube showing, if it does, once small and once big: does the cube stay the same size? Note it.
+4. Studio may report a bigger view than is on screen. Make the 3D view's room small, and simulate a phone with Studio's device simulator, then a device with a 1920 by 1080 screen. For each, run `here.json`, put a script tab in front, and run `aside.json`: the second must be refused. Note `viewport`, how big the view looks on screen, the picture's size and any warning. Then turn the simulator off.
+5. Windows only: note the screen's scale (Settings > System > Display). Set it as high as it goes, 300% or more if it can, and restart Studio. Make the 3D view about 480 by 480 by its `viewport`, put a script tab in front and run `aside.json`: it must be refused. Then set the scale back.
 
 ## Part 2: from the command line and from Claude Code
 
@@ -107,4 +109,4 @@ end
 
 ## Send back
 
-Each test, 1a to 1d and 2a to 2j as PASS or FAIL with what you saw, the tests' output, the `.json` files and Studio's build. Look through the pictures before you send any. Close the copies without saving.
+Each test, 1a to 1d, the script tab, minimised and small view steps, and 2a to 2j as PASS or FAIL with what you saw, the tests' output, the `.json` files, every `viewport` you noted, the screen's scale on Windows, and Studio's build. Look through the pictures before you send any. Close the copies without saving.

@@ -650,11 +650,18 @@ pub fn no_view(studio_id: &str, reason: &str, frames: Option<f64>) -> OperationE
     error(ErrorCode::CapabilityUnavailable, message, details, again)
 }
 
+/// `error`, with the 3D view's size as Studio reports it in `details.viewport`.
+pub fn with_viewport(mut error: OperationError, width: f64, height: f64) -> OperationError {
+    let details = error.details.get_or_insert_with(|| json!({}));
+    details["viewport"] = json!({ "width": width, "height": height });
+    error
+}
+
 /// A capture that gives no picture to rely on, and why. `text` is Studio's own.
 pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> OperationError {
     let message = match reason {
         "blank_picture" => {
-            "Studio's picture is one flat colour, leaving out its top right corner, where Studio may draw its view cube. So it shows nothing of the 3D view. A script or another tab may be in front of the view, or the camera may be inside something or look at nothing. Bring the 3D view to the front, or move the camera, and try again."
+            "Studio's picture is one flat colour, leaving out its top right corner, where Studio may draw its view cube. So it shows nothing of the 3D view. A script or another tab may be in front of the view, or the camera may be inside something or look at nothing. Bring the 3D view to the front, or move the camera, and try again. If the 3D view is small, make it bigger: only a small part of its picture counts then, so a good one can be refused too."
         }
         "no_picture" => "Studio answered without a picture.",
         "several_pictures" => {

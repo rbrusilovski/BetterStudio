@@ -172,7 +172,12 @@ async fn a_hidden_views_picture_shows_nothing() {
     let shot = take(&a, &here()).await.unwrap();
     let err = shot.check(STUDIO).unwrap_err();
     assert_eq!(reason(&err), "blank_picture");
-    assert!(err.retriable);
+    assert!(err.retriable && err.message.contains("make it bigger"));
+    let viewport = &err.details.as_ref().unwrap()["viewport"];
+    assert_eq!(
+        *viewport,
+        serde_json::json!({ "width": 1280.0, "height": 720.0 })
+    );
     a.shutdown().await;
 
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -232,6 +237,30 @@ async fn a_hidden_view_shows_nothing_at_any_size() {
         image::imageops::overlay(&mut picture, &cube.into_rgb8(), left, 0);
         let err = pictured(&shot, picture.into(), view).check(STUDIO);
         assert_eq!(reason(&err.unwrap_err()), "blank_picture", "{view:?}");
+    }
+}
+
+/// Too small is a view that is small both ways. Found only after the camera was moved, it is a failure
+/// and no refusal, and the camera goes back.
+#[tokio::test]
+async fn a_view_is_too_small_only_both_ways() {
+    let log = LogDir::new();
+    let a = adapter("capture=narrow_view,capture=real", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    assert!(shot.check(STUDIO).is_ok());
+
+    for (scenario, code) in [
+        ("capture=small_view", ErrorCode::CapabilityUnavailable),
+        ("capture=shrinks", ErrorCode::Internal),
+    ] {
+        let log = LogDir::new();
+        let err = fails(scenario, &aside(), &log).await;
+        assert_eq!((err.code, reason(&err)), (code, "view_too_small"));
+        assert_eq!(err.details.as_ref().unwrap()["viewport"]["width"], 360.0);
+        assert!(err.retriable && !maybe_moved(&err), "{err:?}");
+        assert_eq!(log.count("tools/call screen_capture"), 0);
+        assert_eq!(moved_and_back(&log), scenario == "capture=shrinks");
     }
 }
 

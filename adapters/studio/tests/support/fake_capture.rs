@@ -19,7 +19,7 @@
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
 //!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back), `silent_on_back` (`done` doesn't say whether it is),
 //!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one),
-//!   `small_view` (360 by 300).
+//!   `small_view` (360 by 300), `narrow_view` (300 by 720), `shrinks` (small once the camera was moved).
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
 //!
@@ -267,6 +267,8 @@ impl Fake {
                 out["viewport"] = match true {
                     _ if self.capture("other_viewport") => json!([720, 720]),
                     _ if self.capture("small_view") => json!([360, 300]),
+                    _ if self.capture("shrinks") && params["again"] == true => json!([360, 300]),
+                    _ if self.capture("narrow_view") => json!([300, 720]),
                     _ => json!([1280, 720]),
                 };
             }

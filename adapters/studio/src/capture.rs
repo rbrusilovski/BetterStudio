@@ -64,8 +64,8 @@ pub const NEAREST: f64 = 0.01;
 
 /// How far from the 3D view's top right corner Studio's view cube may reach, in the view's own units.
 /// Real Studio on macOS drew it over a hidden view of 848 by 670: 103 wide and 119 high with its
-/// margins. How big it is in a small view, or on Windows with a scaled screen, isn't known, so this is
-/// three times that: a cube that never shrinks, on a screen scaled to 300%.
+/// margins. It doesn't shrink: about 100 by 109 in a view of 296 by 396. On Windows with a scaled screen
+/// its size isn't known, so this is three times that, for a screen scaled to 300%.
 const CUBE: f64 = 360.0;
 
 /// The time kept back to put the camera back, in at most two tries: enough to start a new server if
@@ -196,7 +196,7 @@ impl Captured {
     /// Opens the picture, and fails if it shows nothing of the 3D view. With a script tab in front,
     /// real Studio gave a white one with only its view cube, which passed as the view. So the top right
     /// corner doesn't count: a quarter of the picture, or more where the cube could reach further
-    /// ([`CUBE`]).
+    /// ([`CUBE`]). That goes by the view's size as Studio reports it.
     pub fn check(&self, studio_id: &str) -> Result<Picture, OperationError> {
         let corner = |view: f64| (CUBE / view).max(0.5);
         let (corner_width, corner_height) =
@@ -206,7 +206,10 @@ impl Captured {
                 || f64::from(y) >= f64::from(height) * corner_height
         };
         picture::check(&self.picture, judged).map_err(|why| match why {
-            Unusable::Blank => errors::capture_failed(studio_id, "blank_picture", None),
+            Unusable::Blank => {
+                let error = errors::capture_failed(studio_id, "blank_picture", None);
+                errors::with_viewport(error, self.viewport.width, self.viewport.height)
+            }
             Unusable::Unreadable(why) => OperationError {
                 message: format!("Studio's picture {why}."),
                 ..errors::capture_failed(studio_id, "unreadable_picture", None)
@@ -702,7 +705,8 @@ fn drawn(
     }
     // The cube could cover all of it, so a hidden view couldn't be told from a shown one.
     if viewport.iter().all(|side| *side <= CUBE) {
-        return Err(errors::no_view(studio_id, "view_too_small", Some(frames)));
+        let error = errors::no_view(studio_id, "view_too_small", Some(frames));
+        return Err(errors::with_viewport(error, viewport[0], viewport[1]));
     }
     Ok((camera.clone(), viewport, frames))
 }

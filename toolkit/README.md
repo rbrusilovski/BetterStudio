@@ -111,12 +111,12 @@ The answer names the Studio, the place, `edit` or `play`, the camera's position 
 
 | `details.reason` | Because |
 |---|---|
-| `view_too_small` | The 3D view is at most 360 by 360, so a hidden one couldn't be told from a shown one. Make it bigger |
+| `view_too_small` | The 3D view is at most 360 by 360, so a hidden one couldn't be told from a shown one. Make it bigger. `details.viewport` has its size |
 | `not_drawing`, `drawing_unknown` | Studio wasn't seen drawing the view, so a picture could be an old one |
 | `camera_in_playtest` | A `camera` was asked for during a playtest. Nothing moved, and trying again doesn't help: leave out `camera`, or stop the playtest |
 | `no_camera`, `other_view` | The place has no camera now, or a playtest shows the server's side |
 | `camera_not_kept`, `earlier_camera_not_back` | The camera wasn't moved, because Studio can't keep where it was, or because an earlier capture's camera can't be put back |
-| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no whole picture that shows something. Blank means one flat colour, leaving out the top right corner, where Studio may draw its view cube. Behind a script tab Studio gives a white one |
+| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no whole picture that shows something. Blank means one flat colour, leaving out the top right corner, where Studio may draw its view cube. Behind a script tab Studio gives a white one. In a small view a good picture can be refused too: make the view bigger. `details.viewport` has its size |
 | `camera_not_taken`, `camera_moved` | The picture isn't, or may not be, from the camera asked for |
 | `view_changed` | A playtest began or ended, or another place opened, meanwhile |
 | `camera_lost` | Where the camera was after the picture couldn't be read |
@@ -126,7 +126,7 @@ A failure is a refusal (`capability_unavailable`) only if nothing had been moved
 
 What it can't tell:
 
-- **What the picture shows.** Look at it. It can be of something BetterStudio doesn't expect, and a view of one plain colour, such as a wall close by, counts as blank, also if something shows in its top right corner only. The corner is a quarter of the picture, and more in a small view: 360 of the view's own units each way. That is three times what the view cube took on a Mac. How big Studio draws it in a small view, or on Windows, hasn't been seen.
+- **What the picture shows.** Look at it. It can be of something BetterStudio doesn't expect, and a view of one plain colour, such as a wall close by, counts as blank, also if something shows in its top right corner only. The corner is a quarter of the picture, and more in a small view: 360 of the view's own units each way. That is three times what the view cube took on a Mac. It is about as big there in a small view; on Windows nobody has looked. All of this goes by the view's size as Studio reports it. If Studio reports a much bigger view than is on screen, a hidden view could pass.
 - **Whether the picture is new,** other than by counting the frames Studio draws just before it. It counts them while the view is hidden too. A minimised Studio on macOS went on drawing, and its pictures were right.
 - **What a playtest's own scripts do** to the view between two looks at the camera.
 - **Some damage.** A JPEG with a part missing is refused, but not one whose colours are wrong. A progressive JPEG is always refused, since a missing part can't be seen in one; Studio's are of the ordinary kind.
