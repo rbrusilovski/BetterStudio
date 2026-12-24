@@ -32,7 +32,7 @@ pub const FAMILIES: [(&str, &str); 10] = [
     ),
     (
         "scene_change",
-        "Changes the open Studio place; only Studio can undo it. Read with studio.read \
+        "Changes the open Studio place; only Studio can undo it. Run studio.read \
          first and pass its revision as expected_revision. stale_revision: run the read \
          in details.next. If a change comes back unknown, read before you try again.",
     ),
@@ -59,11 +59,10 @@ pub const FAMILIES: [(&str, &str); 10] = [
     ),
     (
         SKILLS_CHANGE,
-        "Changes this project's skills, or runs a changing tool for one. It installs and updates \
-         only those that come with BetterStudio. Any other is for a person to do in a terminal: \
-         ask them to, and never do it for them. If the project's own changes to a skill don't fit \
-         a version, ask the person. If a change comes back unknown, look (skills.list, or the \
-         tool's own check) before you try again.",
+        "Changes this project's skills. It installs and updates only those that come with \
+         BetterStudio. Any other is for a person to do in a terminal: ask them to, and never do \
+         it for them. If the project's own changes to a skill don't fit a version, ask the \
+         person. If a change comes back unknown, look with skills.list before you try again.",
     ),
     (
         KNOWLEDGE,
@@ -91,8 +90,7 @@ const WORDS: [(&str, &str); 30] = [
     ("asset.check", "is an imported model like its .glb"),
     (
         "asset.import",
-        "adds a .glb's model to a test place, without expected_revision; if cancelled or \
-         unknown, run asset.check",
+        "adds a .glb to a test place (no expected_revision); if cancelled or unknown, run asset.check",
     ),
     (
         "asset.import_by_hand",
@@ -117,11 +115,12 @@ const WORDS: [(&str, &str); 30] = [
     ("skills.remove", ""),
     ("skills.report", ""),
     ("skills.rollback", "undoes the last update"),
-    (SKILLS_RUN, "{use, tool, input}: runs a tool its page names"),
     (
-        SKILLS_RUN_CHANGE,
-        "runs one that changes something, only if the job needs it",
+        SKILLS_RUN,
+        "{use, tool, input}: runs a tool its page names. One that changes something, only if the \
+         job needs it: skills.run_change in scene_change",
     ),
+    (SKILLS_RUN_CHANGE, ""),
     ("skills.update", ""),
     (
         "skills.use",

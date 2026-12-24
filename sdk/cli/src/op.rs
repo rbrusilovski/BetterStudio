@@ -21,8 +21,8 @@ use betterstudio_protocol::{
 use betterstudio_sdk::client::{Client, ClientError, ControlClient, RawResult};
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
-    FrontDoorError, Invocation, exit, open_control, open_session, project_folder, read_timeout,
-    readback, running, summarize, summarize_for,
+    FrontDoorError, Invocation, asked_descriptor, exit, open_control, open_session, project_folder,
+    read_timeout, readback, running, summarize, summarize_for,
 };
 use serde_json::{Value, json};
 
@@ -474,16 +474,16 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     let changing =
         granted == AccessLevel::ReadWrite && descriptor.as_ref().is_some_and(changes_something);
 
+    let asked = asked_descriptor(&invocation, descriptor.as_ref(), &list.operations);
     let mut filled = Filled::Given;
     if !invocation.names_studio() {
-        let taker = studio::takes_the_studio(&invocation, descriptor.as_ref(), &list.operations);
-        let needs = taker.is_some_and(studio::fills_studio_id);
+        let needs = asked.is_some_and(studio::fills_studio_id);
         let choice = if needs {
             studio::read_choice(&folder)?
         } else {
             None
         };
-        filled = studio::fill_studio_id(&mut invocation, taker, choice.as_ref());
+        filled = studio::fill_studio_id(&mut invocation, asked, choice.as_ref());
     }
     if filled == Filled::NoChoice {
         out.note(studio::CHOOSE_FIRST);
@@ -495,8 +495,9 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     // sends it again. A read stays exit 3.
     // Wait as long as the daemon may take: the operation's deadline plus 10 s (rule 18).
     let answer = match &descriptor {
-        Some(tool) if tool.tool.is_some() => {
-            run_until_ctrl_c(out, &mut client, &request, tool, changing).await?
+        Some(own) if own.tool.is_some() => {
+            let tool = asked.unwrap_or(own);
+            run_until_ctrl_c(out, &mut client, &request, own, tool, changing).await?
         }
         _ => {
             let wait = read_timeout(descriptor.as_ref());
@@ -524,13 +525,14 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     Ok(exit::exit_code(&raw.result))
 }
 
-/// Runs a tool, saying on stderr every few seconds that it still runs. Ctrl-C cancels it, and its
+/// Runs `tool`, by itself or for a skill through the operation `own`, saying on stderr every few seconds that it still runs. Ctrl-C cancels it, and its
 /// result then says how it ended (decision 0017); a second Ctrl-C leaves without that. If this
 /// program is ended in any other way, its connection closes, which cancels the tool too.
 async fn run_until_ctrl_c(
     out: Output,
     client: &mut Client,
     request: &Request,
+    own: &OperationDescriptor,
     tool: &OperationDescriptor,
     changing: bool,
 ) -> Result<Result<RawResult, ClientError>, FrontDoorError> {
@@ -553,7 +555,7 @@ async fn run_until_ctrl_c(
     let tell = async |progress: running::Progress| out.note(&progress.to_string());
     tokio::select! {
         biased;
-        answer = running::call_tool(client, request, tool, cancel, tell) => Ok(answer),
+        answer = running::call_tool(client, request, own, tool, cancel, tell) => Ok(answer),
         () = again => {
             let mut message = format!(
                 "left before the daemon said how {name} ended; leaving cancels it, if it was still \
@@ -563,7 +565,7 @@ async fn run_until_ctrl_c(
                 message.push_str(&format!(
                     ", but {}. Before trying it again, {}.",
                     readback::what_may_be(name),
-                    readback::unknown_outcome_hint(name, &request.input)
+                    readback::unknown_outcome_hint(own.name.as_str(), &request.input)
                 ));
             }
             Err(FrontDoorError {

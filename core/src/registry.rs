@@ -23,7 +23,7 @@ use crate::permissions;
 use crate::project::Project;
 use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
-use crate::tools::{self, ChangeGate, Runs, Tool, ToolHandler};
+use crate::tools::{self, ChangeGate, Runs, STOP_SECONDS, StartedTool, Tool, ToolHandler};
 use crate::turns::{NoTurn, Turn};
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
@@ -178,11 +178,14 @@ pub struct Context<'a> {
 impl Context<'_> {
     /// Runs another operation as this one's work: for the same caller, in the same scope, as a dry
     /// run if this is one, and with this one's cancel and change gate. What the dispatcher checks
-    /// before it runs an operation is checked here for the other one too.
+    /// before it runs an operation is checked here for the other one too. If the other one is a tool
+    /// that doesn't end in time, the client hears so by the tool's own limit, with `if_given_up` as
+    /// the `output`.
     pub(crate) fn run_another(
         &self,
         operation: Operation,
         input: Value,
+        if_given_up: Value,
     ) -> Result<Outcome<Value>, OperationError> {
         let Lookup::Found(found) = self.registry.lookup(&operation) else {
             return Err(OperationError {
@@ -203,6 +206,15 @@ impl Context<'_> {
         };
         permissions::check(self.project_session()?, &request, found.descriptor())?;
         let prepared = found.prepare(request.input.clone())?;
+        if let Some(facts) = &found.descriptor().tool {
+            let limit_seconds = facts.limits.time_seconds;
+            self.gate.starts(StartedTool {
+                name: request.operation.name.clone(),
+                deadline: Duration::from_secs((limit_seconds + STOP_SECONDS).into()),
+                limit_seconds,
+                output: if_given_up,
+            });
+        }
         prepared(&Context {
             caller: self.caller,
             request: &request,
@@ -734,7 +746,9 @@ mod tests {
                 // An import sends and reads every mesh and picture.
                 "asset.import" => (DurationClass::Minutes, true),
                 // As long as the longest tool, and Studio only if that needs it.
-                "skills.run" | "skills.run_change" => (DurationClass::Minutes, false),
+                "skills.run" => (DurationClass::Minutes, false),
+                // What it runs changes the open place.
+                "skills.run_change" => (DurationClass::Minutes, true),
                 "asset.check" | "asset.import_by_hand" => (DurationClass::Seconds, true),
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),

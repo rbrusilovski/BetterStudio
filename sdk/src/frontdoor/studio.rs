@@ -168,25 +168,8 @@ pub enum Filled {
     FromChoice(String),
 }
 
-/// Which operation's input `invocation` gives a `studio_id` in: `own`, which describes its operation,
-/// or the tool that it runs for a skill, from `all`.
-pub fn takes_the_studio<'a>(
-    invocation: &Invocation,
-    own: Option<&'a OperationDescriptor>,
-    all: &'a [OperationDescriptor],
-) -> Option<&'a OperationDescriptor> {
-    let operation = invocation.operation.as_str();
-    match asked_for(operation, &invocation.input).0 {
-        asked if asked == operation => own,
-        tool => {
-            let tools = all.iter().filter(|d| d.name.as_str() == tool);
-            tools.max_by_key(|d| d.version.get())
-        }
-    }
-}
-
 /// Fills the remembered `studio_id` into `invocation`'s input when [`fills_studio_id`] says so of
-/// `descriptor`, from [`takes_the_studio`], and the input leaves it out (decision 0008 rule 8, 0009
+/// `descriptor`, from [`asked_descriptor`](super::asked_descriptor), and the input leaves it out (decision 0008 rule 8, 0009
 /// rule 12). Never overrides a `studio_id` the caller gave, and never fills one into any other
 /// operation whose `studio_id` is optional.
 pub fn fill_studio_id(
@@ -241,6 +224,7 @@ pub const CHOOSE_FIRST: &str = "no Studio is chosen for this project: run `bette
 
 #[cfg(test)]
 mod tests {
+    use super::super::asked_descriptor;
     use super::*;
     use betterstudio_protocol::{DurationClass, OperationName, OperationVersion, SideEffects};
     use serde_json::json;
@@ -407,7 +391,7 @@ mod tests {
         ] {
             let input = json!({ "use": "u", "tool": tool, "input": given });
             let mut inv = Invocation::new("skills.run_change", 1, input).unwrap();
-            let takes = takes_the_studio(&inv, Some(&run), &all);
+            let takes = asked_descriptor(&inv, Some(&run), &all);
             fill_studio_id(&mut inv, takes, Some(&remembered));
             let wanted = json!({ "use": "u", "tool": tool, "input": filled });
             assert_eq!(inv.input, wanted);

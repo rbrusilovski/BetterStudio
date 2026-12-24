@@ -80,6 +80,23 @@ impl World {
         self.env.cli(&[args, &["--project", &project]].concat())
     }
 
+    /// Starts a run of `test.tool` that first runs a program, and then works for some seconds without
+    /// heeding a cancel. Waits until that program has run.
+    #[cfg(unix)]
+    fn begin(&self, its_use: &str, seconds: u8) -> Going {
+        let project = arg(self.project.path());
+        let input = json!({ "first": "leave", "mode": "work", "seconds": seconds }).to_string();
+        let args = ["skills", "run", its_use, "test.tool", "--json"];
+        let more = ["--input", &input, "--project", &project];
+        let going = self.env.start(&[&args[..], &more].concat());
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.pids.exists() {
+            assert!(Instant::now() < deadline, "the program never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        going
+    }
+
     /// Installs a skill and starts a use of it, and gives the use's ID.
     fn start_use(&self, skill: &str) -> String {
         let run = self.cli(&["skills", "install", skill]);
@@ -163,14 +180,29 @@ fn a_run_for_a_skill_is_the_tools_own_and_names_the_skill() {
         }
         mcp.close().await;
     });
+    // A dry run is an answer too.
+    let dry = [
+        "skills",
+        "run",
+        &its_use,
+        "test.tool",
+        "--json",
+        "--dry-run",
+        "--input",
+    ];
+    let dry = world.cli(&[&dry[..], &[r#"{"mode":"say"}"#]].concat());
+    assert_eq!(dry.code, 0, "{dry:?}");
+    let warning = &dry.json()["warnings"][0]["message"];
+    cost += tokens::count(warning.as_str().unwrap());
     let report = world.cli(&["skills", "report", &its_use, "--json"]);
-    let ran = json!([{
-        "skill": "runner", "tool": "test.tool", "version": 7, "runs": 2 * cases.len(), "tokens": cost,
+    let called = json!([{
+        "skill": "runner", "tool": "test.tool", "version": 7,
+        "calls": 2 * cases.len() + 1, "tokens": cost,
     }]);
-    assert_eq!(report.json()["output"]["tools"], ran);
+    assert_eq!(report.json()["output"]["tools"], called);
     let report = world.cli(&["skills", "report", &its_use]).stdout;
     assert!(
-        report.contains("Ran test.tool 14 times for runner"),
+        report.contains("Called test.tool 15 times for runner"),
         "{report}"
     );
 }
@@ -193,7 +225,7 @@ fn what_a_skill_doesnt_declare_never_starts() {
             let family = if command == "run" {
                 "skills"
             } else {
-                "skills_change"
+                "scene_change"
             };
             let got = mcp
                 .call(family, call(operation, &its_use, "test.tool", &hang))
@@ -273,6 +305,114 @@ fn a_run_for_a_skill_is_cancelled_like_any_tool() {
     }
 }
 
+/// What an answer says in place of a tool's own: for which skill and tool it was asked, and no more.
+fn for_the_runner(its_use: &str) -> Value {
+    json!({
+        "use": its_use,
+        "skill": { "id": "runner", "version": "0.1.0" },
+        "tool": { "name": "test.tool", "version": 7, "tested": true },
+    })
+}
+
+/// A tool that doesn't end in time is answered for at its own limit, and one that doesn't heed a
+/// cancel soon after that. Both answers say for which skill and tool it was.
+#[test]
+fn a_run_for_a_skill_that_hangs_is_given_up_like_any_tool() {
+    let deaf = json!({ "mode": "work", "seconds": 20 });
+    let late = || {
+        let world = World::with_test_tool(1);
+        let _daemon = Foreground::start(&world.env);
+        let its_use = world.start_use("runner");
+        let typed = deaf.to_string();
+        let started = Instant::now();
+        let args = ["skills", "run", &its_use, "test.tool", "--json", "--input"];
+        let run = world.cli(&[&args[..], &[&typed]].concat());
+        // Its limit and 5 s, not the 125 s of the command. The rest is for a slow machine.
+        assert!(started.elapsed() < Duration::from_secs(15), "{run:?}");
+        let answer = run.json();
+        let error = &answer["errors"][0];
+        assert_eq!(error["code"], "timeout", "{answer}");
+        assert_eq!(error["details"]["limit_seconds"], 1, "{answer}");
+        let said = error["message"].as_str().unwrap();
+        assert!(said.starts_with("test.tool wasn't finished"), "{said}");
+        assert_eq!(answer["output"], for_the_runner(&its_use));
+        let said = "test.tool is still running after 5 s (it may take up to 1 s)";
+        assert!(run.stderr.contains(said), "{run:?}");
+    };
+    #[cfg(unix)]
+    let cancelled = || {
+        let world = World::with_test_tool(60);
+        let _daemon = Foreground::start(&world.env);
+        let its_use = world.start_use("runner");
+        let mut going = world.begin(&its_use, 20);
+        let started = Instant::now();
+        going.ctrl_c();
+        let run = going.end();
+        assert!(started.elapsed() < Duration::from_secs(15), "{run:?}");
+        let answer = run.json();
+        assert_eq!(answer["errors"][0]["code"], "cancelled", "{answer}");
+        let said = answer["errors"][0]["message"].as_str().unwrap();
+        assert!(said.starts_with("test.tool was cancelled, but"), "{said}");
+        assert_eq!(answer["output"], for_the_runner(&its_use));
+    };
+    std::thread::scope(|both| {
+        both.spawn(late);
+        #[cfg(unix)]
+        both.spawn(cancelled);
+    });
+}
+
+/// Once the tool has ended, its answer is given, also when it can't be noted for the report and is
+/// cancelled meanwhile (decision 0017 rule 6).
+#[cfg(unix)]
+#[test]
+fn a_finished_answer_is_never_taken_back() {
+    let one = |seconds: u8, cancel_after: u64| {
+        let world = World::with_test_tool(60);
+        let _daemon = Foreground::start(&world.env);
+        let its_use = world.start_use("runner");
+        let mut going = world.begin(&its_use, seconds);
+        // Another command has the uses, and doesn't let go.
+        let lock = (world.project.path()).join(".betterstudio/skill-uses/.lock");
+        let lock = std::fs::File::options().write(true).open(lock).unwrap();
+        lock.lock().unwrap();
+        std::thread::sleep(Duration::from_secs(cancel_after));
+        going.ctrl_c();
+        going.end().json()
+    };
+    let (after, before) = std::thread::scope(|both| {
+        // Cancelled once it has ended, while the note waits.
+        let after = both.spawn(|| one(1, 2));
+        // Cancelled while it works, which it doesn't heed. It ends before it is given up, and the note
+        // would come after that.
+        let before = both.spawn(|| one(4, 0));
+        (after.join().unwrap(), before.join().unwrap())
+    });
+    for answer in [after, before] {
+        assert_eq!(answer["status"], "succeeded", "{answer}");
+        assert_eq!(answer["output"]["result"]["answer"]["said"], "worked");
+        not_noted(&answer);
+    }
+}
+
+/// Asserts that an answer warns of the report alone, and says nothing that makes an agent run the
+/// tool again.
+fn not_noted(answer: &Value) {
+    let warnings = answer["warnings"].as_array().unwrap();
+    let about = |warning: &&Value| {
+        warning["message"]
+            .as_str()
+            .unwrap()
+            .contains("skills.report")
+    };
+    let said: Vec<_> = warnings.iter().filter(about).collect();
+    assert_eq!(said.len(), 1, "{answer}");
+    let all = answer["warnings"].to_string().to_lowercase();
+    for wrong in ["try again", "did nothing", "nothing was"] {
+        assert!(!all.contains(wrong), "{all}");
+    }
+}
+
 /// A project with a model file, and a skill that builds it in Studio and compares it.
 fn builder(studio: &MockStudio) -> World {
     let changes = ["model", "studio_memory", "saved_answers", "undo_waypoints"];
@@ -315,7 +455,7 @@ fn a_tool_that_changes_the_place_has_its_own_command() {
     runtime().block_on(async {
         let mcp = world.env.mcp(world.project.path(), &["--read-only"]).await;
         let import = call("skills.run_change", &its_use, "asset.import", &prop("One"));
-        let got = structured(&mcp.call("skills_change", import).await);
+        let got = structured(&mcp.call("scene_change", import).await);
         assert_eq!(got["errors"][0]["code"], "permission_denied", "{got}");
         mcp.close().await;
     });
@@ -374,9 +514,9 @@ fn a_change_for_a_skill_is_never_made_twice() {
     twice["idempotency_key"] = json!("k-1");
     runtime().block_on(async {
         let mcp = world.env.mcp(world.project.path(), &[]).await;
-        let first = structured(&mcp.call("skills_change", twice.clone()).await);
+        let first = structured(&mcp.call("scene_change", twice.clone()).await);
         assert_eq!(first["status"], "succeeded", "{first}");
-        let again = structured(&mcp.call("skills_change", twice).await);
+        let again = structured(&mcp.call("scene_change", twice).await);
         assert_eq!(first, again);
         mcp.close().await;
     });
@@ -390,7 +530,7 @@ fn a_change_for_a_skill_is_never_made_twice() {
     mcp.request(
         1,
         "tools/call",
-        json!({ "name": "skills_change", "arguments": late }),
+        json!({ "name": "scene_change", "arguments": late }),
     );
     let deadline = Instant::now() + TIMEOUT;
     while studio.count("import_add") < 2 {
@@ -408,4 +548,29 @@ fn a_change_for_a_skill_is_never_made_twice() {
             .contains("cancel came too late"),
         "{given}"
     );
+}
+
+/// A change that can't be noted for the report is still told in full.
+#[test]
+fn a_change_that_cant_be_noted_keeps_its_answer() {
+    let studio = MockStudio::open();
+    let world = builder(&studio);
+    let _daemon = Foreground::start(&world.env);
+    let its_use = world.start_use("runner");
+    // Something removes the use's file while the import is on its way.
+    let uses = world.project.path().join(".betterstudio/skill-uses");
+    let file = uses.join(format!("{its_use}.json"));
+    let gone = file.clone();
+    studio.before_does("import_add", 1, move || {
+        std::fs::remove_file(&gone).unwrap();
+    });
+    let input = json!({ "studio_id": STUDIO, "file": "prop.glb", "name": "One" }).to_string();
+    let args = ["skills", "run-change", &its_use, "asset.import", "--json"];
+    let run = world.cli(&[&args[..], &["--input", &input]].concat());
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(!file.exists());
+    let built = run.json();
+    assert_eq!(built["changes"][0]["state"], "verified", "{built}");
+    assert_eq!(built["output"]["result"]["result"], "matches", "{built}");
+    not_noted(&built);
 }

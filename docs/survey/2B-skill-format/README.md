@@ -216,7 +216,8 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - **Refused before anything starts,** with the reason in `details`: a use that isn't there (`not_a_use`), a skill the use doesn't have (`unknown_skill`), a tool that isn't in `[[tools]]` (`undeclared_tool`), a need or a change that the skill doesn't say (`undeclared`), a tool that no skill runs (`never_for_a_skill`), one for the other command (`other_command`), and one that isn't here or not in a version that fits (`not_a_tool`, `tool_missing`, `tool_version`). All of a use's packages are checked first, as for a page.
 - **It is the tool's own run.** Access, folders, needs, limits, dry run, key and cancel are checked and work as when the agent runs the tool itself. `skills.run` takes no key, like the tools it runs. For `skills.run_change`, a key belongs to that command: sent to the tool itself, it is another request.
 - **`studio_id`** that the input leaves out is filled in from the project's choice, as for the tool itself.
-- **`skills.report` has `tools`,** `[{skill, tool, version, runs, tokens}]`: how often the use ran each tool to an end, and the tokens of what came back. No limit counts them. A run that isn't noted, because the use's file can't be written, still gives its answer, with a warning.
+- **`skills.report` has `tools`,** `[{skill, tool, version, calls, tokens}]`: how often the use called each tool and got its answer, and the tokens of what came back. A dry run counts, and so does a call that the tool itself refused. No limit counts them. A call that can't be noted within 2 s still gives its answer, with a warning that only the report may lack it.
+- **Once the tool has ended, its answer is given,** whatever comes after that: a cancel, the time limit, or a use that another command has.
 
 **`skills check <folder>`** exits 0 for a good package and 2 for a refused one, one with a newer format included. It exits 1 when the computer couldn't read a file or folder, which says nothing about the package. It needs no daemon and no project, and with `--json` prints [`skill-check-report`](../../../sdk/schemas/skill-check-report.schema.json) or the usual error with the findings in `details`.
 
@@ -240,7 +241,9 @@ The person's approvals are in `.betterstudio/approved-skills.json` in their home
 
 | Read-only, family `skills` | Changing, family `skills_change` |
 |---|---|
-| `skills.list`, `skills.inspect`, `skills.use`, `skills.read`, `skills.run`, `skills.report` | `skills.install`, `skills.update`, `skills.rollback`, `skills.remove`, `skills.run_change` |
+| `skills.list`, `skills.inspect`, `skills.use`, `skills.read`, `skills.run`, `skills.report` | `skills.install`, `skills.update`, `skills.rollback`, `skills.remove` |
+
+`skills.run_change` is in the family `scene_change`, with the tools that it runs. Many clients keep a person's "always allow" for a whole family, and one given for installing skills must not also allow changes to the open place. The coordinating agent chose this while Rik was away (2026-12-24), **for Rik to confirm.** The text of `skills` says where to find it.
 
 On the command line they are `betterstudio skills list` and so on. It also has `skills check <folder>` for authors, and `skills index` for the `AGENTS.md` block.
 
@@ -254,7 +257,7 @@ On the command line they are `betterstudio skills list` and so on. It also has `
 
 - It gives the tool's own status, errors and warnings, unchanged. Its `output` is `{use, skill: {id, version}, tool: {name, version, tested}, result}`, where `result` is what the tool's `output` would be.
 - 2A's failed runs have no output, so pull request 5 adds this one, without `result`, to runs that failed, timed out or were cancelled. An answer with no status, and a refusal because the use isn't known, can't name the skill.
-- It can be cancelled like any tool. Its descriptor has the `tool` part, with no needs, `saved_answers` as its only change, and the longest limits a tool may have. Its description says that the tool it runs may need more and leave more behind. So [0017](https://github.com/rbrusilovski/BetterStudio/pull/34) applies as it is. Its name keeps it in the family `skills`, not `tools`. `tool list` leaves it out, and no skill can run it. A run ends at the tool's own time limit.
+- It can be cancelled like any tool. Its descriptor has the `tool` part, with no needs, `saved_answers` as its only change, and the longest limits a tool may have. Its description says that the tool it runs may need more and leave more behind. So [0017](https://github.com/rbrusilovski/BetterStudio/pull/34) applies as it is. Its name keeps it in the family `skills`, not `tools`. `tool list` leaves it out, and no skill can run it. A run ends at the tool's own time limit. One that doesn't end then, or doesn't heed a cancel, is answered for 5 s later, as for the tool itself, with the tool's name and limit and the same `output` without `result`.
 - It is marked read-only, so it runs only read-only tools.
 
 **`skills.run_change`** runs the tools that change something. Rik chose a separate command for them (2026-12-24). It works as `skills.run` does, and also:

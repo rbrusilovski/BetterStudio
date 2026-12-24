@@ -279,6 +279,23 @@ pub fn asked_for<'a>(operation: &'a str, input: &'a Value) -> (&'a str, &'a Valu
     (operation, input)
 }
 
+/// What describes the operation that `invocation` asks for in the end ([`asked_for`]): `own`, which
+/// describes its operation, or the tool that it runs for a skill, from `all`.
+pub fn asked_descriptor<'a>(
+    invocation: &Invocation,
+    own: Option<&'a OperationDescriptor>,
+    all: &'a [OperationDescriptor],
+) -> Option<&'a OperationDescriptor> {
+    let operation = invocation.operation.as_str();
+    match asked_for(operation, &invocation.input).0 {
+        asked if asked == operation => own,
+        tool => {
+            let tools = all.iter().filter(|d| d.name.as_str() == tool);
+            tools.max_by_key(|d| d.version.get())
+        }
+    }
+}
+
 /// The project folder a front door works on: `given`, or the current folder, made absolute
 /// (decision 0008 rule 4). It isn't checked to exist here; the daemon's `hello` does that.
 pub fn project_folder(given: Option<&Path>) -> Result<PathBuf, FrontDoorError> {
@@ -362,16 +379,19 @@ pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Dura
 /// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
 /// family. `studio.run_tests` is `test_run` (decision 0013 rule 6): in `scene_change` it would be
 /// called destructive, which it isn't. `knowledge.*` that only reads is `knowledge`, and `skills.*`
-/// is `skills` or `skills_change` (decision 0019 rule 11), also the two that run a skill's tools. A
-/// tool is in `tools`, whatever its name, if it only reads. `asset.import` changes the place, so it
-/// is in `scene_change`; any other tool that changes something stays out until a family for it is
-/// named here.
+/// is `skills` or `skills_change` (decision 0019 rule 11). A tool is in `tools`, whatever its name, if
+/// it only reads. `asset.import` changes the place, so it is in `scene_change`; any other tool that
+/// changes something stays out until a family for it is named here. `skills.run_change` is where the
+/// tools that it runs are: a person who always allows changes of the project's skills hasn't allowed
+/// changes of the place.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
     if descriptor.side_effects.needs_approval() {
         return None;
     }
-    if name == "asset.import" && descriptor.side_effects == SideEffects::ChangesProject {
+    if ["asset.import", SKILLS_RUN_CHANGE].contains(&name)
+        && descriptor.side_effects == SideEffects::ChangesProject
+    {
         return Some("scene_change");
     }
     if name.starts_with("skills.") {
@@ -571,7 +591,7 @@ mod tests {
             ("skills.update", ChangesProject, Some("skills_change")),
             ("skills.rollback", ChangesProject, Some("skills_change")),
             ("skills.run", ReadOnly, Some("skills")),
-            ("skills.run_change", ChangesProject, Some("skills_change")),
+            ("skills.run_change", ChangesProject, Some("scene_change")),
         ];
         for (name, effects, family) in cases {
             assert_eq!(mcp_family(&descriptor(name, effects)), family, "{name}");
@@ -586,7 +606,7 @@ mod tests {
             ("mesh.upload", External, None),
             // These have the facts of a tool, for the tool that they run.
             ("skills.run", ReadOnly, Some("skills")),
-            ("skills.run_change", ChangesProject, Some("skills_change")),
+            ("skills.run_change", ChangesProject, Some("scene_change")),
         ] {
             let mut tool = descriptor(name, effects);
             tool.tool = Some(betterstudio_protocol::ToolFacts {

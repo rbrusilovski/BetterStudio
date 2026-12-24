@@ -89,21 +89,21 @@ pub struct UseReport {
     pub skills: BTreeMap<SkillId, SkillVersion>,
     /// Every page that was sent, in order. A page that was read twice is here twice.
     pub pages: Vec<SentPage>,
-    /// The tools it ran, in the order of their first runs.
-    pub ran: Vec<RanTool>,
+    /// The tools it called, in the order of their first calls.
+    pub called: Vec<CalledTool>,
 }
 
-/// The runs of one tool.
+/// The calls of one tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RanTool {
-    /// The skill that it ran for.
+pub struct CalledTool {
+    /// The skill that it was called for.
     pub skill: SkillId,
     /// The tool's name.
     pub tool: OperationName,
     /// Its version.
     pub version: OperationVersion,
-    /// How many times it ran.
-    pub runs: usize,
+    /// How many times it was called and answered, a dry run or a refusal of the tool's included.
+    pub calls: usize,
     /// What its answers cost together. No limit counts this.
     pub tokens: usize,
 }
@@ -145,9 +145,9 @@ struct Content {
     /// The texts of the project's own changes to them.
     changes: BTreeMap<String, String>,
     sent: Vec<Sent>,
-    /// Left out by a BetterStudio that ran no tools for a skill.
+    /// Left out by a BetterStudio that called no tools for a skill.
     #[serde(default)]
-    ran: Vec<Ran>,
+    called: Vec<Called>,
     /// In seconds since 1970.
     last_command: u64,
 }
@@ -162,11 +162,11 @@ struct Sent {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Ran {
+struct Called {
     skill: String,
     tool: OperationName,
     version: OperationVersion,
-    runs: u32,
+    calls: u32,
     tokens: u32,
 }
 
@@ -178,7 +178,7 @@ struct Use {
     packages: BTreeMap<SkillId, Package>,
     changes: BTreeMap<SkillId, Overrides>,
     pages: Vec<SentPage>,
-    ran: Vec<RanTool>,
+    called: Vec<CalledTool>,
 }
 
 impl Store<'_> {
@@ -204,7 +204,7 @@ impl Store<'_> {
             packages: opened.packages,
             changes: opened.changes,
             pages: Vec::new(),
-            ran: Vec::new(),
+            called: Vec::new(),
         };
         let page = started.send(id, ENTRY_FILE, &opened.gaps)?;
         started.save(&folder)?;
@@ -257,11 +257,18 @@ impl Store<'_> {
                 ..err
             })?;
             if choice.changes != changes {
-                let (what, command) = match choice.changes {
-                    true => ("changes something", SKILLS_RUN_CHANGE),
-                    false => ("only reads", SKILLS_RUN),
+                let (what, command, typed) = match choice.changes {
+                    true => (
+                        "changes something",
+                        SKILLS_RUN_CHANGE,
+                        "`skills run-change`",
+                    ),
+                    false => ("only reads", SKILLS_RUN, "`skills run`"),
                 };
-                let message = format!("`{}` {what}: run it with `{command}`", declared.name);
+                let message = format!(
+                    "`{}` {what}: run it with `{command}` ({typed} on the command line)",
+                    declared.name
+                );
                 return Err(refused("other_command", message));
             }
             Ok(AllowedTool {
@@ -273,28 +280,28 @@ impl Store<'_> {
         })
     }
 
-    /// Notes that a use ran a tool, whose answer cost `tokens`.
-    pub fn count_run(
+    /// Notes that a use called a tool, whose answer cost `tokens`.
+    pub fn count_call(
         &self,
         use_id: &str,
         tool: &AllowedTool,
         tokens: usize,
     ) -> Result<(), OperationError> {
         self.go_on(use_id, |this| {
-            let same = |one: &&mut RanTool| {
+            let same = |one: &&mut CalledTool| {
                 (&one.skill, &one.tool, one.version)
                     == (&tool.skill, &tool.name, tool.choice.version)
             };
-            match this.ran.iter_mut().find(same) {
-                Some(ran) => {
-                    ran.runs = ran.runs.saturating_add(1);
-                    ran.tokens = ran.tokens.saturating_add(tokens);
+            match this.called.iter_mut().find(same) {
+                Some(called) => {
+                    called.calls = called.calls.saturating_add(1);
+                    called.tokens = called.tokens.saturating_add(tokens);
                 }
-                None => this.ran.push(RanTool {
+                None => this.called.push(CalledTool {
                     skill: tool.skill.clone(),
                     tool: tool.name.clone(),
                     version: tool.choice.version,
-                    runs: 1,
+                    calls: 1,
                     tokens,
                 }),
             }
@@ -312,7 +319,7 @@ impl Store<'_> {
                     .map(|(id, package)| (id.clone(), package.manifest().version))
                     .collect(),
                 pages: this.pages.clone(),
-                ran: this.ran.clone(),
+                called: this.called.clone(),
             })
         })
     }
@@ -392,18 +399,18 @@ impl Store<'_> {
         };
         let pages = content.sent.into_iter().map(page);
         let pages = pages.collect::<Option<_>>().ok_or_else(broken)?;
-        let ran = |ran: Ran| {
-            let skill = SkillId::parse(&ran.skill)?;
-            packages.contains_key(&skill).then_some(RanTool {
+        let called = |called: Called| {
+            let skill = SkillId::parse(&called.skill)?;
+            packages.contains_key(&skill).then_some(CalledTool {
                 skill,
-                tool: ran.tool,
-                version: ran.version,
-                runs: ran.runs as usize,
-                tokens: ran.tokens as usize,
+                tool: called.tool,
+                version: called.version,
+                calls: called.calls as usize,
+                tokens: called.tokens as usize,
             })
         };
-        let ran = content.ran.into_iter().map(ran);
-        let ran = ran.collect::<Option<_>>().ok_or_else(broken)?;
+        let called = content.called.into_iter().map(called);
+        let called = called.collect::<Option<_>>().ok_or_else(broken)?;
         Ok(Use {
             id,
             skill,
@@ -411,7 +418,7 @@ impl Store<'_> {
             packages,
             changes,
             pages,
-            ran,
+            called,
         })
     }
 
@@ -634,12 +641,12 @@ impl Use {
             path: page.path.clone(),
             tokens: number(page.tokens),
         });
-        let ran = self.ran.iter().map(|ran| Ran {
-            skill: ran.skill.to_string(),
-            tool: ran.tool.clone(),
-            version: ran.version,
-            runs: number(ran.runs),
-            tokens: number(ran.tokens),
+        let called = self.called.iter().map(|called| Called {
+            skill: called.skill.to_string(),
+            tool: called.tool.clone(),
+            version: called.version,
+            calls: number(called.calls),
+            tokens: number(called.tokens),
         });
         let changes = self.changes.iter();
         let content = Content {
@@ -650,7 +657,7 @@ impl Use {
                 .map(|(id, own)| (id.to_string(), own.source().into()))
                 .collect(),
             sent: sent.collect(),
-            ran: ran.collect(),
+            called: called.collect(),
             last_command: now(),
         };
         let text = serde_json::to_string_pretty(&content).expect("plain values serialize") + "\n";

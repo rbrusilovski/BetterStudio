@@ -613,7 +613,7 @@ pub enum SkillsCommand {
     /// a skill in use. Only a tool that the skill declares, with all that it needs and changes, and
     /// never one that leads to an upload or can't be undone. Never starts the daemon.
     RunChange(SkillsRunArgs),
-    /// [read-only] Show which pages a use of a skill has read and which tools it ran, about how many
+    /// [read-only] Show which pages a use of a skill has read and which tools it called, about how many
     /// tokens each cost and which versions it keeps. Never starts the daemon.
     Report(SkillsReportArgs),
     /// [changes something] Install a skill: records its exact version and checksum in
@@ -692,7 +692,7 @@ pub struct SkillsRunArgs {
     /// The use's ID, from `skills use`.
     #[arg(value_name = "USE")]
     pub use_id: String,
-    /// The tool's name, such as mesh.inspect.
+    /// The tool's name, as the skill's page gives it.
     pub tool: String,
     /// Run it for this skill instead, which the used one needs and which declares it.
     #[arg(long, value_name = "ID")]

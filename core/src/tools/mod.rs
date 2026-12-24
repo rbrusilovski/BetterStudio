@@ -60,6 +60,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 pub use answer::{SavedFile, ToolOutput};
 pub(crate) use answer::{fit, fits, save};
@@ -657,8 +658,29 @@ pub(crate) fn check_file(
 /// Its run says so right before it sends the change. Until then the channel can answer in its
 /// place, as for any tool, and the change is then never sent. From then on only the run itself can
 /// say what is there, or that nobody can, so the channel waits for it.
+///
+/// A run for a skill passes it too, once the tool has ended: its answer is there, and nothing may
+/// take its place. It also says here which tool it runs, whose limit and name the channel then uses.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ChangeGate(Arc<OnceLock<GateSide>>);
+pub(crate) struct ChangeGate(Arc<Gated>);
+
+#[derive(Debug, Default)]
+struct Gated {
+    side: OnceLock<GateSide>,
+    tool: OnceLock<StartedTool>,
+    started: Notify,
+}
+
+/// A tool that another operation runs as its own work.
+#[derive(Debug, Clone)]
+pub(crate) struct StartedTool {
+    pub(crate) name: OperationName,
+    /// How long its result is waited for, from its start.
+    pub(crate) deadline: Duration,
+    pub(crate) limit_seconds: u32,
+    /// The `output` of an answer that is given in its place.
+    pub(crate) output: Value,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateSide {
@@ -669,12 +691,29 @@ enum GateSide {
 impl ChangeGate {
     /// Whether the change may be sent: not once the run was given up.
     pub(crate) fn send(&self) -> bool {
-        *self.0.get_or_init(|| GateSide::Sent) == GateSide::Sent
+        *self.0.side.get_or_init(|| GateSide::Sent) == GateSide::Sent
     }
 
     /// Whether the run may be given up: not once its change was sent.
     pub(crate) fn give_up(&self) -> bool {
-        *self.0.get_or_init(|| GateSide::GivenUp) == GateSide::GivenUp
+        *self.0.side.get_or_init(|| GateSide::GivenUp) == GateSide::GivenUp
+    }
+
+    /// Says that a tool starts now. A run starts one at most.
+    pub(crate) fn starts(&self, tool: StartedTool) {
+        if self.0.tool.set(tool).is_ok() {
+            self.0.started.notify_one();
+        }
+    }
+
+    /// The tool that the run started, if it did.
+    pub(crate) fn started(&self) -> Option<&StartedTool> {
+        self.0.tool.get()
+    }
+
+    /// Waits until the run starts a tool. Never ends for one that doesn't.
+    pub(crate) async fn until_started(&self) {
+        self.0.started.notified().await;
     }
 }
 

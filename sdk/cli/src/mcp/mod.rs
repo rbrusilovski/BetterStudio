@@ -39,7 +39,7 @@ use betterstudio_protocol::{AccessLevel, ErrorCode, OperationDescriptor, Operati
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
-    FrontDoorError, Invocation, exit, project_folder, summarize, summarize_for,
+    FrontDoorError, Invocation, asked_descriptor, exit, project_folder, summarize, summarize_for,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -309,7 +309,7 @@ impl Server {
         if invocation.names_studio() {
             return Ok((invocation, Filled::Given));
         }
-        let taker = studio::takes_the_studio(&invocation, Some(descriptor), all);
+        let taker = asked_descriptor(&invocation, Some(descriptor), all);
         let choice = if taker.is_some_and(studio::fills_studio_id) {
             studio::read_choice(&self.folder)?
         } else {

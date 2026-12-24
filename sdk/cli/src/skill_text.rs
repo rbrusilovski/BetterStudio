@@ -129,10 +129,13 @@ pub fn report(output: &Value) -> String {
         text.push_str(&format!("{name}: about {used} of {limit} tokens\n"));
     }
     for tool in items(&output["tools"]) {
+        let times = match tool["calls"].as_u64() {
+            Some(1) => "once".into(),
+            _ => format!("{} times", tool["calls"]),
+        };
         text.push_str(&format!(
-            "Ran {} {} times for {}: about {} tokens, which count for no limit\n",
+            "Called {} {times} for {}: about {} tokens, which count for no limit\n",
             field(tool, "tool"),
-            tool["runs"],
             field(tool, "skill"),
             tool["tokens"]
         ));
@@ -897,8 +900,8 @@ mod tests {
             let named = short.split_once(MENTIONS).unwrap().1;
             named.split_once(" Tools it may run").unwrap().0.to_owned()
         };
-        // One that was tested in another version, and one that no skill may run.
-        // And one that changes something, which no skill can run yet.
+        // One that was tested in another version, one that isn't a tool, and one that a skill can run
+        // but that isn't declared with all it needs and changes.
         let changes = " (this changes something)";
         for (name, version, more) in [
             ("studio.capture", 7, ""),

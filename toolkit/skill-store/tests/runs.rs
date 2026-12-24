@@ -62,12 +62,16 @@ fn a_use_runs_the_tools_its_skills_declare() {
 
     // Each kind of tool has its own command, which needs another access.
     for (tool, changes, right) in [
-        ("mesh.look", true, "`skills.run`"),
-        ("model.build", false, "`skills.run_change`"),
+        ("mesh.look", true, "`skills.run` (`skills run` on"),
+        (
+            "model.build",
+            false,
+            "`skills.run_change` (`skills run-change` on",
+        ),
     ] {
         let err = allow(&world, use_id, None, tool, changes).unwrap_err();
         assert_eq!(reason(&err), "other_command");
-        assert!(err.message.ends_with(right), "{err:?}");
+        assert!(err.message.contains(right), "{err:?}");
     }
     // What one skill declares, another doesn't have.
     for (skill, tool, why) in [
@@ -84,16 +88,23 @@ fn a_use_runs_the_tools_its_skills_declare() {
     assert_eq!(reason(&err), "not_a_use");
 
     let store = world.store();
-    assert!(store.report_use(use_id).unwrap().ran.is_empty());
+    assert!(store.report_use(use_id).unwrap().called.is_empty());
     for (tool, tokens) in [(&look, 10), (&betas, 5), (&look, 7), (&build, 1)] {
-        store.count_run(use_id, tool, tokens).unwrap();
+        store.count_call(use_id, tool, tokens).unwrap();
     }
     let report = store.report_use(use_id).unwrap();
-    let ran: Vec<_> = (report.ran.iter())
-        .map(|ran| (ran.skill.as_str(), ran.tool.as_str(), ran.runs, ran.tokens))
+    let called: Vec<_> = (report.called.iter())
+        .map(|called| {
+            (
+                called.skill.as_str(),
+                called.tool.as_str(),
+                called.calls,
+                called.tokens,
+            )
+        })
         .collect();
     assert_eq!(
-        ran,
+        called,
         [
             ("alpha", "mesh.look", 2, 17),
             ("beta", "mesh.look", 1, 5),
@@ -156,4 +167,28 @@ fn an_update_meanwhile_gives_a_use_no_more_tools() {
     assert!(err.message.ends_with("It declares: none"), "{err:?}");
     let newer = store.start_use(&id("alpha")).unwrap().use_id;
     allow(&world, &newer, None, "model.build", true).unwrap();
+}
+
+/// A use that an earlier BetterStudio began, whose file says nothing of tools, goes on.
+#[test]
+fn a_use_from_before_tools_could_be_called_goes_on() {
+    let main = make("alpha", "1.0.0")
+        .tool("mesh.look", &[1], false)
+        .list("changes", &["saved_answers"]);
+    let world = with_tools(&[&main]);
+    world.install("alpha").unwrap();
+    let store = world.store();
+    let use_id = store.start_use(&id("alpha")).unwrap().use_id;
+    let file = world
+        .project()
+        .join(format!(".betterstudio/skill-uses/{use_id}.json"));
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let called = old.as_object_mut().unwrap().remove("called");
+    assert_eq!(called, Some(serde_json::json!([])));
+    std::fs::write(&file, old.to_string()).unwrap();
+    assert!(store.report_use(&use_id).unwrap().called.is_empty());
+    let look = allow(&world, &use_id, None, "mesh.look", false).unwrap();
+    store.count_call(&use_id, &look, 3).unwrap();
+    assert_eq!(store.report_use(&use_id).unwrap().called[0].calls, 1);
 }

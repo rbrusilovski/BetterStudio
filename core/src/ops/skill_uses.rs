@@ -4,9 +4,10 @@
 //!
 //! Only `skills.run_change` changes anything of the project's. BetterStudio notes in
 //! `.betterstudio/skill-uses/` which versions a use began with, what it has read and which tools
-//! ran, so that its limits hold and an update meanwhile doesn't change it.
+//! it called, so that its limits hold and an update meanwhile doesn't change it.
 
 use std::collections::BTreeMap;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
@@ -14,13 +15,15 @@ use betterstudio_protocol::{
     ToolFacts, Warning,
 };
 use betterstudio_skill_package::{SkillId, SkillVersion, tokens};
-use betterstudio_skill_store::{INSTRUCTION_TOKENS, OTHER_TOKENS, Page, UseReport};
+use betterstudio_skill_store::{
+    AllowedTool, Approvals, INSTRUCTION_TOKENS, OTHER_TOKENS, Page, Shelf, Store, UseReport,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::deadline;
-use crate::ops::skills::{SkillInput, skill_id, with_store};
+use crate::ops::skills::{SkillInput, computer, skill_id, with_store};
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 use crate::tools::{MOST_SECONDS, STOP_SECONDS, ToolInfo, refuse_field};
 
@@ -164,7 +167,7 @@ pub struct SkillsReportOutput {
     pub instructions: TokensUsed,
     /// All other parts together.
     pub other_parts: TokensUsed,
-    /// The tools it ran.
+    /// The tools it called.
     pub tools: Vec<ToolCost>,
 }
 
@@ -212,14 +215,15 @@ pub struct UsedTool {
 /// What a tool's answers cost.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ToolCost {
-    /// The skill it ran for.
+    /// The skill it was called for.
     pub skill: String,
     /// The tool's name.
     pub tool: String,
     /// Its version.
     pub version: u32,
-    /// How many times it ran.
-    pub runs: usize,
+    /// How many times it was called and answered. A dry run counts, and so does a call that the tool
+    /// itself refused, because each answer costs tokens.
+    pub calls: usize,
     /// About how many tokens its answers cost together, as compact JSON. No limit counts them.
     pub tokens: usize,
 }
@@ -276,13 +280,13 @@ impl SkillsReportOutput {
                 .collect(),
             instructions: limit(true, INSTRUCTION_TOKENS),
             other_parts: limit(false, OTHER_TOKENS),
-            tools: (report.ran.iter())
-                .map(|ran| ToolCost {
-                    skill: ran.skill.to_string(),
-                    tool: ran.tool.to_string(),
-                    version: ran.version.get(),
-                    runs: ran.runs,
-                    tokens: ran.tokens,
+            tools: (report.called.iter())
+                .map(|called| ToolCost {
+                    skill: called.skill.to_string(),
+                    tool: called.tool.to_string(),
+                    version: called.version.get(),
+                    calls: called.calls,
+                    tokens: called.tokens,
                 })
                 .collect(),
         }
@@ -347,7 +351,7 @@ impl Handler for SkillsReport {
     fn info(&self) -> OperationInfo {
         info(
             "skills.report",
-            "Says which pages a use of a skill has read and which tools it ran, about how many \
+            "Says which pages a use of a skill has read and which tools it called, about how many \
              tokens each cost, how much of the use's limits is left, and which versions it keeps.",
         )
     }
@@ -382,20 +386,23 @@ const fn runs(name: &'static str, description: &'static str) -> ToolInfo {
 const RUN: ToolInfo = runs(
     SKILLS_RUN,
     "Runs a read-only tool for a skill in use, and names the skill and its version with the \
-         tool's own answer. Only a tool that the skill declares, with all that the tool needs and \
-         can leave behind. Both can be more than is said here: see the tool's own description.",
+     tool's own answer. Only a tool that the skill declares, with all that the tool needs and \
+     can leave behind. Both can be more than is said here: see the tool's own description.",
 );
 
 const RUN_CHANGE: ToolInfo = runs(
     SKILLS_RUN_CHANGE,
-    "Runs a tool that changes the project or the open place, such as asset.import, for a skill \
-         in use. Only a tool that the skill declares, with all that the tool needs and changes, and \
-         never one that leads to an upload or can't be undone. The tool's own rules hold: read its \
-         description first. If the outcome is unknown, look at what is there as after the tool \
-         itself.",
+    "Runs a tool that changes the open place, such as asset.import, for a skill in use. Only a \
+     tool that the skill declares, with all that the tool needs and changes, and never one that \
+     leads to an upload or can't be undone. What the tool needs and leaves behind can be more than \
+     is said here, and its own rules hold: read its description first. If the outcome is unknown, \
+     look at what is there as after the tool itself.",
 );
 
 fn info_of(tool: ToolInfo, side_effects: SideEffects) -> OperationInfo {
+    // Every tool that changes something changes the open place so far. One that only reads may need
+    // no Studio.
+    let needs_editor = side_effects != SideEffects::ReadOnly;
     OperationInfo {
         name: tool.name,
         version: tool.version,
@@ -403,7 +410,7 @@ fn info_of(tool: ToolInfo, side_effects: SideEffects) -> OperationInfo {
         side_effects,
         duration: tool.duration,
         cost: tool.cost,
-        needs_editor: false,
+        needs_editor,
         deadline_seconds: Some(tool.time_seconds + STOP_SECONDS),
     }
 }
@@ -423,9 +430,23 @@ fn run(
         name: tool.name.clone(),
         version: tool.choice.version,
     };
+    let answer = |result| SkillRunOutput {
+        use_id: input.use_id.clone(),
+        skill: used_skill(&tool.skill, tool.version),
+        tool: UsedTool {
+            name: tool.name.to_string(),
+            version: tool.choice.version.get(),
+            tested: tool.choice.tested,
+        },
+        result,
+    };
+    let if_given_up = serde_json::to_value(answer(None)).expect("plain values serialize");
     let ran = deadline::within(ends, || {
-        ctx.run_another(operation, Value::Object(input.input))
+        ctx.run_another(operation, Value::Object(input.input), if_given_up)
     });
+    // The tool has ended, so neither a cancel nor the time limit takes its answer away any more
+    // (decision 0017 rule 6).
+    ctx.gate.send();
     // A refusal is the tool's own too, and the answer says for which skill it was asked.
     let mut outcome = ran.unwrap_or_else(|error| Outcome {
         errors: vec![error],
@@ -436,28 +457,39 @@ fn run(
             state.insert_str(0, "/result");
         }
     }
-    let cost = cost(&outcome);
-    if let Err(err) = with_store(ctx, |store| store.count_run(&input.use_id, &tool, cost)) {
+    if !note(ctx, &input.use_id, &tool, cost(&outcome)) {
+        // Not why: that is about the note, and could be read as if it were about the tool.
         outcome.warnings.push(Warning {
-            message: format!(
-                "skills.report won't have this run, because it couldn't be noted: {}",
-                err.message
-            ),
+            message: "skills.report may not have this call, because it couldn't be noted. That \
+                      changes nothing about the tool's answer, so don't call it again for this"
+                .into(),
             resource: None,
         });
     }
     let result = outcome.output.take();
-    let output = SkillRunOutput {
-        use_id: input.use_id,
-        skill: used_skill(&tool.skill, tool.version),
-        tool: UsedTool {
-            name: tool.name.to_string(),
-            version: tool.choice.version.get(),
-            tested: tool.choice.tested,
-        },
-        result,
+    Ok(outcome.with_output(Some(answer(result))))
+}
+
+/// How long an answer that is there waits to be noted for `skills.report`.
+const NOTE_WAIT: Duration = Duration::from_secs(2);
+
+/// Notes that a use called a tool, and says whether that worked. It goes on by itself after
+/// [`NOTE_WAIT`]: another command may have the use, or the project's drive may not answer.
+fn note(ctx: &Context<'_>, use_id: &str, tool: &AllowedTool, cost: usize) -> bool {
+    let Ok(session) = ctx.project_session() else {
+        return false;
     };
-    Ok(outcome.with_output(Some(output)))
+    let folder = session.project().folder().to_owned();
+    let computer = computer(ctx.registry());
+    let (use_id, tool) = (use_id.to_owned(), tool.clone());
+    let (done, noted) = mpsc::channel();
+    let work = move || {
+        let approvals = Approvals::in_home();
+        let store = Store::new(&folder, Shelf::released(), approvals, &computer);
+        let _ = done.send(store.count_call(&use_id, &tool, cost).is_ok());
+    };
+    let started = std::thread::Builder::new().name("skill-use-note".into());
+    started.spawn(work).is_ok() && noted.recv_timeout(NOTE_WAIT).unwrap_or(false)
 }
 
 /// About how many tokens a tool's answer costs an agent.
@@ -509,5 +541,48 @@ impl Handler for SkillsRunChange {
         input: SkillsRunInput,
     ) -> Result<Outcome<SkillRunOutput>, OperationError> {
         run(ctx, input, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use betterstudio_sdk::frontdoor::mcp_family;
+    use betterstudio_skill_package::why_no_skill_runs;
+
+    use super::*;
+
+    /// A new tool fails this until someone has decided about it here. No skill may run one that
+    /// uploads, that can't be undone or that leads a person to an upload: for the last kind, add it to
+    /// `LEADS_TO_AN_UPLOAD` in the skill package's `check.rs`.
+    #[test]
+    fn someone_decided_for_every_tool_whether_a_skill_may_run_it() {
+        let decided = BTreeMap::from([
+            ("asset.check", true),
+            ("asset.import", true),
+            // It prepares a person's own import, which uploads.
+            ("asset.import_by_hand", false),
+            ("mesh.inspect", true),
+            ("rig.inspect", true),
+            ("studio.capture", true),
+        ]);
+        let list = crate::daemon::registry().list();
+        let tools: Vec<_> = list.iter().filter(|d| d.is_a_tool()).collect();
+        let found = tools
+            .iter()
+            .map(|d| (d.name.as_str(), why_no_skill_runs(d).is_none()));
+        assert_eq!(found.collect::<BTreeMap<_, _>>(), decided);
+        // `skills.run_change` is in the family of the tools that it runs, so that whoever allows it
+        // there allows nothing else.
+        let run_change = list.iter().find(|d| d.name.as_str() == SKILLS_RUN_CHANGE);
+        for tool in tools {
+            if tool.side_effects != SideEffects::ReadOnly {
+                assert_eq!(
+                    mcp_family(tool),
+                    mcp_family(run_change.unwrap()),
+                    "{}",
+                    tool.name
+                );
+            }
+        }
     }
 }
