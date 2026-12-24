@@ -25,7 +25,7 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has only the first sentence of each tool's `description`, and says once for all of them what they change, take and need: **make that first sentence say what the tool is for.** It also says that none costs money, so change that (`sdk/cli/src/mcp/tools.rs`) with the first tool that does. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has a few words for each tool and what it needs, and says once for all of them how long they may take, that they change nothing and that none costs money. **Add a new tool's few words to `WORDS` in `sdk/cli/src/mcp/tools.rs`.** Without them it gets the first sentence of its `description`, so make that say what the tool is for. A tool that costs money needs a person's approval, and is in no family until there is a way to ask for it. The text also says that the tools that need Studio empty its Redo: a test fails when that stops being true. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only.
 
 ## The tools
 
