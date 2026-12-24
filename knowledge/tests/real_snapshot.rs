@@ -1294,7 +1294,7 @@ fn only_the_sentences_about_a_side_that_were_read_count() {
         }
     }
     println!("{found} entries only work on one side");
-    assert_eq!(found, 120);
+    assert_eq!(found, 124);
 }
 
 /// 2F, check 3: what is offered instead of something outdated. A builder has read each of these.

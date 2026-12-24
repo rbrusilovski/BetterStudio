@@ -17,7 +17,7 @@ use rusqlite::OptionalExtension as _;
 
 use super::access;
 use super::script::{Def, Kind, Node, NodeId, Operator, Script, Span, Type, Use, VarId};
-use super::{Reason, ScriptKind, Verdict};
+use super::{KnownKind, Reason, Verdict};
 use crate::error::Result;
 use crate::lookup::names::{At, LONGEST_NAME, Names};
 use crate::lookup::near;
@@ -230,7 +230,7 @@ pub(super) fn judge(
     names: &Names,
     text: &str,
     script: &Script,
-    kind: Option<ScriptKind>,
+    kind: KnownKind,
 ) -> Result<Judged> {
     let mut judge = Judge {
         snapshot,
@@ -315,8 +315,7 @@ struct Judge<'a> {
     names: &'a Names,
     text: &'a str,
     script: &'a Script,
-    /// Where it runs, if that is known.
-    script_kind: Option<ScriptKind>,
+    script_kind: KnownKind,
     /// What stands against using or setting the entries asked about so far.
     against: HashMap<(At, bool), Option<Reason>>,
     /// What each expression is, as far as this has come.
@@ -1743,7 +1742,7 @@ impl<'a> Judge<'a> {
             return Ok(some);
         }
         let start = self.class_at(callee, arg).start;
-        if gives == Gives::New && access::is_not_creatable(self.snapshot, self.names, class)? {
+        if gives == Gives::New && self.has_tag(class, "NotCreatable")? {
             self.report(id, Reason::NotCreatable, About::Entry(class), start);
         } else {
             self.in_reference(id, start, &[class], Use::Read)?;
@@ -1865,7 +1864,11 @@ impl<'a> Judge<'a> {
     }
 
     fn is_deprecated(&mut self, at: At) -> Result<bool> {
-        Ok(is_outdated(self.field(at, "tags")?.as_ref()))
+        self.has_tag(at, "Deprecated")
+    }
+
+    fn has_tag(&mut self, at: At, tag: &str) -> Result<bool> {
+        Ok(is_among(tag, self.field(at, "tags")?.as_ref()))
     }
 }
 
@@ -1953,12 +1956,16 @@ pub(super) fn engine_data(
 
 /// Whether Roblox marks this entry as deprecated.
 pub(super) fn is_deprecated(snapshot: &Snapshot, names: &Names, at: At) -> Result<bool> {
-    Ok(is_outdated(
-        engine_data(snapshot, names, at, "tags")?.as_ref(),
-    ))
+    has_tag(snapshot, names, at, "Deprecated")
 }
 
-fn is_outdated(tags: Option<&serde_json::Value>) -> bool {
+/// Whether the reference has this tag on an entry.
+pub(super) fn has_tag(snapshot: &Snapshot, names: &Names, at: At, tag: &str) -> Result<bool> {
+    let tags = engine_data(snapshot, names, at, "tags")?;
+    Ok(is_among(tag, tags.as_ref()))
+}
+
+fn is_among(tag: &str, tags: Option<&serde_json::Value>) -> bool {
     let tags = tags.and_then(serde_json::Value::as_array);
-    tags.is_some_and(|tags| tags.iter().any(|tag| tag == "Deprecated"))
+    tags.is_some_and(|tags| tags.iter().any(|one| one == tag))
 }

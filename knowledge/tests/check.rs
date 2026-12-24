@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use betterstudio_knowledge::check::{
-    self, Checked, KnownKind, LONGEST_SCRIPT, ScriptKind, Verdict,
+    self, Checked, KnownKind, LONGEST_SCRIPT, Reason, ScriptKind, Verdict,
 };
 use betterstudio_knowledge::fetch::remove_engine_data;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader, Refused};
@@ -470,7 +470,55 @@ properties:
       write: PluginSecurity
     tags:
       - Deprecated
+  - name: Vault.Keeper
+    description: |
+      It can only be used on the client.
+    type: Gadget
+    tags: []
+  - name: Vault.Plan
+    type: int
+    security:
+      read: None
+      write: None
+    capabilities:
+      - PluginOrOpenCloud
+    tags: []
+  - name: Vault.Diary
+    description: |
+      Reading this in a `Class.Script` only gives errors.
+    type: int
+    security:
+      read: None
+      write: None
+    capabilities:
+      - Basic
+      - PluginOrOpenCloud
+    tags: []
+  - name: Vault.Carpet
+    type: int
+    security:
+      read: None
+      write: None
+    capabilities:
+      - Basic
+      - UI
+    tags: []
 methods:
+  - name: Vault:Rebuild
+    parameters: []
+    returns: []
+    security: None
+    capabilities:
+      - PluginOrOpenCloud
+    tags: []
+  - name: Vault:Rehearse
+    parameters: []
+    returns: []
+    security: None
+    capabilities:
+      - Basic
+      - InternalTest
+    tags: []
   - name: Vault:Audit
     parameters: []
     returns: []
@@ -1663,7 +1711,6 @@ fn what_no_script_may_do_is_a_mistake() {
                     &["1:11 read_only yard.Best.Turned"],
                 ),
                 ("yard.Best.Spin = print", &["1:11 read_only yard.Best.Spin"]),
-                ("bench.ring = print", &["1:7 read_only bench.ring"]),
                 (
                     "local v: Vault = ... print(v.Wiring) v.Wiring = 1",
                     &[
@@ -1748,10 +1795,86 @@ fn what_only_plugins_may_use_depends_on_the_kind_of_script() {
     assert!(found[2].says.contains("may set"), "{found:?}");
     let found = shop.check(script).findings.remove(0);
     assert!(found.says.contains("`kind`"), "{found:?}");
-    // What is certain comes before what isn't.
+    // What is certain comes before what isn't, and says that too.
     let old = "local v: Vault = ... print(v.OldAlarm)";
     assert_eq!(shop.found(old), ["1:30 deprecated v.OldAlarm"]);
     assert_eq!(shop.found_as(server, old), ["1:30 plugin_only v.OldAlarm"]);
+    let says = |kind| shop.check_as(kind, old).findings.remove(0).says;
+    assert!(says(None).contains("deprecated. Only plugins may use"));
+    assert!(!says(Some(ScriptKind::Plugin)).contains("plugins"));
+}
+
+/// Check 5: some names say `None` for their security, and a capability closes them.
+#[test]
+fn a_capability_can_leave_a_name_to_plugins() {
+    let shop = Shop::new();
+    let script = "local v: Vault = ... v:Rebuild() v.Plan = 1 print(v.Plan, v.Diary)";
+    let everybodys = "local v: Vault = ... v.Carpet = v.Carpet";
+    let tests = "local v: Vault = ... v:Rehearse()";
+    for kind in EVERY_KIND {
+        let (certain, maybe) = match kind {
+            Some(ScriptKind::Server | ScriptKind::Client) => ("plugin_only", "maybe_not_allowed"),
+            Some(ScriptKind::Plugin) => ("", ""),
+            _ => ("maybe_not_allowed", "maybe_not_allowed"),
+        };
+        let mut expected: Vec<String> = [
+            (24, certain, "v:Rebuild"),
+            (36, certain, "v.Plan"),
+            (61, certain, "v.Diary"),
+            // Nobody has tried whether looking at it fails.
+            (53, maybe, "v.Plan"),
+        ]
+        .iter()
+        .filter(|(_, reason, _)| !reason.is_empty())
+        .map(|(column, reason, written)| format!("1:{column} {reason} {written}"))
+        .collect();
+        let mut found = shop.found_as(kind, script);
+        expected.sort();
+        found.sort();
+        assert_eq!(found, expected, "{kind:?}");
+        // Ordinary scripts have most capabilities.
+        assert_eq!(shop.found_as(kind, everybodys), [""; 0], "{kind:?}");
+        // And nobody knows who has some of them.
+        assert_eq!(
+            shop.found_as(kind, tests),
+            ["1:24 maybe_not_allowed v:Rehearse"],
+            "{kind:?}"
+        );
+    }
+    let found = shop.check_as(Some(ScriptKind::Server), script).findings;
+    assert!(found[0].says.contains("the capability `PluginOrOpenCloud`"));
+    assert!(
+        found[3].says.contains("whether only reading it"),
+        "{found:?}"
+    );
+}
+
+/// A plugin's scripts can be named like a game's, and right code is never a mistake.
+#[test]
+fn a_files_name_is_no_proof_that_a_script_is_not_a_plugins() {
+    let shop = Shop::new();
+    let script = "local v: Vault = ... v:Audit() v:Rebuild() v.Lease = 1 v.Weight = 1";
+    let by_name = |name: &str| {
+        let kind = KnownKind::of_file(None, name.as_ref());
+        shop.reader
+            .check(&shop.place, script, kind, 0)
+            .unwrap()
+            .findings
+    };
+    for name in ["Door.server.luau", "Door.client.luau", "Door.luau"] {
+        let found = by_name(name);
+        let reasons: Vec<Reason> = found.iter().map(|found| found.reason).collect();
+        let [read_only, rest @ ..] = &reasons[..] else {
+            panic!("{found:?}")
+        };
+        assert_eq!(*read_only, Reason::ReadOnly);
+        assert_eq!(rest, [Reason::MaybeNotAllowed; 3], "{name}");
+        let is_told = found[1].says.contains("Only its file's name says");
+        assert_eq!(is_told, name != "Door.luau", "{found:?}");
+        assert!(found[1].says.contains("Give its `kind`"), "{found:?}");
+    }
+    let found = by_name("Door.plugin.luau");
+    assert_eq!(found.len(), 2, "{found:?}");
 }
 
 /// Check 5: where only Roblox's text says it, the answer has the sentence.
@@ -1782,8 +1905,18 @@ fn a_side_that_only_the_text_names_is_unsure() {
         found.roblox_says.as_deref(),
         Some("This method can only be called from a `Class.LocalScript`.")
     );
-    assert!(found.says.contains("the other side"), "{found:?}");
+    let on_the_client = "only works on the client, and this script runs on the server.";
+    assert!(found.says.contains(on_the_client), "{found:?}");
     assert!(shop.check(knock).findings[0].says.contains("isn't known"));
+    let by_name = KnownKind::of_file(None, "Door.client.luau".as_ref());
+    let checked = shop.reader.check(&shop.place, opened, by_name, 0).unwrap();
+    let says = &checked.findings[0].says;
+    assert!(
+        says.contains(
+            "only works on the server, and by its file's name this script runs on the client."
+        ),
+        "{says}"
+    );
     // It is still known what comes after it.
     assert_eq!(
         shop.found("yard:Fetch('Cellar').Shed.Label = 1"),
@@ -1792,6 +1925,29 @@ fn a_side_that_only_the_text_names_is_unsure() {
             "1:22 maybe_child yard:Fetch('Cellar').Shed",
         ]
     );
+    assert_eq!(
+        shop.found_as(server, "local v: Vault = ... print(v.Keeper.Hat)"),
+        [
+            "1:30 maybe_wrong_side v.Keeper",
+            "1:37 maybe_child v.Keeper.Hat",
+        ]
+    );
+}
+
+/// Code for where a library lacks something sets it, and then that never runs.
+#[test]
+fn setting_what_is_in_a_library_is_unsure() {
+    let shop = Shop::new();
+    shop.finds(&[
+        (
+            "if not bench.ring then bench.ring = print end",
+            &["1:30 maybe_read_only bench.ring"],
+        ),
+        ("Span.none = 1", &["1:6 maybe_read_only Span.none"]),
+        ("Span.between = 1", &["1:6 maybe_read_only Span.between"]),
+    ]);
+    let found = shop.check("bench.ring = print").findings.remove(0);
+    assert!(found.says.contains("wherever it runs"), "{found:?}");
 }
 
 /// The reference has no field for whether a datatype's property can be set.
@@ -1808,36 +1964,30 @@ fn setting_a_datatypes_property_is_only_right_where_the_reference_shows_it() {
     ]);
 }
 
-/// Decision 0009 rule 4. A plugin's scripts are named like a game's.
+/// Decision 0009 rule 4.
 #[test]
 fn a_files_name_says_what_kind_of_script_it_is() {
     use ScriptKind::{Client, Module, Plugin, Server};
     let shop = Shop::new();
-    for (name, plain, with_plugin) in [
-        ("a/Door.server.luau", Some(Server), None),
-        ("a/init.server.lua", Some(Server), None),
-        ("Door.legacy.luau", Some(Server), None),
-        ("Door.client.luau", Some(Client), None),
-        ("Door.local.luau", Some(Client), None),
-        ("Door.plugin.luau", Some(Plugin), Some(Plugin)),
-        ("server.luau", Some(Module), None),
-        ("Door.luau", Some(Module), None),
-        ("Door.txt", None, None),
-        ("", None, None),
+    for (name, by_name) in [
+        ("a/Door.server.luau", Some(Server)),
+        ("a/init.server.lua", Some(Server)),
+        ("Door.legacy.luau", Some(Server)),
+        ("Door.client.luau", Some(Client)),
+        ("Door.local.luau", Some(Client)),
+        ("Door.plugin.luau", Some(Plugin)),
+        ("server.luau", Some(Module)),
+        ("Door.luau", Some(Module)),
+        ("Door.txt", None),
+        ("", None),
     ] {
-        let judged = |said, script: &str| {
+        let judged = |said| {
             let kind = KnownKind::of_file(said, name.as_ref());
-            shop.reader
-                .check(&shop.place, script, kind, 0)
-                .unwrap()
-                .kind
+            let checked = shop.reader.check(&shop.place, "print(1)", kind, 0);
+            checked.unwrap().kind
         };
-        assert_eq!(judged(None, "print(1)"), plain, "{name}");
-        assert_eq!(judged(None, "print(plugin)"), with_plugin, "{name}");
-        // The script's own is another.
-        assert_eq!(judged(None, "local plugin = 1 print(plugin)"), plain);
-        assert_eq!(judged(None, "plugin = 1 print(plugin)"), plain);
-        assert_eq!(judged(Some(Server), "print(plugin)"), Some(Server));
+        assert_eq!(judged(None), by_name, "{name}");
+        assert_eq!(judged(Some(Client)), Some(Client));
     }
 }
 

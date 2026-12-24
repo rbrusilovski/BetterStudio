@@ -1,12 +1,12 @@
 //! Who may use what the reference has, and where.
 //!
-//! Security, `ReadOnly`, `NotScriptable` and `NotCreatable` are facts in the reference, so going
+//! Security, capabilities, `ReadOnly` and `NotScriptable` are facts in the reference, so going
 //! against one is a mistake. That something only works on the client or on the server stands nowhere
 //! but in Roblox's sentences. Those are looked for by their words, and what is found is `unsure`,
 //! with the sentence: whoever asks can read it.
 
-use super::judge::engine_data;
-use super::{Reason, ScriptKind};
+use super::judge::{engine_data, has_tag};
+use super::{KnownKind, Reason, ScriptKind};
 use crate::error::Result;
 use crate::lookup::names::{At, Names};
 use crate::store::{Snapshot, unreadable};
@@ -17,6 +17,8 @@ pub(super) struct Against {
     pub reason: Reason,
     /// Roblox's own word for it in the reference, or its sentence.
     pub mark: String,
+    /// Where it works, by that sentence.
+    pub works_on: Option<Side>,
 }
 
 /// Which side of a running game.
@@ -26,21 +28,39 @@ pub(super) enum Side {
     Server,
 }
 
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Self::Client => Self::Server,
+            Self::Server => Self::Client,
+        }
+    }
+}
+
 /// What stands against using `at` in a script of this kind, or against setting it.
 pub(super) fn against(
     snapshot: &Snapshot,
     names: &Names,
     at: At,
     sets: bool,
-    kind: Option<ScriptKind>,
+    kind: KnownKind,
 ) -> Result<Option<Against>> {
     let is = names.get(at).kind.as_str();
     let found = |reason, mark: &str| {
         Ok(Some(Against {
             reason,
             mark: mark.into(),
+            works_on: None,
         }))
     };
+    let owner = names.get(at).owner;
+    // Code for where a library lacks something sets it, and then that never runs here.
+    if sets
+        && (names.get(owner).kind == "library"
+            || ["constructor", "function", "constant"].contains(&is))
+    {
+        return found(Reason::MaybeReadOnly, OF_A_LIBRARY);
+    }
     if sets && !["property", "callback"].contains(&is) {
         return found(Reason::ReadOnly, "");
     }
@@ -59,15 +79,13 @@ pub(super) fn against(
         level.as_str().unwrap_or(OPEN)
     };
     let level_here = level(if sets { "write" } else { "read" });
+    let is_the_games = kind.is_the_games();
+    let is_a_plugins = kind.known() == Some(ScriptKind::Plugin);
     match level_here {
         OPEN => {}
-        "PluginSecurity" => match kind {
-            Some(ScriptKind::Plugin) => {}
-            Some(ScriptKind::Server | ScriptKind::Client) => {
-                return found(Reason::PluginOnly, level_here);
-            }
-            Some(ScriptKind::Module) | None => return found(Reason::MaybeNotAllowed, level_here),
-        },
+        "PluginSecurity" if is_a_plugins => {}
+        "PluginSecurity" if is_the_games => return found(Reason::PluginOnly, level_here),
+        "PluginSecurity" => return found(Reason::MaybeNotAllowed, level_here),
         "RobloxScriptSecurity" | "RobloxEngineSecurity" | "NotAccessibleSecurity" => {
             let reason = match sets && level("read") == OPEN {
                 true => Reason::ReadOnly,
@@ -76,17 +94,24 @@ pub(super) fn against(
             return found(reason, level_here);
         }
         // The reference doesn't say whether a plugin has the others.
-        _ => match kind {
-            Some(ScriptKind::Server | ScriptKind::Client) => {
-                return found(Reason::NotForScripts, level_here);
-            }
-            _ => return found(Reason::MaybeNotAllowed, level_here),
-        },
+        _ if is_the_games => return found(Reason::NotForScripts, level_here),
+        _ => return found(Reason::MaybeNotAllowed, level_here),
+    }
+    match closing_capability(snapshot, names, at, sets)? {
+        None => {}
+        Some(PLUGIN_CAPABILITY) if is_a_plugins => {}
+        // Reading a property that needs it isn't known to fail, unless Roblox's text says so.
+        Some(PLUGIN_CAPABILITY)
+            if is_the_games
+                && (sets || is == "method" || reading_fails(&text_of(snapshot, names, at)?)) =>
+        {
+            return found(Reason::PluginOnly, PLUGIN_CAPABILITY);
+        }
+        Some(needed) => return found(Reason::MaybeNotAllowed, needed),
     }
     if tagged(NOT_SCRIPTABLE)? {
         return found(Reason::NotForScripts, NOT_SCRIPTABLE);
     }
-    let owner = names.get(at).owner;
     if sets && names.get(owner).kind == "datatype" && !is_filled_by_setting(snapshot, names, owner)?
     {
         return found(Reason::MaybeReadOnly, "");
@@ -94,17 +119,24 @@ pub(super) fn against(
     // What a plugin does at the side of a running game is another matter. An enum works everywhere: its
     // text is about what uses it.
     let has_sides = ["class", "property", "event", "method", "callback"].contains(&is);
-    if kind == Some(ScriptKind::Plugin) || !has_sides {
+    if is_a_plugins || !has_sides {
         return Ok(None);
     }
-    let runs_on = match kind {
-        Some(ScriptKind::Client) => Some(Side::Client),
-        Some(ScriptKind::Server) => Some(Side::Server),
-        _ => None,
-    };
-    match only_on(snapshot, names, at, sets)? {
-        Some((side, sentence)) if runs_on != Some(side) => found(Reason::MaybeWrongSide, &sentence),
-        _ => Ok(None),
+    let only = only_on(snapshot, names, at, sets)?;
+    let wrong = only.filter(|(side, _)| runs_on(kind) != Some(*side));
+    Ok(wrong.map(|(side, sentence)| Against {
+        reason: Reason::MaybeWrongSide,
+        mark: sentence,
+        works_on: Some(side),
+    }))
+}
+
+/// The side that a script of this kind runs on, as far as that is known.
+pub(super) fn runs_on(kind: KnownKind) -> Option<Side> {
+    match kind.known()? {
+        ScriptKind::Client => Some(Side::Client),
+        ScriptKind::Server => Some(Side::Server),
+        ScriptKind::Module | ScriptKind::Plugin => None,
     }
 }
 
@@ -114,15 +146,45 @@ const OPEN: &str = "None";
 /// The tag of a property that only the Properties window has.
 pub(super) const NOT_SCRIPTABLE: &str = "NotScriptable";
 
-/// Whether no script can create an object of `class`.
-pub(super) fn is_not_creatable(snapshot: &Snapshot, names: &Names, class: At) -> Result<bool> {
-    has_tag(snapshot, names, class, "NotCreatable")
+/// In place of a mark: what is part of a library, or of a datatype itself and not of its values.
+pub(super) const OF_A_LIBRARY: &str = "";
+
+/// The capability that plugins have and a game's scripts can't get.
+pub(super) const PLUGIN_CAPABILITY: &str = "PluginOrOpenCloud";
+
+/// The others that Roblox's page on what scripts are capable of doesn't have, so nobody can say who
+/// has them. **Every other capability is one that ordinary scripts have.**
+const UNEXPLAINED_CAPABILITIES: [&str; 3] = ["Assistant", "InternalTest", "Unknown"];
+
+/// The capability that keeps scripts of a game from using or setting `at`, if it needs one.
+fn closing_capability(
+    snapshot: &Snapshot,
+    names: &Names,
+    at: At,
+    sets: bool,
+) -> Result<Option<&'static str>> {
+    let mut needed = None;
+    if sets {
+        needed = engine_data(snapshot, names, at, "writeCapabilities")?;
+    }
+    if needed.is_none() {
+        needed = engine_data(snapshot, names, at, "capabilities")?;
+    }
+    let needed = needed.as_ref().and_then(serde_json::Value::as_array);
+    let is_needed = |one: &&str| needed.is_some_and(|all| all.iter().any(|needs| needs == *one));
+    let mut closing = std::iter::once(PLUGIN_CAPABILITY).chain(UNEXPLAINED_CAPABILITIES);
+    Ok(closing.find(is_needed))
 }
 
-fn has_tag(snapshot: &Snapshot, names: &Names, at: At, tag: &str) -> Result<bool> {
-    let tags = engine_data(snapshot, names, at, "tags")?;
-    let tags = tags.as_ref().and_then(serde_json::Value::as_array);
-    Ok(tags.is_some_and(|tags| tags.iter().any(|one| one == tag)))
+/// Whether Roblox's text about a property says that a script that only looks at it fails.
+fn reading_fails(text: &str) -> bool {
+    sentences(text).iter().any(|sentence| {
+        let words = words(sentence);
+        let has = |any: &[&str]| words.iter().any(|word| any.contains(&word.as_str()));
+        has(&["access", "accessing", "read", "reading"])
+            && has(&["error", "errors"])
+            && has(&[SCRIPT, "class.localscript"])
+    })
 }
 
 /// Whether a value of `datatype` can be changed, as far as the reference shows it: when nothing that
@@ -152,14 +214,7 @@ fn only_on(
     at: At,
     sets: bool,
 ) -> Result<Option<(Side, String)>> {
-    let text: String = (snapshot.db())
-        .query_row(
-            "SELECT coalesce(summary, '') || '\n\n' || coalesce(description, '')
-             FROM symbol WHERE id = ?1",
-            [&names.get(at).id],
-            |row| row.get(0),
-        )
-        .map_err(unreadable)?;
+    let text = text_of(snapshot, names, at)?;
     let entry = names.get(at);
     let class = (entry.kind == "class").then_some(entry.name.as_str());
     for sentence in sentences(&text) {
@@ -171,6 +226,18 @@ fn only_on(
         }
     }
     Ok(None)
+}
+
+/// What Roblox says of `at`.
+fn text_of(snapshot: &Snapshot, names: &Names, at: At) -> Result<String> {
+    (snapshot.db())
+        .query_row(
+            "SELECT coalesce(summary, '') || '\n\n' || coalesce(description, '')
+             FROM symbol WHERE id = ?1",
+            [&names.get(at).id],
+            |row| row.get(0),
+        )
+        .map_err(unreadable)
 }
 
 /// The sentences of a text in Markdown, each on one line. Code blocks are left out.
@@ -256,13 +323,32 @@ fn side_in(sentence: &str, class: Option<&str>) -> Option<(Side, bool)> {
     let skipped = words.iter().take_while(|word| opens.contains(&&***word));
     let words = &words[skipped.count()..];
     let word = |at: usize| words.get(at).map_or("", String::as_str);
+    if class.is_none()
+        && let Some(found) = fails_on(words)
+    {
+        return Some(found);
+    }
     // "On the server, it only …" says what happens there, not that it is the only place.
     if ["when", "if", "for", "on", "in", "while", "unless"].contains(&word(0)) {
         return None;
     }
     let subjects = [
-        "method", "function", "event", "property", "service", "api", "object", "callback", "call",
-        "is", "can", "must", "should", "may",
+        "method",
+        "function",
+        "event",
+        "property",
+        "service",
+        "api",
+        "object",
+        "callback",
+        "call",
+        "is",
+        "can",
+        "must",
+        "should",
+        "may",
+        "server-only",
+        "client-only",
     ];
     if word(0) == "this" && !subjects.contains(&word(1)) {
         return None;
@@ -291,6 +377,14 @@ fn side_in(sentence: &str, class: Option<&str>) -> Option<(Side, bool)> {
                 let ends = ["", ",", "and", "as", "so", "but"].contains(&word(at + 2));
                 side_of(one).filter(|_| ends).map(|side| (side, false))
             }
+            // "only server scripts receive this event"
+            "only"
+                if ["script", "scripts"].contains(&word(at + 2))
+                    && side_of(next).is_some()
+                    && (at..words.len()).any(|at| word(at) == "this") =>
+            {
+                side_of(next).map(|side| (side, false))
+            }
             "only" | "must" => {
                 let fails = ["throws", "errors", "fails", "not"];
                 if next == "not" || at > 0 && fails.contains(&word(at - 1)) {
@@ -312,16 +406,41 @@ fn side_in(sentence: &str, class: Option<&str>) -> Option<(Side, bool)> {
                 // "on the client for another player" is only about those.
                 let (at, side) = after?;
                 let is_all = !["for", "if", "when", "unless"].contains(&word(at + 1));
-                let other = match side {
-                    Side::Client => Side::Server,
-                    Side::Server => Side::Client,
-                };
-                is_all.then_some((other, SETS.contains(&word(use_at))))
+                is_all.then_some((side.other(), SETS.contains(&word(use_at))))
             }
             _ => None,
         }
     })
 }
+
+/// The side something works on, by a sentence that it fails on the other: "called from a client, it
+/// will throw an error".
+fn fails_on(words: &[String]) -> Option<(Side, bool)> {
+    let fails = ["throw", "throws", "error", "errors", "fail", "fails"];
+    (0..words.len()).find_map(|at| {
+        let sets = ["assigning", "assigned", "setting", "set"].contains(&&*words[at]);
+        if !sets && !["called", "calling", "used", "using"].contains(&&*words[at]) {
+            return None;
+        }
+        let mut after = words[at + 1..].iter().map(String::as_str);
+        let mut next = after.next()?;
+        for skipped in [&["it", "this"][..], &["from", "on"], &["a", "the"]] {
+            if skipped.contains(&next) {
+                next = after.next()?;
+            } else if skipped.contains(&"on") {
+                return None;
+            }
+        }
+        let other = side_of(next)?.other();
+        // "a client that has left" is only about those.
+        let mut rest = after.take(MOST_TO_FAILS).take_while(|word| *word != "that");
+        rest.any(|word| fails.contains(&word))
+            .then_some((other, sets))
+    })
+}
+
+/// How far from the side it can stand that something fails there, in words.
+const MOST_TO_FAILS: usize = 6;
 
 /// The side in what follows "only" or "must", if it is where something can be used.
 fn after_only(before: &[String], after: &[String]) -> Option<(Side, bool)> {
@@ -415,6 +534,17 @@ mod tests {
                 client,
             ),
             ("This is a server-only call that waits.", server),
+            ("This client-only event tells of steam.", client),
+            ("Note that only server scripts hear this event.", server),
+            (
+                "If there is no kettle or if this is called from a client, it will throw an error.",
+                server,
+            ),
+            ("If used on the server it fails.", client),
+            (
+                "Setting it from a client throws an error.",
+                Some((Side::Server, true)),
+            ),
             ("This event is client-side only, and rarely fires.", client),
             ("Steam rises on the client only.", client),
             (
@@ -449,10 +579,37 @@ mod tests {
             ),
             ("This lid can only be used on the server.", None),
             ("It is not used by the server.", None),
+            ("Only server scripts hear steam.", None),
+            (
+                "Calling it from a client that has left throws an error.",
+                None,
+            ),
+            (
+                "When called from a client, it boils water. It never fails.",
+                None,
+            ),
             ("Only.", None),
             ("", None),
         ] {
             assert_eq!(side_in(sentence, None), expected, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn a_text_can_say_that_looking_at_a_property_fails() {
+        for (text, expected) in [
+            (
+                "It boils. Reading this from a `Class.Script` gives an error.",
+                true,
+            ),
+            (
+                "Reading this is fine. A `Class.Script` can have an error.",
+                false,
+            ),
+            ("How to read an error.", false),
+            ("", false),
+        ] {
+            assert_eq!(reading_fails(text), expected, "{text}");
         }
     }
 

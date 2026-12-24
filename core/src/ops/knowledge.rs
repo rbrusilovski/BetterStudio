@@ -11,6 +11,7 @@
 //! snapshot that can be trusted this fails with `capability_unavailable` and says what to run.
 //! The daemon's own `BETTERSTUDIO_KNOWLEDGE_DIR`, when set, says where the snapshot is.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -184,9 +185,10 @@ impl Handler for KnowledgeCheck {
         let _place = (self.runs).take(ctx.project_session()?.project_id(), ends, ctx.stop)?;
         let (script, kind) = match (input.path, input.text) {
             (Some(path), None) => {
+                // By the name that was asked for. A link can lead to a file with another.
+                let kind = KnownKind::of_file(input.kind, Path::new(&path));
                 let path = ctx.resolve_path(&path)?;
-                let script = check::read(path.path()).map_err(refuse)?;
-                (script, KnownKind::of_file(input.kind, path.path()))
+                (check::read(path.path()).map_err(refuse)?, kind)
             }
             (None, Some(text)) => (
                 text,

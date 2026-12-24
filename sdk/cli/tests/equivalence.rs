@@ -804,7 +804,8 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
                 json!({ "path": "sets.server.luau" }),
                 &[][..],
                 "server",
-                "not_for_scripts",
+                // A plugin's script can have that name too.
+                "maybe_not_allowed",
             ),
             (
                 json!({ "path": "sets.server.luau", "kind": "plugin" }),
@@ -825,6 +826,17 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             let file = folder.join("sets.server.luau");
             let args = ["knowledge", "check", "--json", file.to_str().unwrap()];
             let run = env.cli(&[&args[..], more].concat());
+            assert_eq!(run.json(), got["output"]);
+        }
+        // A link is asked for by its own name.
+        #[cfg(unix)]
+        {
+            let link = folder.join("link.client.luau");
+            std::os::unix::fs::symlink(folder.join("sets.server.luau"), &link).unwrap();
+            let input = json!({ "path": "link.client.luau" });
+            let got = sides.compare(&check(input), false, "a link", c).await;
+            assert_eq!(got["output"]["kind"], "client", "{got}");
+            let run = env.cli(&["knowledge", "check", "--json", link.to_str().unwrap()]);
             assert_eq!(run.json(), got["output"]);
         }
         for (input, code) in [

@@ -365,8 +365,8 @@ pub struct CheckArgs {
     /// The script's file.
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
-    /// What kind of script it is. Without this, the file's name tells, as far as it does. Say so
-    /// for a plugin's script: some names are only for those.
+    /// What kind of script it is. Without this, the file's name tells where it runs, but not whether
+    /// it is a plugin's: then what only plugins may use is unsure.
     #[arg(long, value_name = "KIND", value_enum)]
     pub kind: Option<CheckKind>,
     /// Which finding to begin with, to see more of them.
