@@ -1,5 +1,5 @@
 //! What a person has to click to import a file. The names are those of Studio 0.751.0.7511598 on macOS,
-//! where an earlier wording of the steps was followed up to "press Import" on 2026-12-23
+//! where the steps were followed up to "press Import" on 2026-12-23
 //! (`docs/survey/2E-local-build/import-window.md`). Nobody has done the later ones in real Studio, nor
 //! any of them on Windows (`adapters/studio/tests/LIVE.md`).
 
@@ -51,12 +51,17 @@ pub fn settings(model: &str) -> Vec<Setting> {
 const NAME: &str = "Name";
 
 const SETTINGS: [Setting; 22] = [
-    setting("Top of the window", "Preset", "Studio Default", ""),
+    setting(
+        "Top of the window",
+        "Preset",
+        "Studio Default",
+        "It gets a * once you change a setting. That is right.",
+    ),
     setting(
         FILE,
         NAME,
         "",
-        "Studio fills in another name, such as Scene. Clear it with the delete key, then put this one in, exactly. It must be the file's name that your own terminal showed, without .glb. The check afterwards knows the model only by it.",
+        "Studio fills in the name of the scene in the file, often Scene. Clear it with the delete key, then put this one in, exactly. It must be the file's name that your own terminal showed, without .glb. The check afterwards knows the model only by it.",
     ),
     setting(FILE, "Import Only as a Model", "On", ""),
     setting(
@@ -85,7 +90,7 @@ const SETTINGS: [Setting; 22] = [
         FILE,
         "Anchored",
         "On",
-        "It starts off, and then the prop falls in a playtest.",
+        "It starts off, and then the prop falls in a playtest. Turned on here, it is on for every mesh too.",
     ),
     setting(FILE, "Uses Cages", "Off", ""),
     setting("Rig General", "Rig Type", "No Rig", ""),
@@ -144,10 +149,10 @@ pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
         format!(
             "Copy the path that your own terminal showed after you typed the number, not one from your agent. It must be the same as the path at the end of this step, or stop here. {open} If that terminal is gone and you haven't pressed Import yet, stop here too, run `betterstudio asset approve-upload` again, and ask your agent for new steps. The path: {file}"
         ),
-        "Studio shows a window with the settings, and a panel named Import Queue. If the panel holds any other file, close the window, clear the panel and go back to step 4. The panel has no button with words for that: it is probably the broom icon at its top left. Hold the pointer on it first, to see whether it says \"Clear queue\". If you can't clear it, stop here. If there is no window with settings, click this file's name in the panel. Never press Start Import in the panel.".into(),
-        "Some headings are folded shut at first, such as Rig General, File Transform and File Geometry, and so is the list of meshes next to them. Open them all. Then set everything in `settings`, top to bottom. Studio usually starts with three of them wrong: Name, Upload to Roblox and Anchored. Those under Object General and Object Geometry show when you click a mesh in the list. Skip a setting only if it still isn't there with every heading open. If one is shown that isn't in `settings`, leave it as it is.".into(),
+        "Studio shows a window named Import Preview, with the settings, and a panel named Import Queue. If the panel holds any other file, close the window, clear the panel and go back to step 4. To clear it, click the broom icon at its top left, which says \"Clear queue\" when the pointer rests on it. If the panel isn't empty then, stop here. If there is no window with settings, click this file's name in the panel. Never press Start Import in the panel.".into(),
+        "Some headings are folded shut at first, such as Rig General, File Transform, File Geometry and Object Geometry, and so are lines in the list of meshes next to them. Open them all. Then set everything in `settings`, top to bottom. Studio usually starts with three of them wrong: Name, Upload to Roblox and Anchored. Those under Object General and Object Geometry show when you click a mesh in the list. Skip a setting only if it still isn't there with every heading open. If one is shown that isn't in `settings`, such as the name of a mesh, leave it as it is.".into(),
         "Click the top line of that list again. Look once more at Name, Anchored and Creator, and at warnings in the window. Then do check 2 on the page from step 1: the end of File Path in the panel, and the preview. If anything looks wrong, close the window, clear the panel as in step 6, and stop here: nothing is uploaded yet.".into(),
-        "In the window with the settings, press Import, once. This uploads, and can't be undone.".into(),
+        "In the window Import Preview, press Import, once. This uploads, and can't be undone.".into(),
         "Wait until Studio says it is done. If it shows an error, don't press Import again: write down what it says. If the file is still in the panel, don't press Start Import there.".into(),
         "Leave the model and its name as they are, and tell your agent that you are done. It runs asset.import_by_hand again with the same input, which checks what arrived.".into(),
     ];

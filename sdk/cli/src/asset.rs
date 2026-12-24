@@ -3,12 +3,15 @@
 //! terminal, and has no option that answers for them. It uploads nothing. An agent with a terminal of
 //! its own can still answer it: `docs/upload-by-hand.md`.
 
+use std::time::SystemTime;
+
 use betterstudio_core::ops::asset::unreadable;
 use betterstudio_core::ops::by_hand::can_import;
 use betterstudio_core::ops::by_hand::steps::{ACCOUNT, GUIDE};
-use betterstudio_core::ops::by_hand::yes::{Model, Yeses};
+use betterstudio_core::ops::by_hand::yes::{Model, Yeses, shown_time};
 use betterstudio_core::project::Project;
 use betterstudio_protocol::ErrorCode;
+use betterstudio_protocol::time::rfc3339;
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, project_folder};
 
 use crate::args::ApproveUploadArgs;
@@ -75,24 +78,27 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
         file.bytes,
         model.uploads(),
     ));
-    if let Ok(Some(yes)) = &earlier
-        && let Some(import) = &yes.import
-    {
-        let what = match &import.seen {
-            Some(seen) => format!("was imported already, and seen in Studio at {}", seen.at),
-            None => format!(
-                "got its steps at {}, and may have been imported without BetterStudio seeing it",
-                import.since
-            ),
-        };
-        out.human(&format!(
-            "# NOTE: this file, or an earlier version of it, {what}. This would be another upload."
-        ));
-    } else if earlier.is_err() {
-        out.human(
+    match &earlier {
+        Ok(Some(yes)) => {
+            let lines = yes.may_be_imported();
+            for (at, line) in lines.iter().enumerate() {
+                let start = if at == 0 { "# NOTE:" } else { "#   -" };
+                out.human(&format!("{start} {line}"));
+            }
+            if !lines.is_empty() {
+                out.human(&format!(
+                    "# Did you press Import at any time since the earliest of these times, also long after \
+                     you got the steps? Then this would be another upload. Times are in UTC, and it is \
+                     {} now.",
+                    shown_time(&rfc3339(SystemTime::now()))
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(_) => out.human(
             "# NOTE: what was noted about an earlier yes for this file can't be read. If it was \
              imported already, this would be another upload.",
-        );
+        ),
     }
     let question = "# To say yes, type {number}. Anything else changes nothing: ";
     if !types_the_number(question)? {
