@@ -369,15 +369,14 @@ fn check_studio(import: &Import, studio_id: &str) -> Result<(), OperationError> 
 
 /// What is still known of an import whose place was closed.
 fn was_seen(seen: &Seen) -> String {
-    let how = if seen.whole {
-        "whole"
+    let what = if seen.whole {
+        "This import was seen there, whole"
     } else {
-        "but never whole"
+        "A model with this import's name was seen there, but never the whole file"
     };
     format!(
-        "it can't be looked at again. This import was seen there, {how}, first at {}. Whether it is \
-         still there isn't known. Importing it again is another upload, and needs a new yes from the \
-         person",
+        "it can't be looked at again. {what}, first at {}. Whether it is still there isn't known. \
+         Importing it again is another upload, and needs a new yes from the person",
         seen.at
     )
 }
@@ -401,13 +400,8 @@ fn still_known(mut err: OperationError, import: &Import) -> OperationError {
 
 /// The copy alone doesn't tell that it was imported already.
 fn copy_still_known(mut err: OperationError, yes: &Yes) -> OperationError {
-    let seen = yes.import.as_ref().and_then(|import| import.seen.as_ref());
-    if let Some(seen) = seen {
-        let at = &seen.at;
-        err.message += &format!(
-            " It was imported already, and first seen in Studio at {at}: importing it again is another \
-             upload."
-        );
+    if let Some(what) = yes.may_be_imported() {
+        err.message += &format!(" {what}");
     }
     err
 }
@@ -491,6 +485,16 @@ impl Asked<'_> {
         };
         let (matched, all) = (found.parts_matched, found.parts_in_file);
         let (result, summary) = match (&found.result, &import.seen) {
+            (ArrivedResult::NothingArrived, Some(seen)) if !seen.whole => (
+                ByHandResult::Gone,
+                format!(
+                    "A model with this import's name was in the place, first seen at {}, but it was \
+                     never the whole file, and it can't be found there any more. It may have been this \
+                     import, not finished or changed, or another model with that name. Ask the person. \
+                     If they pressed Import, what was uploaded is still on Roblox. {AGAIN}",
+                    seen.at
+                ),
+            ),
             (ArrivedResult::NothingArrived, Some(seen)) => (
                 ByHandResult::Gone,
                 format!(
@@ -570,9 +574,10 @@ impl Asked<'_> {
             (ArrivedResult::NotThisFile, _) => (
                 ByHandResult::NotThisFile,
                 format!(
-                    "What arrived in {place} doesn't match this file: {matched} of {all} parts were \
-                     found, and `differences` says what is wrong. It may have been imported with other \
-                     settings, or somebody changed it since. Tell the person. {AGAIN}"
+                    "What is in {place} doesn't match this file: {matched} of {all} parts were found, \
+                     and `differences` says what is wrong. It may have been imported with other settings, \
+                     or somebody changed it since, or it is another model with that name. Tell the \
+                     person. {AGAIN}"
                 ),
             ),
         };
@@ -625,7 +630,7 @@ impl Asked<'_> {
                 format!(
                     "What is new in {place} fits this file, but isn't a model whose name ends as in \
                      {name:?}, so it may be another file that looks like it. Or the name in Studio's \
-                     import window wasn't replaced: Studio fills in one such as \"Scene\".{several}"
+                     import window wasn't replaced: Studio fills in that of the scene in the file, often \"Scene\".{several}"
                 ),
                 format!(
                     "If they are sure that they imported this file, they name the model {name:?} themselves"

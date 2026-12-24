@@ -227,23 +227,51 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     assert_eq!(world.spot().find().unwrap().as_ref(), Some(&yes));
 
     // Asked again for the same file, the person hears that it may be there already.
-    use betterstudio_core::ops::by_hand::yes::Import;
-    let mut used = yes.clone();
-    used.import = Some(Import {
-        studio_id: "s".into(),
-        place: "p".into(),
-        mark: "m".into(),
-        known: vec![],
-        since: "2026-01-02T03:04:05.000Z".into(),
-        seen: None,
-    });
-    assert!(world.spot().change(&yes, &used).unwrap());
-    let (_, said) = at_a_terminal(&world, |_| "n".into());
-    assert!(
-        said.contains("2026-01-02T03:04:05.000Z, and may have been imported"),
-        "{said}"
-    );
-    assert_eq!(world.spot().find().unwrap(), Some(used), "nothing changed");
+    use betterstudio_core::ops::by_hand::yes::{Import, Seen};
+    let steps_at = "2026-01-02T03:04:05.000Z";
+    let seen_at = "2026-01-02T04:05:06.000Z";
+    let mut was = yes;
+    for (whole, shown, not_shown) in [
+        (
+            None,
+            "may have been imported already: the steps",
+            "was imported already",
+        ),
+        (
+            Some(false),
+            "another model with that name",
+            "was imported already",
+        ),
+        (Some(true), "was imported already", "may have been"),
+    ] {
+        let mut used = was.clone();
+        used.import = Some(Import {
+            studio_id: "s".into(),
+            place: "p".into(),
+            mark: "m".into(),
+            known: vec![],
+            since: steps_at.into(),
+            seen: whole.map(|whole| Seen {
+                at: seen_at.into(),
+                whole,
+                meshes: vec![],
+            }),
+        });
+        assert!(world.spot().change(&was, &used).unwrap());
+        let (_, said) = at_a_terminal(&world, |_| "n".into());
+        let note = said.lines().find(|line| line.starts_with("# NOTE: "));
+        let note = note.unwrap_or_else(|| panic!("{said}"));
+        let at = if whole.is_some() { seen_at } else { steps_at };
+        assert!(note.contains(shown) && note.contains(at), "{note}");
+        assert!(!note.contains(not_shown), "{note}");
+        assert!(note.contains("another upload"), "{note}");
+        assert_eq!(
+            world.spot().find().unwrap().as_ref(),
+            Some(&used),
+            "nothing changed"
+        );
+        was = used;
+    }
     daemon.stop();
 }
 

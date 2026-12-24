@@ -76,18 +76,9 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
         model.uploads(),
     ));
     if let Ok(Some(yes)) = &earlier
-        && let Some(import) = &yes.import
+        && let Some(what) = yes.may_be_imported()
     {
-        let what = match &import.seen {
-            Some(seen) => format!("was imported already, and seen in Studio at {}", seen.at),
-            None => format!(
-                "got its steps at {}, and may have been imported without BetterStudio seeing it",
-                import.since
-            ),
-        };
-        out.human(&format!(
-            "# NOTE: this file, or an earlier version of it, {what}. This would be another upload."
-        ));
+        out.human(&format!("# NOTE: {what}"));
     } else if earlier.is_err() {
         out.human(
             "# NOTE: what was noted about an earlier yes for this file can't be read. If it was \

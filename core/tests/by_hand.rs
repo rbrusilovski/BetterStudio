@@ -234,7 +234,7 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
         "your own terminal showed",
         import_this.rsplit(['/', '\\']).next().unwrap(),
         &sha256[..12],
-        "press Import, once",
+        "In the window Import Preview, press Import, once",
         "fixture-run-1.rbxl",
     ] {
         assert!(steps.contains(said), "{said}: {steps}");
@@ -249,7 +249,7 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
         named["why"]
             .as_str()
             .unwrap()
-            .contains("Studio fills in another name")
+            .contains("Studio fills in the name of the scene")
     );
 
     // The person hasn't done it yet. Another daemon knows as much.
@@ -743,6 +743,106 @@ fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
     let result = s.run();
     assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
     assert!(result.errors[0].message.contains("imported already"));
+}
+
+/// `asset approve-upload` shows this right before the person says yes. In real Studio it once called a
+/// character with the import's name an import (2026-12-23).
+#[test]
+fn what_a_person_hears_before_another_yes_is_true() {
+    let s = Setup::new();
+    let heard = || s.spot().find().unwrap().unwrap().may_be_imported();
+    let maybe = |part: &str| {
+        let said = heard().unwrap();
+        assert!(said.contains("may have been imported already"), "{said}");
+        assert!(!said.contains("was imported already"), "{said}");
+        assert!(said.contains(part), "{part}: {said}");
+    };
+    let surely = || {
+        let said = heard().unwrap();
+        assert!(said.contains("was imported already"), "{said}");
+        assert!(said.contains("another upload"), "{said}");
+        said
+    };
+    let gone = |name: &str| {
+        s.studio
+            .person::<()>(&format!("workspace['{name}']:Destroy()"));
+    };
+    let whole = |id| pieces(&model("multi_material_prop"), id);
+    s.say_yes();
+    assert_eq!(heard(), None);
+    assert_eq!(s.answer()["result"], "waiting_for_person");
+    maybe("the steps for it were given");
+    // It fits, but kept another name.
+    s.studio.person::<()>(&import("Scene", &whole(100)));
+    assert_eq!(s.answer()["result"], "cant_tell");
+    maybe("the steps for it were given");
+    gone("Scene");
+    // Another model gets the name.
+    let name = s.name();
+    let body = pieces(&model("lopsided_axes"), 300);
+    s.studio.person::<()>(&import(&name, &body));
+    assert_eq!(s.answer()["result"], "not_this_file");
+    maybe("another model with that name");
+    gone(&name);
+    let answer = s.answer();
+    assert_eq!(answer["result"], "gone");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("another model with that name"),
+        "{summary}"
+    );
+    assert!(!summary.contains("This import was in"), "{summary}");
+    maybe("another model with that name");
+    // A part of the file is no whole import either.
+    s.studio.person::<()>(&import(&name, &whole(400)[1..]));
+    assert_eq!(s.answer()["result"], "partly_arrived");
+    maybe("wasn't finished");
+    let seen_at = || {
+        s.spot()
+            .find()
+            .unwrap()
+            .unwrap()
+            .import
+            .unwrap()
+            .seen
+            .unwrap()
+            .at
+    };
+    let first = seen_at();
+    gone(&name);
+
+    // Now the real one. The time is its own, not that of the other model.
+    s.import("multi_material_prop", 500);
+    assert_eq!(s.answer()["result"], "arrived");
+    assert!(seen_at() > first);
+    let said = surely();
+    assert!(said.contains(&seen_at()), "{said}");
+    gone(&name);
+    assert_eq!(s.answer()["result"], "gone");
+    assert_eq!(surely(), said);
+    // Neither another yes, nor its steps, nor a model with the new name make anyone forget it.
+    s.say_yes();
+    assert_eq!(surely(), said);
+    assert_eq!(s.answer()["result"], "waiting_for_person");
+    assert_eq!(surely(), said);
+    s.studio.person::<()>(&import(&s.name(), &body));
+    assert_eq!(s.answer()["result"], "not_this_file");
+    assert_eq!(surely(), said);
+    s.say_yes();
+    s.say_yes();
+    assert_eq!(surely(), said);
+}
+
+/// Of an import that wasn't seen, a later yes still says that there may be one.
+#[test]
+fn steps_that_were_given_are_told_after_another_yes_too() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let heard = || s.spot().find().unwrap().unwrap().may_be_imported();
+    let said = heard().unwrap();
+    s.say_yes();
+    assert_eq!(heard(), Some(said));
 }
 
 /// This one refusal names the copy, for the person to know which file not to import.
