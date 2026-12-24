@@ -34,6 +34,9 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CreateDesktopW, CreateWindowStationW, GetUserObjectInformationW, SetProcessWindowStation,
     UOI_NAME,
@@ -86,6 +89,10 @@ pub fn start_if_asked() -> Option<ExitCode> {
     if args.next().as_deref() != Some(OsStr::new(START)) {
         return None;
     }
+    // Blender gets this from its parent. Without it, Windows shows the person a box when Blender can't start
+    // or breaks down, and waits for their answer.
+    // SAFETY: the call only takes a number.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
     let mut next = || args.next().unwrap_or_default();
     let (profile, word, folder, program) = (next(), next(), next(), next());
     let more: Vec<OsString> = args.collect();

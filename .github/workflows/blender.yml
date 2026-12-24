@@ -101,6 +101,12 @@ jobs:
       - name: mesh.inspect
         run: |
           failed=0
+          if [ "$RUNNER_OS" = Windows ]; then
+            # As in the folder of a person with such a name.
+            mkdir "$RUNNER_TEMP/tést of mine"
+            export TMP="$(cygpath -w "$RUNNER_TEMP/tést of mine")"
+            export TEMP="$TMP"
+          fi
           while read -r program; do
             BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test mesh_inspect --locked -- \
               --ignored < /dev/null || failed=1
@@ -129,12 +135,6 @@ jobs:
           BETTERSTUDIO_TEST_OUTSIDE: 1
         run: |
           failed=0
-          if [ "$RUNNER_OS" = Windows ]; then
-            # As in the folder of a person with such a name.
-            mkdir "$RUNNER_TEMP/tést of mine"
-            export TMP="$(cygpath -w "$RUNNER_TEMP/tést of mine")"
-            export TEMP="$TMP"
-          fi
           while read -r program; do
             echo "=== $program"
             BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test blender_sandbox --locked -- \
