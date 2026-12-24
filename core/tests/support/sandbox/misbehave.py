@@ -503,7 +503,7 @@ class Com:
     PUT = 4
 
     def __init__(self, name):
-        self.ole, self.automation = ctypes.OleDLL("ole32"), ctypes.OleDLL("oleaut32")
+        self.ole, self.automation = ctypes.OleDLL("ole32"), ctypes.WinDLL("oleaut32")
         self.automation.SysAllocString.restype = ctypes.c_void_p
         ctypes.WinDLL("ole32").CoInitializeEx(None, 2)
         kind, dispatch = ctypes.create_string_buffer(16), ctypes.create_string_buffer(16)
