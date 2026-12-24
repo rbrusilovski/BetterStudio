@@ -822,6 +822,93 @@ async fn in_doubt_a_write_that_was_lost_during_its_recovery_is_settled_by_it() {
     log.assert_all_gone();
 }
 
+/// A stopping daemon has no time for the second readback: what the first one found is still said.
+#[tokio::test]
+async fn in_doubt_a_stopping_daemon_keeps_what_the_first_readback_found() {
+    let log = LogDir::new();
+    let mut config = world_config("write_lands_late", &log, Duration::from_secs(5));
+    config.second_readback_after = Duration::from_secs(20);
+    config.recovery_budget = Duration::from_secs(60);
+    let a = StudioAdapter::new(config);
+    let (first, _) = read(&a).await;
+    a.wind_down_handle()();
+    let request = transparency(0.5);
+    let cut = a.set_properties(&request, Some(&first.revision), false);
+    let cut = checked(cut.await, false);
+    assert_eq!(states(&cut), [ChangeState::Unknown], "{cut:#?}");
+    let recovery = &cut.errors[0].details.as_ref().unwrap()["recovery"];
+    assert_eq!(recovery["state"], "in_doubt", "{cut:#?}");
+    assert_eq!(recovery["reason"], "deadline", "{cut:#?}");
+    assert!(recovery["readback_ms"].is_u64(), "{cut:#?}");
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+/// That a stopping daemon's write says it wasn't sent, as it wasn't.
+fn assert_not_sent(result: &OperationResult, log: &LogDir) {
+    assert_eq!(states(result), [ChangeState::Planned], "{result:#?}");
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::CapabilityUnavailable, "{result:#?}");
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "daemon_stopping", "{result:#?}");
+    assert!(error.retriable, "{result:#?}");
+    assert_eq!(log.count(LUAU_WRITE), 0);
+}
+
+/// An edit in a stopping daemon doesn't wait long for a server that has to be started first.
+#[tokio::test]
+async fn in_doubt_a_stopping_daemons_write_isnt_sent_to_a_server_that_starts_slowly() {
+    let log = LogDir::new();
+    let config = world_config("slow_start_ms=8000", &log, Duration::from_secs(5));
+    let a = StudioAdapter::new(config);
+    let (first, _) = read(&a).await;
+    betterstudio_adapter_studio::test_support::kill_server(&a).await;
+    a.wind_down_handle()();
+    let request = transparency(0.5);
+    let asked = std::time::Instant::now();
+    let write = a.set_properties(&request, Some(&first.revision), false);
+    assert_not_sent(&checked(write.await, false), &log);
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_millis(7500),
+        "it waited for the server: {took:?}"
+    );
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+/// Nor when the server is lost between the edit's checks and the edit. Another agent's call runs
+/// out of time, so the server is given up on, and stays only until it has answered the check.
+#[tokio::test]
+async fn in_doubt_a_stopping_daemons_write_whose_server_goes_after_the_checks_isnt_sent() {
+    let log = LogDir::new();
+    // The next server's Studio attaches at the first cue, which never comes.
+    let scenario = "normal,attach_on_cue,never_answer=2:inspect_instance,\
+                    answer_late=3:inspect_instance:6500";
+    let mut config = world_config(scenario, &log, Duration::from_secs(8));
+    config.attach_wait = Duration::from_secs(60);
+    let a = StudioAdapter::new(config);
+    let (first, _) = read(&a).await;
+    let others = async {
+        let hung = a.read(&read_request(STUDIO)).await.unwrap_err();
+        assert_eq!(hung.code, ErrorCode::Timeout);
+        a.wind_down_handle()();
+    };
+    let write = async {
+        while log.count("tools/call inspect_instance") < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let request = transparency(0.5);
+        a.set_properties(&request, Some(&first.revision), false)
+            .await
+    };
+    let ((), write) = tokio::join!(others, write);
+    assert_not_sent(&checked(write, false), &log);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
 #[tokio::test]
 async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_stays_lost_when_its_recovery_cant_settle_it()
  {

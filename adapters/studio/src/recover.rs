@@ -10,6 +10,7 @@
 //! 4's allowlist, and never sends the write again. It only looks; `write.rs` decides what the
 //! result says.
 
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde_json::{Map, Value, json};
@@ -141,6 +142,14 @@ fn not_attempted(reason: &'static str) -> Readback {
     }
 }
 
+/// The first readback, when there was no time for the second: what it found stands.
+fn out_of_time(first: Readback) -> Readback {
+    Readback {
+        reason: Some("deadline"),
+        ..first
+    }
+}
+
 impl StudioAdapter {
     /// Reads `target` back after its write was cut off, within the recovery budget (or the
     /// current phase, or the time a stopping daemon has, if that ends sooner). Call it with the
@@ -150,17 +159,26 @@ impl StudioAdapter {
         let config = self.connection().config();
         let end = Instant::now() + config.recovery_budget;
         let starts = self.connection().starts();
-        let readback = deadline::within(end, self.readback_in_budget(target));
+        let first = OnceLock::new();
+        let readback = deadline::within(end, self.readback_in_budget(target, &first));
         let no_time = async {
             self.stopping_for(TIME_AFTER_STOP).await;
-            not_attempted("deadline")
+            match first.get().cloned() {
+                Some(first) => out_of_time(first),
+                None => not_attempted("deadline"),
+            }
         };
         let mut back = self.unless(no_time, readback).await;
         back.server_restarted = self.connection().starts() > starts;
         back
     }
 
-    async fn readback_in_budget(&self, target: &Target<'_>) -> Readback {
+    /// `first` gets what the first readback found when there is a second one to come.
+    async fn readback_in_budget(
+        &self,
+        target: &Target<'_>,
+        first: &OnceLock<Readback>,
+    ) -> Readback {
         let config = self.connection().config();
         // 1. The next call: a new server if the old one is gone, and the contract check.
         let contract = match self.connection().contract().await {
@@ -184,9 +202,7 @@ impl StudioAdapter {
                 let room =
                     deadline::time_left().is_none_or(|left| left >= wait + config.min_call_time);
                 if !room {
-                    let mut out = last.expect("a first readback");
-                    out.reason = Some("deadline");
-                    return out;
+                    return out_of_time(last.expect("a first readback"));
                 }
                 tokio::time::sleep(wait).await;
             }
@@ -260,7 +276,7 @@ impl StudioAdapter {
             if reason != Some("not_landed_yet") {
                 return out;
             }
-            last = Some(out);
+            last = Some(first.get_or_init(|| out.clone()).clone());
         }
         last.expect("two readbacks")
     }

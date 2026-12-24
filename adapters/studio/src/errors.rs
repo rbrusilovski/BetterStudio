@@ -538,7 +538,7 @@ pub fn read_cut_short(studio_id: Option<&str>) -> OperationError {
 /// [`read_cut_short`] for an edit that hadn't been sent.
 pub fn edit_not_sent(studio_id: &str) -> OperationError {
     OperationError {
-        message: "The BetterStudio daemon is stopping, and Studio hadn't answered the checks before the edit, so the edit wasn't sent.".into(),
+        message: "The BetterStudio daemon is stopping, and Studio wasn't ready for the edit in time, so the edit wasn't sent.".into(),
         ..read_cut_short(Some(studio_id))
     }
 }

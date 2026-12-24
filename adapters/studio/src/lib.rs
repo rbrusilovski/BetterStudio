@@ -95,8 +95,8 @@ pub struct StudioAdapter {
 /// daemon gives its requests 10 s then (decision 0006 rule 5), so its caller still gets an answer.
 pub(crate) const TIME_AFTER_STOP: Duration = Duration::from_secs(8);
 
-/// How long an edit may still take to be sent then: Studio has the rest of [`TIME_AFTER_STOP`] to
-/// answer it.
+/// How long the checks before an edit may still take then. An edit that hasn't passed them by that
+/// time isn't sent; for one that has, Studio has the rest of [`TIME_AFTER_STOP`] to answer.
 pub(crate) const SEND_AFTER_STOP: Duration = Duration::from_secs(5);
 
 impl StudioAdapter {

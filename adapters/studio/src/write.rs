@@ -47,6 +47,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, Operation, OperationError,
@@ -1225,13 +1226,20 @@ impl StudioAdapter {
             class: &tracked.class,
             steps: &params.steps,
         };
+        // Whether it went out: a server that went away since the checks is started anew first.
+        let sent = AtomicBool::new(false);
         let send = async {
-            let answer = in_phase(send_end, self.connection().call(tool, args)).await;
+            let call = self.connection().call_noting(tool, args, &sent);
+            let answer = in_phase(send_end, call).await;
             answer.map_err(|e| (errors::from_call_error(&e), maybe_sent(tool, &e)))
         };
         let unanswered = async {
             self.stopping_for(TIME_AFTER_STOP).await;
-            Err((errors::edit_cut_short(sid), true))
+            if sent.load(Ordering::SeqCst) {
+                Err((errors::edit_cut_short(sid), true))
+            } else {
+                Err((errors::edit_not_sent(sid), false))
+            }
         };
         let answer = match self.unless(unanswered, send).await {
             Ok(answer) => answer,

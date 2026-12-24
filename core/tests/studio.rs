@@ -970,19 +970,14 @@ fn error_value(result: &OperationResult) -> Value {
 /// to stop: its caller is told so.
 #[tokio::test(flavor = "multi_thread")]
 async fn lifecycle_a_stopping_daemon_answers_reads_that_hang() {
-    let probe = ("studio.probe", 1, json!({}));
     let instance = json!({ "studio_id": STUDIO, "path": ROUND_TRIP });
     let read = ("studio.read", 2, instance);
     let starting = ("slow_start_ms=60000", ("initialize", 1));
     let hung = "normal,never_answer=1:inspect_instance";
     let hung = (hung, ("tools/call inspect_instance", 1));
     let run = |(scenario, line), operation| stopped_during(scenario, false, operation, line);
-    let (a, b, c) = tokio::join!(
-        run(starting, probe),
-        run(starting, read.clone()),
-        run(hung, read)
-    );
-    for (result, _) in [a, b, c] {
+    let (a, b) = tokio::join!(run(starting, read.clone()), run(hung, read));
+    for (result, _) in [a, b] {
         assert_eq!(result.status, Status::Failed, "{result:#?}");
         says_stopping(&error_value(&result), "capability_unavailable");
     }
@@ -993,7 +988,8 @@ async fn lifecycle_a_stopping_daemon_answers_reads_that_hang() {
 #[tokio::test(flavor = "multi_thread")]
 async fn lifecycle_a_stopping_daemon_still_waits_for_studio() {
     let instance = json!({ "studio_id": STUDIO, "path": ROUND_TRIP });
-    let (read, edit) = tokio::join!(
+    let edit = || ("studio.set_properties", 2, transparency(0.5));
+    let (read, checked, sent) = tokio::join!(
         stopped_during(
             "normal,answer_late=1:inspect_instance:2000",
             false,
@@ -1001,30 +997,58 @@ async fn lifecycle_a_stopping_daemon_still_waits_for_studio() {
             ("tools/call inspect_instance", 1)
         ),
         stopped_during(
+            "normal,answer_late=2:inspect_instance:2000",
+            true,
+            edit(),
+            ("tools/call inspect_instance", 2)
+        ),
+        stopped_during(
             "normal,answer_late=1:execute_luau:2000",
             true,
-            ("studio.set_properties", 2, transparency(0.5)),
+            edit(),
             ("luau set_properties", 1)
         ),
     );
     let (result, _) = read;
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
-    let (result, _) = edit;
-    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
-    assert_eq!(states(&result), [ChangeState::Verified]);
+    for (result, _) in [checked, sent] {
+        assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+        assert_eq!(states(&result), [ChangeState::Verified]);
+    }
 }
 
-/// A probe that had the rest already gives it.
+/// A probe that hangs gives the parts it had already, and says of the others that the daemon is
+/// stopping.
 #[tokio::test(flavor = "multi_thread")]
-async fn lifecycle_a_stopping_daemon_answers_a_probe_whose_details_hang() {
-    let probe = ("studio.probe", 1, json!({ "studio_id": STUDIO }));
-    let hung = "normal,never_answer=1:execute_luau";
-    let line = ("tools/call execute_luau", 1);
-    let (result, _) = stopped_during(hung, false, probe, line).await;
-    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
-    let output = result.output.unwrap();
-    assert_eq!(output["server"]["value"]["name"], "RobloxStudio");
-    says_stopping(&output["studio"]["error"], "capability_unavailable");
+async fn lifecycle_a_stopping_daemon_answers_a_probe_with_what_it_had() {
+    let probe = || ("studio.probe", 1, json!({ "studio_id": STUDIO }));
+    let (starting, listing, details) = tokio::join!(
+        stopped_during("slow_start_ms=60000", false, probe(), ("initialize", 1)),
+        stopped_during(
+            "normal,never_answer=1:list_roblox_studios",
+            false,
+            probe(),
+            ("tools/call list_roblox_studios", 1)
+        ),
+        stopped_during(
+            "normal,never_answer=1:execute_luau",
+            false,
+            probe(),
+            ("tools/call execute_luau", 1)
+        ),
+    );
+    for ((result, _), had) in [(starting, 0), (listing, 2), (details, 3)] {
+        assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+        let output = result.output.unwrap();
+        for (i, part) in ["server", "contract", "instances"].iter().enumerate() {
+            if i < had {
+                assert!(output[part]["value"].is_object() || output[part]["value"].is_array());
+            } else {
+                says_stopping(&output[part]["error"], "capability_unavailable");
+            }
+        }
+        assert!(output["studio"]["error"].is_object(), "{output:#}");
+    }
 }
 
 /// An edit that hangs when the daemon is asked to stop says what is known of it: that it wasn't
@@ -1034,8 +1058,9 @@ async fn lifecycle_a_stopping_daemon_says_what_became_of_an_edit() {
     let edit = || ("studio.set_properties", 2, transparency(0.5));
     let inspect = "tools/call inspect_instance";
     let (unsent, unknown, landed) = tokio::join!(
+        // Too late for the edit, though a read would still wait for it.
         stopped_during(
-            "normal,never_answer=2:inspect_instance",
+            "normal,answer_late=2:inspect_instance:6500",
             true,
             edit(),
             (inspect, 2)
@@ -1056,7 +1081,9 @@ async fn lifecycle_a_stopping_daemon_says_what_became_of_an_edit() {
 
     let (result, log) = unsent;
     assert_eq!(result.status, Status::Failed, "{result:#?}");
-    says_stopping(&error_value(&result), "capability_unavailable");
+    let error = error_value(&result);
+    says_stopping(&error, "capability_unavailable");
+    assert_eq!(error["retriable"], true);
     assert_eq!(states(&result), [ChangeState::Planned]);
     assert_eq!(log.count("luau set_properties"), 0, "never sent");
 
