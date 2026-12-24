@@ -139,7 +139,10 @@ fn told(finished: process::Finished) -> Result<Checked, Failed> {
             Err(unfinished(
                 ErrorCode::Internal,
                 "program_killed",
-                format!("the program that checked this script {how}. Nothing was checked"),
+                format!(
+                    "the program that checked this script {how}. Nothing was checked. If this comes \
+                     back, check a shorter part of the script"
+                ),
                 true,
             ))
         }

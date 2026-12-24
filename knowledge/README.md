@@ -97,7 +97,7 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 | | `maybe_wrong_sign` | A method called with `.`, and its first argument may or may not be what it is called on. |
 | | `type_or_value` | The reference has it on a datatype's values and the script asks the datatype itself, such as `Datatype.Property`, or the other way round. |
 | | `not_set_here` | A global that neither the reference has nor the script sets. |
-| | `only_mentioned` | An enum or a type that Roblox's reference itself uses, but has no page for. So nobody can look up what it has. |
+| | `only_mentioned` | An enum, one of its items or a type that Roblox's reference itself uses, such as `Enum.KeyCode.Unknown`, but has no entry for. So nobody can look up what it is. |
 | | `inheritance_unknown` | Only after `remove-engine-data`: the class itself doesn't have it, and what it inherits isn't known. |
 
 - **`unsure` isn't a fault.** It says that nobody can tell from the text. Don't change a script for that alone.
@@ -106,8 +106,8 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 - **The same finding on other lines is there once**, with `times` and `also_on` (20 lines at most). Mistakes come first. An answer has at most 6,000 tokens, and `more` has the `from` that gets the rest.
 - **`right_name` is only there when the reference itself gives it.** For something outdated, that is the one name Roblox's message says to use, if it is the same kind of thing and not outdated too. `close_names` are only spelled alike.
 - **Without engine data** nothing is called outdated, and members of an object that its own page doesn't have are `unsure`.
-- **What the script does itself counts for more than a type.** Keys of a `SharedTable` and variables that are set again after an `IsA` make the rest `unsure`. So does a list of Roblox's that the script puts something else into, gives names (`list[tool.Name] = tool`) or gives to a function nobody knows, also under another name for the same list and wherever in the script that is written. Through `pcall`, `xpcall` and `task.spawn`, `defer` and `delay`, a call is judged as if the script made it itself, also when it has its own name for one of them. A script with `getfenv` or `setfenv` can have another `game`, so there only global functions are judged.
-- **What it gets wrong:** old spellings that Studio still takes and the reference leaves out are called `made_up`: methods in lower case such as `:connect`, and old names of properties and enum items. A misspelled member of the script's own tables is nobody's API, so nothing is said about it. An `only_mentioned` name can be a real one with a gap in the reference, or one that Studio doesn't have either: a wrong item of such an enum goes by as `unsure`.
+- **What the script does itself counts for more than a type.** Keys of a `SharedTable` and variables that are set again after an `IsA` make the rest `unsure`. So does a list of Roblox's that the script puts something else into, gives names (`list[tool.Name] = tool`) or gives to a function nobody knows, wherever in the script that is written. Another name for the same list counts too: `list or {}`, one with the type `any`, and what a function returns or `assert` gives back. Through `pcall`, `xpcall` and `task.spawn`, `defer` and `delay`, a call is judged as if the script made it itself, also when it has its own name for one of them. A script with `getfenv` or `setfenv` can have another `game`, so there only global functions are judged.
+- **What it gets wrong:** old spellings that Studio still takes and the reference leaves out are called `made_up`: methods in lower case such as `:connect`, and old names of properties and enum items. A misspelled member of the script's own tables is nobody's API, so nothing is said about it. A few calls through another function, such as `coroutine.wrap(Instance.new)("Prat")`, aren't followed. An `only_mentioned` name can be a real one with a gap in the reference, or one that Studio doesn't have either: a wrong item of such an enum goes by as `unsure`.
 
 On the 2,082 pieces of code that the accepted sources mark as Lua or Luau, those in the reference's own descriptions included, 65% of the uses can be judged. Code that a source doesn't mark so isn't counted. The 84 mistakes it finds there were all read. Each is right by the pinned reference, which doesn't have these there: beta APIs, one renamed enum item, a few properties and events, and types that the sample uses without declaring them.
 
@@ -119,12 +119,14 @@ On the 2,082 pieces of code that the accepted sources mark as Lua or Luau, those
 | 1 GB of memory. An ordinary script takes less than a tenth of it | `invalid_request`, `too_much_memory` |
 | Too much memory together with the other tools that run | `internal`, `tools_use_too_much_memory`, `retriable` |
 | Anything that breaks it | `internal`, `checker_failed` |
-| Something else on the computer ended it. That says nothing against the script | `internal`, `program_killed`, `retriable` |
+| Something else on the computer ended it, mostly for lack of memory. That says nothing against the script, but if it comes back, a shorter part may do | `internal`, `program_killed`, `retriable` |
 | No private copy of the script could be put in the folder for temporary files | `internal`, `no_private_copy` |
 
 A script of 1 MB that is made to be slow took at most 2.5 s in 199 kinds tried on Linux, an ordinary one 0.2 s. One kind went over the memory limit.
 
-The copy of the script that the other program reads is private, and that program deletes it as soon as it has read it. If BetterStudio is killed just then, an empty folder can stay behind.
+`retriable` is in the operation's result. The command line doesn't show it.
+
+The copy of the script that the other program reads is private, and that program deletes it as soon as it has read it. If BetterStudio is killed during a check, an empty folder can stay behind, and in the first moments, about 20 ms, the copy in it too.
 
 Reading the text is a library's work ([full_moon](https://github.com/Kampfkarren/full-moon), MPL-2.0). Broken text can make it give up with a panic. That is caught in the same program, and the script is called unread.
 

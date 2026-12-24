@@ -164,6 +164,8 @@ pub(super) struct Variable {
     pub is_set_again: bool,
     /// The same in another function than the one that declares it. Any call or wait can run that.
     pub is_set_elsewhere: bool,
+    /// Whether another function than the one that declares it uses it.
+    pub is_used_elsewhere: bool,
     /// The function that declares it.
     function: usize,
     /// The innermost fact about it, while reading.
@@ -211,8 +213,10 @@ pub(super) struct Script {
     /// What the script puts in a member or an element, by that.
     pub written: HashMap<NodeId, NodeId>,
     /// Everything that the script can reach in another way too from there on: what it puts in a
-    /// table, gives another type, or returns from a function that only borrows it.
+    /// table or gives another type.
     pub stored: Vec<NodeId>,
+    /// What its functions return, and it itself.
+    pub returned: Vec<NodeId>,
     /// The first places that couldn't be read.
     pub unread: Vec<Unread>,
 }
@@ -298,8 +302,15 @@ fn read_here(text: &str) -> Script {
         scope: Vec::new(),
         functions: 0,
         function: 0,
+        passed_on: Vec::new(),
     };
     reader.block(parsed.ast().nodes());
+    for (call, var) in reader.passed_on {
+        // It can be another function by then.
+        if reader.script.vars[var].defs.len() > 1 {
+            reader.script.nodes[call].kind = Kind::Unknown;
+        }
+    }
     reader.script
 }
 
@@ -433,6 +444,8 @@ struct Reader<'a> {
     /// How many functions there were so far, and which this is in. The script itself is number 0.
     functions: usize,
     function: usize,
+    /// The calls that [`Reader::passes_on`] added for a variable that has the function that calls.
+    passed_on: Vec<(NodeId, VarId)>,
 }
 
 fn span(token: &TokenReference) -> Span {
@@ -557,12 +570,7 @@ impl<'a> Reader<'a> {
         if let Some(LastStmt::Return(last)) = block.last_stmt() {
             for value in last.returns() {
                 let id = self.expression(value).id;
-                if let Kind::Local {
-                    elsewhere: true, ..
-                } = self.script.nodes[id].kind
-                {
-                    self.script.stored.push(id);
-                }
+                self.script.returned.push(id);
             }
         }
         for before in held.into_iter().rev() {
@@ -1046,11 +1054,16 @@ impl<'a> Reader<'a> {
     fn name(&mut self, name: &TokenReference) -> NodeId {
         let at = span(name);
         let kind = match self.find(self.slice(at.clone())) {
-            Some(var) => Kind::Local {
-                var,
-                fact: self.script.vars[var].fact,
-                elsewhere: self.script.vars[var].function != self.function,
-            },
+            Some(var) => {
+                let variable = &mut self.script.vars[var];
+                let elsewhere = variable.function != self.function;
+                variable.is_used_elsewhere |= elsewhere;
+                Kind::Local {
+                    var,
+                    fact: variable.fact,
+                    elsewhere,
+                }
+            }
             None => Kind::Global,
         };
         let start = at.start;
@@ -1241,12 +1254,12 @@ impl<'a> Reader<'a> {
     fn passes_on(&mut self, callee: NodeId, args: &[NodeId], start: usize) {
         let nodes = &self.script.nodes;
         // `local pcall = pcall`
-        let callee = match nodes[callee].kind {
+        let (callee, through) = match nodes[callee].kind {
             Kind::Local { var, .. } => match self.script.vars[var].defs[..] {
-                [Def::Value(of)] => of,
+                [Def::Value(of)] => (of, Some(var)),
                 _ => return,
             },
-            _ => callee,
+            _ => (callee, None),
         };
         let library = match nodes[callee].kind {
             Kind::Global => "",
@@ -1267,14 +1280,14 @@ impl<'a> Reader<'a> {
             _ => return,
         }
         let args = args.get(*first..).unwrap_or_default().to_vec();
-        self.push(
-            Kind::Call {
-                callee: function,
-                args,
-            },
-            0..0,
-            start,
-        );
+        let call = Kind::Call {
+            callee: function,
+            args,
+        };
+        let id = self.push(call, 0..0, start);
+        if let Some(var) = through {
+            self.passed_on.push((id, var));
+        }
     }
 
     /// Remembers that a variable is given to `setmetatable`.

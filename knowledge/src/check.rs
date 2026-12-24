@@ -501,8 +501,8 @@ impl Reference {
                     }
                     Reason::OnlyMentioned => {
                         told.link = Some(whole.into());
-                        "Roblox's reference uses this name itself, but has no page that says what \
-                         it is."
+                        "Roblox's reference uses this name itself, but has no entry that says \
+                         what it is."
                     }
                     Reason::OnAList => {
                         told.link = Some(whole.into());

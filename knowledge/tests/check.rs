@@ -151,6 +151,11 @@ properties:
   - name: Dial.Cover
     type: Lid
     tags: []
+  - name: Dial.Rim
+    summary: |
+      It is `Enum.Finish.Sooty` until somebody cleans it.
+    type: Enum.Finish
+    tags: []
 events:
   - name: Dial.Moved
     parameters:
@@ -990,6 +995,17 @@ fn the_order_a_script_is_written_in_settles_nothing() {
         ),
         (&chain(3), &["2:26 made_up a0:Explode"]),
     ]);
+    // Right code in which it is known later and later that something else is put in, up to and past
+    // the last time that the script is gone through.
+    for length in 1..=12 {
+        let script =
+            chain(length).replace("a0:Explode()", "rows[1][1]:Fly()") + "\na0[1][1] = Wrap()";
+        let script = script.replace("yard.Best", "rows");
+        let script = format!("local rows: {{{{Gadget}}}} = {{}}\n{script}");
+        let found = shop.check(&script).findings;
+        let mistake = found.iter().find(|f| f.verdict == Verdict::Mistake);
+        assert!(mistake.is_none(), "{length}: {mistake:?}");
+    }
     // Gone through so often that BetterStudio stops: it says that it isn't sure.
     let found = shop.check(&chain(60));
     assert!(
@@ -1056,11 +1072,62 @@ fn a_name_that_the_reference_only_mentions_is_unsure() {
         ("local a: Lid", &["1:10 only_mentioned Lid"]),
         ("print(Enum.Shin.Dull)", &["1:12 made_up Enum.Shin"]),
         ("local a: Lyd", &["1:10 made_up Lyd"]),
+        // One item of an enum that has a page.
+        (
+            "print(Enum.Finish.Sooty.Tint, Enum.Finish.Soty)",
+            &[
+                "1:43 made_up Enum.Finish.Soty",
+                "1:19 only_mentioned Enum.Finish.Sooty",
+            ],
+        ),
+        // A type isn't an enum.
+        ("print(Enum.Lid)", &["1:12 made_up Enum.Lid"]),
         // This one has a page, and isn't an enum.
         ("print(Enum.Gadget)", &["1:12 misplaced Enum.Gadget"]),
     ]);
     let found = shop.check("print(Enum.Shine.Dull)").findings.remove(0);
     assert_eq!(found.verdict, Verdict::Unsure);
+}
+
+/// Review of pull request 88: the same list under two names, where the script doesn't show that it is
+/// the same. Each of these puts something else in the list and then uses the first name.
+#[test]
+fn a_list_can_have_a_name_that_nobody_knows() {
+    let shop = Shop::new();
+    let wraps = "for i, a in too do too[i] = Wrap(a) end";
+    for script in [
+        format!("local all = yard:ListParts() local too = all or {{}} {wraps} all[1]:Fly()"),
+        format!("local all = yard:ListParts() local too = if #all > 0 then all else {{}} {wraps} all[1]:Fly()"),
+        format!("local all = yard:ListParts() local too = {{}} too = all {wraps} all[1]:Fly()"),
+        format!("local all = yard:ListParts() local too: any = all {wraps} all[1]:Fly()"),
+        format!("local all = yard:ListParts() local too = assert(all) {wraps} all[1]:Fly()"),
+        format!("local all = yard:ListParts() local function f(too) too = too or all {wraps} end f() all[1]:Fly()"),
+        format!("local all = yard:ListParts() local function f() return all or {{}} end local too = f() {wraps} all[1]:Fly()"),
+        format!("local function f() local all = yard:ListParts() return all, function() all[1]:Fly() end end local too, use = f() {wraps} use()"),
+        format!("local all = yard:ListParts() local kept = {{it = all}} local too = kept.it {wraps} all[1]:Fly()"),
+        "local all = yard:ListParts() local kept = {} kept.it = all for i, a in kept.it do kept.it[i] = Wrap(a) end all[1]:Fly()".into(),
+        // A name as a key, by way of a loop.
+        "local a = yard:ListParts() for _, x in a do a[x.Label] = x end local b = yard:ListParts() for n, x in pairs(a) do b[n] = x end print(b.Sword)".into(),
+        "local a = yard:ListParts() for _, x in a do a[x] = true end for x in a do yard.Discard(x) end".into(),
+        // Another function by the time it is called.
+        "local run = pcall local function f() run(Thing.new, 'Gadgit') end run = print() f()".into(),
+    ] {
+        let checked = shop.check(&script);
+        let mistakes = checked.findings.iter();
+        let mistakes: Vec<_> = mistakes.filter(|f| f.verdict == Verdict::Mistake).collect();
+        assert!(mistakes.is_empty(), "{script}: {mistakes:?}");
+    }
+    shop.finds(&[
+        // Returned, and nothing else uses it.
+        (
+            "local function f() local all = yard:ListParts() all[1]:Fly() return all end print(f)",
+            &["1:56 made_up all[1]:Fly"],
+        ),
+        (
+            "local all = yard:ListParts() for i in all do all[i] = yard end print(all.Label)",
+            &["1:74 on_a_list all.Label"],
+        ),
+    ]);
 }
 
 /// Review of pull request 88: wrong uses that went by in silence.

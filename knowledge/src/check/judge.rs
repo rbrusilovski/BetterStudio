@@ -37,6 +37,9 @@ const MOST_SWEEPS: usize = 8;
 /// The library functions that write into a list they are given.
 const WRITE_INTO: [&str; 3] = ["table.insert", "table.move", "rawset"];
 
+/// Those that give back what they are given, or give it to who runs the rest of a coroutine.
+const HAND_OVER: [&str; 2] = ["assert", "coroutine.yield"];
+
 /// What a call with a class's name gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Gives {
@@ -249,6 +252,7 @@ pub(super) fn judge(
         tables: Vec::new(),
         same: (0..script.vars.len()).collect(),
         with_metatable: HashSet::new(),
+        used_elsewhere: HashSet::new(),
         above: RefCell::default(),
         differing: HashMap::new(),
         mentioned: None,
@@ -326,12 +330,14 @@ struct Judge<'a> {
     same: Vec<VarId>,
     /// Those that are given to `setmetatable`.
     with_metatable: HashSet<VarId>,
+    /// Those that another function uses than the one that declares them.
+    used_elsewhere: HashSet<VarId>,
     /// What the classes asked about so far inherit from.
     above: RefCell<HashMap<At, Rc<[At]>>>,
     /// Whether an event of a class gives something else on classes below it.
     differing: HashMap<(At, At), bool>,
     /// The names that the reference uses itself, once they are needed.
-    mentioned: Option<HashSet<String>>,
+    mentioned: Option<Mentioned>,
     /// The writes seen this time through, and the time before.
     writes: Writes,
     known_writes: Writes,
@@ -355,6 +361,14 @@ impl<'a> Judge<'a> {
         let before = std::mem::take(&mut self.types);
         for id in &script.stored {
             self.gives_away(*id);
+        }
+        for id in &script.returned {
+            for var in self.variables_in(*id) {
+                // Without that, nothing uses it after the function has returned it.
+                if self.used_elsewhere.contains(&self.same[var]) {
+                    self.writes.given_away.insert(self.same[var]);
+                }
+            }
         }
         for (id, node) in script.nodes.iter().enumerate() {
             // From where the script can't be read on, nothing is certain enough to report.
@@ -384,6 +398,9 @@ impl<'a> Judge<'a> {
             self.same[var] = self.first_of(var);
             if self.script.vars[var].has_metatable {
                 self.with_metatable.insert(self.same[var]);
+            }
+            if self.script.vars[var].is_used_elsewhere {
+                self.used_elsewhere.insert(self.same[var]);
             }
         }
     }
@@ -426,6 +443,12 @@ impl<'a> Judge<'a> {
     /// Remembers that the script writes into `list`, and what: `None` for what can't be told.
     fn writes_into(&mut self, list: NodeId, value: Option<NodeId>, before: &[Ty]) {
         let Ty::List { of, .. } = self.types[list].clone() else {
+            // Where nobody knows what it is, it can be the list of another variable.
+            if let Kind::Local { var, .. } = self.script.nodes[list].kind
+                && self.types[list] == Ty::Unknown
+            {
+                self.writes.changed.insert(self.same[var]);
+            }
             return;
         };
         let value = value.map_or(Ty::Unknown, |value| self.known(value, before));
@@ -631,7 +654,7 @@ impl<'a> Judge<'a> {
             Def::Unknown => Ty::Unknown,
             Def::Value(id) => self.known(*id, before),
             Def::Index(over) => match self.known(*over, before) {
-                Ty::List { .. } => Ty::Plain,
+                Ty::List { .. } if !self.can_have_names(*over) => Ty::Plain,
                 _ => Ty::Unknown,
             },
             Def::Item(over) => match self.known(*over, before) {
@@ -974,16 +997,19 @@ impl<'a> Judge<'a> {
         }
     }
 
-    /// Whether the reference has this name as a type or an enum in what it says of something else. It
-    /// has no page for some of those, and then nobody can say what they have.
-    fn is_mentioned(&mut self, name: &str) -> Result<bool> {
-        if !self.names.types(None, name).is_empty() {
-            return Ok(false);
-        }
+    /// The names that the reference uses in what it says of something else. It has no entry for some of
+    /// those, and then nobody can say what they are.
+    fn mentioned(&mut self) -> Result<&Mentioned> {
         if self.mentioned.is_none() {
             self.mentioned = Some(mentioned(self.snapshot)?);
         }
-        Ok((self.mentioned.as_ref()).is_some_and(|all| all.contains(name)))
+        Ok(self.mentioned.get_or_insert_default())
+    }
+
+    /// Whether it uses an enum of this name, and has no page of this name.
+    fn is_mentioned_enum(&mut self, name: &str) -> Result<bool> {
+        let has_page = !self.names.types(None, name).is_empty();
+        Ok(!has_page && self.mentioned()?.enums.contains(name))
     }
 
     fn global(&mut self, id: NodeId, name: &'a str) -> Result<Ty> {
@@ -1145,7 +1171,7 @@ impl<'a> Judge<'a> {
                     self.in_reference(id, at_text, &[of])?;
                     return Ok(Ty::Enum(of));
                 }
-                if sign == '.' && self.reports && self.is_mentioned(name)? {
+                if sign == '.' && self.reports && self.is_mentioned_enum(name)? {
                     self.unsure(id, Reason::OnlyMentioned);
                     return Ok(Ty::Unknown);
                 }
@@ -1163,7 +1189,12 @@ impl<'a> Judge<'a> {
                     self.in_reference(id, at_text, &items)?;
                     return Ok(Ty::Item);
                 }
-                let asked = format!("Enum.{}.{name}", self.names.get(of).name);
+                let item = format!("{}.{name}", self.names.get(of).name);
+                if sign == '.' && self.reports && self.mentioned()?.enums.contains(&item) {
+                    self.unsure(id, Reason::OnlyMentioned);
+                    return Ok(Ty::Item);
+                }
+                let asked = format!("Enum.{item}");
                 self.on_datatype_or(id, "Enum", (sign, name, usage), (Some(of), asked))
             }
             Ty::Item => {
@@ -1184,27 +1215,29 @@ impl<'a> Judge<'a> {
             Ty::Own { metatable: false } => Ok(Ty::Unknown),
             Ty::List { given: true, .. } => {
                 // In a list that the script keeps, a name can be what the script put in.
-                let is_as_given = match self.script.nodes[on].kind {
-                    Kind::Call { .. } => true,
-                    Kind::Local { var, .. } => {
-                        let var = self.same[var];
-                        let writes = &self.known_writes;
-                        !(self.lists_unsure
-                            || writes.given_away.contains(&var)
-                            || writes.keyed.contains(&var)
-                            || self.script.own_fields.contains(name))
-                    }
-                    _ => false,
-                };
-                if is_as_given {
-                    self.report(id, Reason::OnAList, About::Itself, at_text);
-                } else {
+                let is_kept = !matches!(self.script.nodes[on].kind, Kind::Call { .. });
+                if self.can_have_names(on) || is_kept && self.script.own_fields.contains(name) {
                     self.unsure(id, Reason::UnknownType);
+                } else {
+                    self.report(id, Reason::OnAList, About::Itself, at_text);
                 }
                 Ok(Ty::Unknown)
             }
             Ty::Own { metatable: true } if self.script.own_fields.contains(name) => Ok(Ty::Unknown),
             _ => self.on_unknown(id, on, name),
+        }
+    }
+
+    /// Whether something else than numbers can be a key of this list.
+    fn can_have_names(&self, list: NodeId) -> bool {
+        match self.script.nodes[list].kind {
+            Kind::Call { .. } => false,
+            Kind::Local { var, .. } => {
+                let var = self.same[var];
+                let writes = &self.known_writes;
+                self.lists_unsure || writes.given_away.contains(&var) || writes.keyed.contains(&var)
+            }
+            _ => true,
         }
     }
 
@@ -1501,7 +1534,8 @@ impl<'a> Judge<'a> {
         };
         // `f(list)` and `pcall(f, list)` can both write into the list.
         let first = args.first().map(|first| &self.types[*first]);
-        if known.is_none() || matches!(first, Some(Ty::Unknown | Ty::Plain)) {
+        let hands_over = known.is_some_and(|at| HAND_OVER.contains(&&*self.names.ask(at)));
+        if known.is_none() || hands_over || matches!(first, Some(Ty::Unknown | Ty::Plain)) {
             for arg in args {
                 self.gives_away(*arg);
             }
@@ -1733,7 +1767,7 @@ impl<'a> Judge<'a> {
                             .insert(id, found(Reason::Deprecated, About::Entry(at)));
                     }
                     Some(_) => {}
-                    None if self.is_mentioned(name)? => {
+                    None if self.is_mentioned_enum(name)? => {
                         (self.found).insert(id, found(Reason::OnlyMentioned, About::Itself));
                         self.judged.unsure += 1;
                         continue;
@@ -1760,7 +1794,7 @@ impl<'a> Judge<'a> {
                         .insert(id, found(Reason::Deprecated, About::Entry(at)));
                 }
                 Some(_) => {}
-                None if self.is_mentioned(name)? => {
+                None if types.is_empty() && self.mentioned()?.types.contains(name) => {
                     (self.found).insert(id, found(Reason::OnlyMentioned, About::Itself));
                     self.judged.unsure += 1;
                     continue;
@@ -1783,9 +1817,32 @@ impl<'a> Judge<'a> {
     }
 }
 
-/// Every name that the reference uses as a type, or writes as `Enum.Name`.
-fn mentioned(snapshot: &Snapshot) -> Result<HashSet<String>> {
-    let mut found = HashSet::new();
+/// The names that the reference uses itself.
+#[derive(Debug, Default)]
+struct Mentioned {
+    types: HashSet<String>,
+    /// `Finish` and `Finish.Matte`, where it writes `Enum.Finish.Matte`.
+    enums: HashSet<String>,
+}
+
+impl Mentioned {
+    /// Takes the enums and their items out of a text.
+    fn add_enums(&mut self, text: &str) {
+        for after in text.split("Enum.").skip(1) {
+            let mut names = after.split(|c: char| !c.is_alphanumeric() && c != '_');
+            let name = names.next().unwrap_or_default();
+            if after[name.len()..].starts_with('.')
+                && let Some(item) = names.next().filter(|item| !item.is_empty())
+            {
+                self.enums.insert(format!("{name}.{item}"));
+            }
+            self.enums.insert(name.into());
+        }
+    }
+}
+
+fn mentioned(snapshot: &Snapshot) -> Result<Mentioned> {
+    let mut found = Mentioned::default();
     let is_letter = |c: char| c.is_alphanumeric() || c == '_';
     let mut types = (snapshot.db())
         .prepare(
@@ -1809,7 +1866,8 @@ fn mentioned(snapshot: &Snapshot) -> Result<HashSet<String>> {
             let words = words.filter(|word| !word.ends_with(':'));
             let words = words.map(|word| word.trim_end_matches(|c| !is_letter(c)));
             let words = words.filter(|word| !word.is_empty() && !NOTATION.contains(word));
-            found.extend(words.map(String::from));
+            found.types.extend(words.map(String::from));
+            found.add_enums(&of);
         }
     }
     let mut texts = (snapshot.db())
@@ -1818,10 +1876,7 @@ fn mentioned(snapshot: &Snapshot) -> Result<HashSet<String>> {
     let mut rows = texts.query([]).map_err(unreadable)?;
     while let Some(row) = rows.next().map_err(unreadable)? {
         let text: String = row.get(0).map_err(unreadable)?;
-        for after in text.split("Enum.").skip(1) {
-            let name = after.split(|c| !is_letter(c)).next().unwrap_or_default();
-            found.insert(name.into());
-        }
+        found.add_enums(&text);
     }
     Ok(found)
 }
