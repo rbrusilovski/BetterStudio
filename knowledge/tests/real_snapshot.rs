@@ -1035,7 +1035,7 @@ fn a_real_page_with_one_side_brings_the_others() {
         ("tileable textures in Substance Designer", "texture image"),
         ("photogrammetry and UV mapping of furniture", "vertices"),
         (
-            "Open Cloud: supported asset types and limits",
+            "Usage guide for assets: supported asset types and limits",
             "audio files",
         ),
         ("Economy dashboard charts", "currencies"),
