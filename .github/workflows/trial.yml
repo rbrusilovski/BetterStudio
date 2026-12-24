@@ -80,7 +80,4 @@ jobs:
           run() { cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 "$@" < /dev/null || true; }
           export BETTERSTUDIO_TEST_BLENDER='C:\Program Files\Blender Foundation\Blender 5.3\blender.exe'
           echo "=== usual place"; run
-          echo "=== no profile"; BETTERSTUDIO_TEST_NO_PROFILE=1 run trial_
-          cp -r "/c/Program Files/Blender Foundation/Blender 5.3" /c/elsewhere
-          export BETTERSTUDIO_TEST_BLENDER='C:\elsewhere\blender.exe'
-          echo "=== elsewhere"; run
+          echo "=== no profile"; export BETTERSTUDIO_TEST_NO_PROFILE=1; run trial_

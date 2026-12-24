@@ -648,6 +648,46 @@ def facts():
     return found
 
 
+def TEMPORARY():
+    rpc = ctypes.WinDLL("rpcrt4")
+    found = {"profile folder": f"{os.environ.get('TEMP')} {os.path.isdir(os.environ.get('TEMP', ''))} {os.environ.get('LOCALAPPDATA')}".replace(os.environ.get("USERNAME", "?"), "<user>")}
+    for pipe in ("atsvc", "epmapper", "nosuch"):
+        try:
+            with open("\\\\.\\pipe\\" + pipe, "r+b", buffering=0):
+                found["pipe " + pipe] = "opened"
+        except OSError as error:
+            found["pipe " + pipe] = kind(error)
+    sched, ndr = uuid.UUID("86d35949-83c9-4044-b424-db363231fd0c"), uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")
+    wmi_like = uuid.UUID("e1af8308-5d1f-11c9-91a4-08002b14a0fa")  # the endpoint mapper itself
+    for name, which, version, end in (("scheduler", sched, 1, None), ("mapper", wmi_like, 3, "epmapper")):
+        for way in ("ncalrpc", "ncacn_np"):
+            for auth in (False, True):
+                text, binding = ctypes.c_void_p(), ctypes.c_void_p()
+                at = None if way == "ncalrpc" else "."
+                there = end if way == "ncalrpc" else "\\pipe\\atsvc" if name == "scheduler" else "\\pipe\\epmapper"
+                steps = [rpc.RpcStringBindingComposeW(None, ctypes.c_wchar_p(way), at and ctypes.c_wchar_p(at),
+                                                      there and ctypes.c_wchar_p(there), None, ctypes.byref(text))]
+                steps.append(rpc.RpcBindingFromStringBindingW(text, ctypes.byref(binding)))
+                if auth:
+                    steps.append(rpc.RpcBindingSetAuthInfoW(binding, None, 6, 10, None, 0))
+                interface = ctypes.create_string_buffer(
+                    struct.pack("<I16sHH16sHH4xQI4xQQQI4x", 96, which.bytes_le, version, 0, ndr.bytes_le, 2, 0,
+                                0, 0, 0, 0, 0, 0), 96)
+                message = ctypes.create_string_buffer(
+                    struct.pack("<QI4xQIIQQQQQI4x", binding.value or 0, 0x10, 0, 0, 0, 0,
+                                ctypes.addressof(interface), 0, 0, 0, 0), 80)
+                if name == "scheduler":
+                    steps.append(rpc.I_RpcGetBuffer(message))
+                    if steps[-1] == 0:
+                        steps.append(rpc.I_RpcSendReceive(message))
+                        if steps[-1] == 0:
+                            back, size = struct.unpack_from("<QI", message.raw, 16)
+                            steps.append(ctypes.string_at(back, min(size, 16)).hex())
+                steps.append(f"listening {rpc.RpcMgmtIsServerListening(binding)}")
+                found[f"{name} {way} {'signed' if auth else 'plain'}"] = str(steps)
+    return found
+
+
 def windows_facts():
     import winreg
     found = {}
@@ -679,6 +719,7 @@ def windows_facts():
         found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
     found["windows with a title seen"] = len(titles())
     found["NUL can be opened"] = can_read("NUL")
+    found.update(TEMPORARY())
     return found
 
 
