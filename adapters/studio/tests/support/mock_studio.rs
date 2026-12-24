@@ -155,6 +155,17 @@ impl MockStudio {
         self.script().before.insert((what.into(), nth), code.into());
     }
 
+    /// `does` happens just before the nth call (from 1) of a template, outside Studio. One at a time.
+    pub fn before_does(&self, what: &str, nth: usize, does: impl Fn() + Send + 'static) {
+        let person: Table = self.lua.named_registry_value("person").unwrap();
+        let does = self.lua.create_function(move |_, ()| {
+            does();
+            Ok(())
+        });
+        person.set("meanwhile", does.unwrap()).unwrap();
+        self.before(what, nth, "meanwhile()");
+    }
+
     /// Studio gets to the calls that went [`Then::Later`], and gives their answers.
     pub fn do_the_rest(&self) -> Vec<Value> {
         let later = std::mem::take(&mut self.script().later);

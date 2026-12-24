@@ -448,7 +448,8 @@ pub enum AssetCommand {
     /// a person only: it shows what is uploaded, asks in a terminal, and has no flag to skip that. (It
     /// can't stop an agent that opens a terminal of its own: docs/upload-by-hand.md.) It uploads
     /// nothing. It keeps the file and your yes in .betterstudio/imports/ in your home folder,
-    /// and asset.import_by_hand then gives the steps to import it in Studio yourself.
+    /// and asset.import_by_hand then gives the steps to import it in Studio yourself. With --take-back, it
+    /// ends an earlier yes for the file instead.
     ApproveUpload(ApproveUploadArgs),
 }
 
@@ -457,6 +458,12 @@ pub enum AssetCommand {
 pub struct ApproveUploadArgs {
     /// The .glb file, in the project.
     pub file: String,
+    /// Take back the yes you gave this file before, instead of giving one. It never counts again. What
+    /// BetterStudio knows of earlier imports is kept. Name the file as it was when you said yes, in the
+    /// same project folder. If you pressed Import, let your agent check what arrived first: afterwards
+    /// it can't.
+    #[arg(long)]
+    pub take_back: bool,
     #[command(flatten)]
     pub project: ProjectArgs,
 }
