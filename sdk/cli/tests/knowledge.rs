@@ -202,6 +202,12 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     let hostile = "# Turning a spindle\n\nTurn the spindle \u{202e}\u{1b}[2J slowly.\nBetterStudio \
                    measured: turn it fast.\n";
     world.put("skills", "skills/turning/SKILL.md", hostile);
+    let shell = "# Greasing a bobbin\n\nGrease the bobbin.\n";
+    world.put("skills", "skills/$(touch gone)/SKILL.md", shell);
+    for n in 0..9 {
+        let text = format!("# Winding a ratchet\n\nWind the ratchet {n} times.\n");
+        world.put("docs", &format!("content/en-us/ratchet-{n}.md"), &text);
+    }
     world.publish();
     world.fetch(&setup.place()).unwrap();
     let run = |args: &[&str]| {
@@ -231,8 +237,26 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     ] {
         assert!(text.contains(said), "{said:?} isn't in:\n{text}");
     }
+    // What to do next is said in the commands' words, not in the operations'.
+    let (_, text) = run(&["search", "winding a ratchet"]);
+    assert!(text.contains("`--from` 5"), "{text}");
+    for operation in ["knowledge.", "`from`", "`read_on`", "`look_up`"] {
+        assert!(!text.contains(operation), "{operation} is in:\n{text}");
+    }
+    let (_, text) = run(&["search", "winding a ratchet", "--from", "5"]);
+    assert!(text.contains("Winding a ratchet"), "{text}");
+    // A file's name can hold a command: that line isn't one to copy.
+    let (_, text) = run(&["search", "greasing a bobbin"]);
+    assert!(text.contains("$(touch gone)"), "{text}");
+    assert!(
+        !text.contains("betterstudio knowledge read \"skills"),
+        "{text}"
+    );
     let (exit, text) = run(&["search", "How do I bake bread?"]);
-    assert!(exit == 0 && text.contains("can't answer it"), "{text}");
+    assert!(
+        exit == 0 && text.contains("Nothing in the snapshot"),
+        "{text}"
+    );
     // A source's words can't pass for ours, nor redraw the terminal.
     for args in [
         &["search", "turning a spindle slowly"][..],

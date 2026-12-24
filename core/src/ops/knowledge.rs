@@ -78,7 +78,7 @@ impl Handler for KnowledgeSearch {
             version: 1,
             description: "A plain question about Roblox: passages of the accepted docs and what \
                           BetterStudio measured in Studio, each with its source, or that nothing \
-                          fits. It matches words; judge whether they answer it.",
+                          fits these words. Judge whether they answer it.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "Reads this computer's copy of the sources, never the internet. The first \

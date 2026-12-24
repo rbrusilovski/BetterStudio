@@ -954,6 +954,12 @@ impl Names {
         .map(|(_, name)| name.name.clone())
     }
 
+    /// Whether a type, a member or a global has exactly this name, and not only items of enums.
+    pub fn has_more_than_items(&self, word: &str) -> bool {
+        let mut short = self.short.get(word).into_iter().flatten();
+        self.full.contains_key(word) || short.any(|at| self.all[*at].kind != "enum_item")
+    }
+
     fn lacks_a_parent(&self, class: At) -> bool {
         let mut line = std::iter::once(class).chain(self.ancestors(class));
         line.any(|class| self.orphans.contains(&class))

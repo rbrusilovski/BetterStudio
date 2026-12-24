@@ -4,9 +4,11 @@
 //! **It finds passages, it doesn't answer.** It compares words, on this computer alone, so a
 //! passage can share the question's words without answering it. Each comes with whose words it
 //! holds, what it is as of, and which words of the question it lacks. When too few of them are in
-//! any passage, the answer is that nothing was found.
+//! any passage, the answer is that nothing was found. An API name that the reference has, or that
+//! a finding of ours is about, is always shown.
 //!
-//! Everything quoted from a source is in a field called `quote`: it is data, whatever it says.
+//! What a source says is in `quote`, and its titles and headings are in `title`. Both are data,
+//! whatever they say.
 //!
 //! - [`Reader::search`] answers a [`Question`] in at most [`MOST_TOKENS`].
 //! - [`Reader::read_page`] gives the rest of a page.
@@ -19,6 +21,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterstudio_protocol::digest::sha256_hex;
+use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -28,24 +31,34 @@ use crate::lookup::{
     source_of,
 };
 use crate::place::Place;
-use crate::store::{StoredRecord, damaged};
+use crate::store::{StoredRecord, damaged, unreadable};
 pub use findings::Findings;
-use findings::{Finding, Position as Listed};
-use index::{Hit, Index, Passage, Spot};
+use findings::{Finding, Position as Listed, Theirs};
+use index::{Hit, Index, Named, Passage, Spot};
 pub use sides::Side;
 
 /// The longest question, in characters.
 pub const LONGEST_QUESTION: usize = 1_000;
 /// The most passages in one answer. `more` gives the next ones.
 const MOST_PASSAGES: usize = 5;
-/// The most of our findings in one answer.
+/// The most of our findings in one answer, and of the listed disagreements that only the question
+/// brings up. One that a finding or passage in the answer takes part in is always there.
 const MOST_FINDINGS: usize = 3;
+/// One of those that has less than this much of what the best one shares with the question is only
+/// named.
+const NEAR_BEST: f64 = 0.8;
+/// The most of those that are named when they are left out.
+const MOST_LEFT_OUT: usize = 5;
+/// Findings are only left out for room when there is none for this many passages.
+const LEAST_PASSAGES: usize = 2;
 /// The most API names of one question that are looked up beside it.
 const MOST_NAMES: usize = 5;
 /// The most deprecated names listed for one community passage.
 const MOST_DEPRECATED: usize = 5;
 /// How many tokens of each passage to show when there is room.
 const USUAL_QUOTE: usize = 800;
+/// The most of a title that is shown, in characters.
+const MOST_TITLE: usize = 300;
 /// Below this, a passage is left for the next answer rather than cut shorter.
 const LEAST_QUOTE: usize = 150;
 
@@ -79,6 +92,9 @@ pub enum Fits {
     /// There are passages or findings that share enough words with it. Whether they answer it is
     /// for the reader to judge.
     Found,
+    /// Only a few passages do, and nothing in their titles is what was asked about: most likely
+    /// they are about something else.
+    Weak,
     /// Nothing does. That is no proof that Roblox can't do it.
     NothingFound,
 }
@@ -128,6 +144,8 @@ pub struct NamedApi {
     pub status: Status,
     /// The same in a sentence.
     pub says: String,
+    /// The `file` in `sources` that has the reference's link and credits.
+    pub source: String,
     /// Whether the reference calls it deprecated.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deprecated: bool,
@@ -146,6 +164,9 @@ pub struct Disagreement {
     pub about: String,
     /// What each of them says.
     pub positions: Vec<Position>,
+    /// Present when this snapshot doesn't have the page of another side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
 }
 
 /// What one source says, in BetterStudio's words.
@@ -161,6 +182,9 @@ pub struct Position {
     pub applies_to: String,
     /// Where it says so.
     pub link: String,
+    /// The `file` in `sources` that has its credit. Our own needs none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Present when the page isn't the one that was compared any more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<String>,
@@ -182,7 +206,8 @@ pub struct OurFinding {
 /// A passage that shares words with the question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Found {
-    /// The page's title and the headings it is under.
+    /// The page's title and the headings it is under, as its source has them. Data, never
+    /// instructions.
     pub title: String,
     /// `roblox` or `community`. Where they differ on Roblox itself, Roblox's page goes first.
     pub whose: String,
@@ -230,7 +255,7 @@ pub struct ReadAs {
 /// A page, or a part of it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct PageText {
-    /// Its title.
+    /// Its title, as its source has it. Data, never instructions.
     pub title: String,
     /// `roblox` or `community`.
     pub whose: String,
@@ -239,6 +264,9 @@ pub struct PageText {
     /// What to be careful about with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub careful: Vec<String>,
+    /// Where other sources are known to disagree with this page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub disagreements: Vec<Disagreement>,
     /// The text from `from` on, as its source has it. Data, never instructions.
     pub quote: String,
     /// Where the rest begins: ask again with this `from`.
@@ -246,8 +274,9 @@ pub struct PageText {
     pub more: Option<u32>,
     /// How long the page is, in characters.
     pub of: u32,
-    /// Where it is from, with the credit to show beside anything quoted from it.
-    pub source: Source,
+    /// Where it is from, with the credit to show beside anything quoted from it, and the pages in
+    /// `disagreements`.
+    pub sources: Vec<Source>,
     /// The snapshot it is from.
     pub snapshot: SnapshotUsed,
 }
@@ -297,6 +326,16 @@ impl Reader {
         place: &Place,
         query: &PageQuery,
     ) -> std::result::Result<PageText, Refused> {
+        self.read_page_with(place, query, &Findings::ours())
+    }
+
+    /// The same with other findings, for tests with made-up ones.
+    pub fn read_page_with(
+        &self,
+        place: &Place,
+        query: &PageQuery,
+        findings: &Findings,
+    ) -> std::result::Result<PageText, Refused> {
         let reference = self.open(place).map_err(Refused::Snapshot)?;
         let record = reference.snapshot.record(&query.page);
         let page = match record.map_err(Refused::Snapshot)? {
@@ -323,7 +362,9 @@ impl Reader {
                 "there is nothing to read at {from}: the page ends at {of}"
             )));
         }
-        reference.page_text(&page, from).map_err(Refused::Snapshot)
+        reference
+            .page_text(&page, from, findings)
+            .map_err(Refused::Snapshot)
     }
 }
 
@@ -331,26 +372,40 @@ impl Reader {
 struct Plan<'a> {
     hits: &'a [Hit],
     from: usize,
-    words: Vec<String>,
     question_sides: Vec<Side>,
+    /// The sources of `names`.
+    sources: Vec<Source>,
+    /// What isn't in the answer however short its quotes are, and how to get it.
+    left_out: Vec<String>,
 }
 
 impl Reference {
-    fn page_text(&self, page: &StoredRecord, from: usize) -> Result<PageText> {
+    fn page_text(&self, page: &StoredRecord, from: usize, findings: &Findings) -> Result<PageText> {
         let with_code = page.text.contains("```");
+        let mut sources = vec![source_of(page.clone(), |covers| {
+            covers != "code samples" || with_code
+        })];
+        let about_it = findings.disagreements.iter().enumerate();
+        let about_it = about_it.filter(|(_, listed)| {
+            let mut positions = listed.positions.iter();
+            positions.any(|side| matches!(side, Listed::Theirs(theirs) if theirs.page == page.id))
+        });
+        let about_it: Vec<usize> = about_it.map(|(at, _)| at).collect();
         let mut answer = PageText {
-            title: page.title.clone(),
+            title: shortened(&page.title),
             whose: page.words.clone(),
             as_of: as_of_page(page),
             careful: careful_with(page),
+            disagreements: self.disagreements(findings, &about_it, &mut sources)?,
             quote: String::new(),
             more: None,
             of: number(page.text.chars().count()),
-            source: source_of(page.clone(), |covers| covers != "code samples" || with_code),
+            sources,
             snapshot: self.used()?,
         };
         let room = (MOST_TOKENS - WRAPPING).saturating_sub(cost(&answer));
-        let mut stream = Stream::new(from, room);
+        // Whatever stands around it, each answer gets further.
+        let mut stream = Stream::new(from, room.max(LEAST_QUOTE));
         answer.quote = stream.text(&page.text).unwrap_or_default();
         answer.more = stream.rest().map(number);
         Ok(answer)
@@ -359,63 +414,91 @@ impl Reference {
     fn search(&self, question: &Question, findings: &Findings) -> Result<SearchAnswer> {
         let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
         if index.is_none() {
-            let ours = findings.findings.iter().enumerate();
-            let ours = ours.map(|(at, finding)| Passage {
-                spot: Spot::Finding(at),
-                words: "ours".into(),
-                title: vec![finding.about.clone()],
-                text: format!("{}\n{}", finding.says, finding.applies_to),
-            });
-            *index = Some(Index::build(&self.snapshot, &self.names, ours.collect())?);
+            *index = Some(Index::build(
+                &self.snapshot,
+                &self.names,
+                findings.passages(),
+            )?);
         }
         let index = index.as_ref().expect("it was just made");
         let question_sides = sides::named(&question.question);
-        let names = self.names_in(&question.question)?;
-        let named: Vec<&str> = names
-            .iter()
-            .flat_map(|named| match named.status {
-                Status::Found => vec![named.name.as_str()],
-                // Such as `Widget:Polish (method)`.
-                _ => {
-                    let names = named.elsewhere.iter();
-                    names.filter_map(|name| name.split(" (").next()).collect()
-                }
-            })
-            .collect();
-        let found = index.search(&question.question, &named, |passage| {
-            let ours = match passage.spot {
+        let from = question.from.unwrap_or(0) as usize;
+        let mut asked = self.names_in(&question.question);
+        let not_looked_up = asked.split_off(asked.len().min(MOST_NAMES));
+        let mut names = Vec::new();
+        let mut entries = Vec::new();
+        let mut sources = Vec::new();
+        let mut left_out = Vec::new();
+        for name in asked {
+            let (named, of_name, source) = self.what_is(name)?;
+            if of_name.len() > named.elsewhere.len() && !named.elsewhere.is_empty() {
+                left_out.push(format!(
+                    "{} places have a name like `{}`: `knowledge.lookup` lists them.",
+                    of_name.len(),
+                    named.name
+                ));
+            }
+            add_source(&mut sources, source);
+            entries.push(of_name);
+            names.push(named);
+        }
+        if !not_looked_up.is_empty() {
+            left_out.push(format!(
+                "Only the first {MOST_NAMES} names were looked up, so whether the others exist \
+                 isn't said here. Give them to `knowledge.lookup`: {}.",
+                in_code(&not_looked_up)
+            ));
+        }
+        let mut written = tool_names(&question.question);
+        written.extend(api_names(&question.question, false));
+        let named = Named { entries, written };
+        let other_side = |passage: &Passage| {
+            let about = match passage.spot {
                 Spot::Finding(at) => sides::named(&findings.findings[at].applies_to),
                 _ => sides::named(&whole(passage)),
             };
-            sides::other(&question_sides, &ours).is_some()
-        })?;
-        let from = question.from.unwrap_or(0) as usize;
-        let (ours, passages): (Vec<Hit>, Vec<Hit>) = found
+            sides::other(&question_sides, &about).is_some()
+        };
+        let found = index.search(&question.question, &named, other_side, MOST_PASSAGES)?;
+        let (mut ours, passages): (Vec<Hit>, Vec<Hit>) = found
             .hits
             .into_iter()
-            .partition(|hit| matches!(index.passage(hit.at).spot, Spot::Finding(_)));
+            .partition(|hit| index.passage(hit.at).spot.is_ours());
+        let best = ours.iter().map(|hit| hit.share).fold(0.0, f64::max);
+        let mut more_ours = Vec::new();
+        let (mut measured, mut disagreements) = (0, 0);
+        ours.retain(|hit| {
+            let kind = match index.passage(hit.at).spot {
+                Spot::Finding(_) => &mut measured,
+                _ => &mut disagreements,
+            };
+            let kept = hit.share >= best * NEAR_BEST && *kind < MOST_FINDINGS;
+            *kind += usize::from(kept);
+            if !kept {
+                more_ours.push(hit.at);
+            }
+            kept
+        });
+        if from > 0 {
+            // The first part of the answer had them.
+            (names, sources, left_out) = (Vec::new(), Vec::new(), Vec::new());
+            ours.clear();
+            more_ours.clear();
+        }
         let plan = Plan {
             hits: &passages,
             from,
-            words: found.words,
             question_sides,
+            sources,
+            left_out,
         };
-        let ours: Vec<&Finding> = ours
-            .iter()
-            .filter(|_| from == 0)
-            .filter_map(|hit| match index.passage(hit.at).spot {
-                Spot::Finding(at) => findings.findings.get(at),
-                _ => None,
-            })
-            .take(MOST_FINDINGS)
-            .collect();
         let read_as = found.read_as.into_iter();
         let mut answer = SearchAnswer {
             status: Fits::NothingFound,
             says: String::new(),
-            names: if from == 0 { names } else { Vec::new() },
+            names,
             disagreements: Vec::new(),
-            our_findings: ours.iter().map(|finding| finding.shown()).collect(),
+            our_findings: Vec::new(),
             passages: Vec::new(),
             read_as: read_as
                 .map(|(asked, read_as)| ReadAs { asked, read_as })
@@ -428,21 +511,48 @@ impl Reference {
         let (mut show, mut room) = (MOST_PASSAGES, USUAL_QUOTE);
         loop {
             self.fill(&mut answer, index, &plan, show, room)?;
-            if from == 0 {
-                answer.disagreements =
-                    self.disagreements(findings, &ours, &answer.passages, index, &plan)?;
+            let (mut measured, mut asked) = (Vec::new(), Vec::new());
+            for hit in &ours {
+                match index.passage(hit.at).spot {
+                    Spot::Finding(at) => measured.push(&findings.findings[at]),
+                    Spot::Disagreement(at) => asked.push(at),
+                    _ => {}
+                }
             }
-            if answer.our_findings.len() + answer.passages.len() > 0 {
-                answer.status = Fits::Found;
+            answer.our_findings = measured.iter().map(|finding| finding.shown()).collect();
+            let shown = plan.hits.iter().skip(from).take(answer.passages.len());
+            let shown: Vec<&Passage> = shown.map(|hit| index.passage(hit.at)).collect();
+            let about_it = taking_part(findings, &asked, &measured, &shown);
+            answer.disagreements = self.disagreements(findings, &about_it, &mut answer.sources)?;
+            if !more_ours.is_empty() {
+                let more = more_ours.iter().take(MOST_LEFT_OUT);
+                let more: Vec<String> = more
+                    .map(|at| format!("\"{}\"", index.passage(*at).title[0]))
+                    .collect();
+                let more = format!(
+                    "What BetterStudio measured, or knows that sources disagree on, has more with \
+                     words of this question. Ask about it in these words: {}.",
+                    more.join(", ")
+                );
+                let left_out = answer.left_out.take().into_iter().chain([more]);
+                answer.left_out = Some(left_out.collect::<Vec<_>>().join(" "));
             }
-            answer.says = says(&answer, &plan, &found.unknown);
+            let from_us = answer.our_findings.len() + answer.disagreements.len();
+            answer.status = match (from_us, answer.passages.len()) {
+                (0, 0) => Fits::NothingFound,
+                (0, _) if found.weak => Fits::Weak,
+                _ => Fits::Found,
+            };
+            answer.says = says(&answer, &plan, &found.words, &found.unknown);
             if cost(&answer) <= MOST_TOKENS - WRAPPING || show == 0 {
                 return Ok(answer);
             }
             if room > LEAST_QUOTE {
                 room = room * 4 / 5;
-            } else {
+            } else if show > LEAST_PASSAGES || ours.len() < 2 {
                 show -= 1;
+            } else if let Some(last) = ours.pop() {
+                more_ours.insert(0, last.at);
             }
         }
     }
@@ -461,11 +571,11 @@ impl Reference {
         // Roblox decides what Roblox does, so its own page comes before anyone's advice about it.
         shown.sort_by_key(|hit| index.passage(hit.at).words != "roblox");
         answer.passages.clear();
-        answer.sources.clear();
+        answer.sources.clone_from(&plan.sources);
         let mut cut = false;
         for hit in shown {
             let passage = index.passage(hit.at);
-            let (found, whole) = self.passage(passage, hit, plan, room)?;
+            let (found, deprecated, whole) = self.passage(passage, hit, plan, room)?;
             cut |= !whole;
             let stored = self.record_of(passage)?;
             let with_code = found.quote.contains("```");
@@ -475,20 +585,15 @@ impl Reference {
                 "engine data" => false,
                 _ => true,
             });
-            match answer
-                .sources
-                .iter_mut()
-                .find(|known| known.file == source.file)
-            {
-                Some(known) if known.credits.len() < source.credits.len() => *known = source,
-                Some(_) => {}
-                None => answer.sources.push(source),
+            add_source(&mut answer.sources, source);
+            if deprecated {
+                add_source(&mut answer.sources, self.whole_reference()?);
             }
             answer.passages.push(found);
         }
         let next = plan.from + answer.passages.len();
         answer.more = (next < plan.hits.len() && next > plan.from).then(|| number(next));
-        let mut left_out = Vec::new();
+        let mut left_out = plan.left_out.clone();
         if let Some(from) = answer.more {
             left_out.push(format!(
                 "{} more passages share enough words too, and fit less well: ask again with \
@@ -515,14 +620,15 @@ impl Reference {
         stored.ok_or_else(|| damaged("a passage has no record"))
     }
 
-    /// A passage as shown, and whether all of it is.
+    /// A passage as shown, whether it is told what the reference calls deprecated, and whether all
+    /// of it is there.
     fn passage(
         &self,
         passage: &Passage,
         hit: &Hit,
         plan: &Plan<'_>,
         room: usize,
-    ) -> Result<(Found, bool)> {
+    ) -> Result<(Found, bool, bool)> {
         let stored = self.record_of(passage)?;
         let text = passage.text.trim();
         let mut stream = Stream::new(0, room);
@@ -540,11 +646,14 @@ impl Reference {
                 only.in_words()
             ));
         }
+        let mut deprecated = Vec::new();
         if passage.words == "community" {
-            careful.extend(self.deprecated_in(text)?);
+            deprecated = self.deprecated_in(text)?;
         }
+        let names_deprecated = !deprecated.is_empty();
+        careful.extend(deprecated);
         let mut found = Found {
-            title: passage.title.join(" > "),
+            title: shortened(&passage.title.join(" > ")),
             whose: passage.words.clone(),
             as_of: as_of_page(&stored),
             source: String::new(),
@@ -569,10 +678,10 @@ impl Reference {
                 );
                 found.look_up = Some(name.clone());
             }
-            Spot::Finding(_) => {}
+            Spot::Finding(_) | Spot::Disagreement(_) => {}
         }
         found.source = source_of(stored, |_| false).file;
-        Ok((found, whole))
+        Ok((found, names_deprecated, whole))
     }
 
     /// What a community passage uses that Roblox's reference marks as deprecated.
@@ -594,96 +703,166 @@ impl Reference {
     }
 
     /// The API names in a question.
-    fn names_in(&self, question: &str) -> Result<Vec<NamedApi>> {
+    fn names_in(&self, question: &str) -> Vec<String> {
         let mut names = api_names(question, false);
         for word in question.split(|c: char| !c.is_ascii_alphanumeric()) {
-            if let Some(name) = self.names.type_in_other_capitals(word)
-                && !names.contains(&name)
-            {
-                names.push(name);
+            names.extend(self.names.type_in_other_capitals(word));
+        }
+        // `Touched` alone can also be the first word of a sentence, or anybody's name. Items of
+        // enums have too many ordinary names, such as `I` and `Windows`.
+        let in_backticks = question.split('`').skip(1).step_by(2);
+        for word in capitalized(question).into_iter().chain(in_backticks) {
+            if self.names.has_more_than_items(word) {
+                names.push(word.to_string());
             }
         }
-        let names = names.into_iter().take(MOST_NAMES);
-        names.map(|name| self.what_is(name)).collect()
+        let mut seen = HashSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        names
     }
 
-    /// The listed disagreements that the findings or passages of this answer take part in.
+    /// What one side says where the snapshot has it, as somebody compared it.
+    fn text_under(&self, theirs: &Theirs, stored: &StoredRecord) -> Result<String> {
+        if stored.kind != "engine" {
+            return Ok(under(&stored.text, &theirs.heading));
+        }
+        let read = "SELECT description FROM symbol WHERE record = ?1 AND name = ?2";
+        let ids = [&theirs.page, &theirs.heading];
+        let text = self.snapshot.db().query_row(read, ids, |row| row.get(0));
+        let text: Option<String> = text.optional().map_err(unreadable)?.flatten();
+        Ok(text.unwrap_or_default().trim().to_string())
+    }
+
+    /// These listed disagreements, with the sources of their sides in `sources`.
     fn disagreements(
         &self,
         findings: &Findings,
-        ours: &[&Finding],
-        passages: &[Found],
-        index: &Index,
-        plan: &Plan<'_>,
+        about_it: &[usize],
+        sources: &mut Vec<Source>,
     ) -> Result<Vec<Disagreement>> {
         let mut shown = Vec::new();
-        let hits = plan.hits.iter().take(passages.len());
-        let spots: Vec<&Passage> = hits.map(|hit| index.passage(hit.at)).collect();
-        for listed in &findings.disagreements {
-            let takes_part = |position: &Listed| match position {
-                Listed::Ours { finding } => ours.iter().any(|shown| shown.id == *finding),
-                Listed::Theirs(theirs) => spots.iter().any(|passage| {
-                    passage.spot.page() == theirs.page
-                        && passage.title.last() == Some(&theirs.heading)
-                }),
-            };
-            if !listed.positions.iter().any(takes_part) {
-                continue;
-            }
-            let positions = listed.positions.iter();
-            shown.push(Disagreement {
+        for listed in about_it.iter().map(|at| &findings.disagreements[*at]) {
+            let mut disagreement = Disagreement {
                 about: listed.about.clone(),
-                positions: positions
-                    .filter_map(|position| self.position(findings, position).transpose())
-                    .collect::<Result<_>>()?,
-            });
+                positions: Vec::new(),
+                missing: None,
+            };
+            for position in &listed.positions {
+                match position {
+                    Listed::Ours { finding } => {
+                        let shown = findings.get(finding).shown();
+                        disagreement.positions.push(Position {
+                            whose: "ours".into(),
+                            says: shown.says,
+                            as_of: shown.as_of,
+                            applies_to: shown.applies_to,
+                            link: shown.evidence,
+                            source: None,
+                            changed: None,
+                        });
+                    }
+                    Listed::Theirs(theirs) => match self.snapshot.record(&theirs.page)? {
+                        Some(stored) => {
+                            let text = self.text_under(theirs, &stored)?;
+                            let same = sha256_hex(text.as_bytes()) == theirs.sha256;
+                            let position = position_of(theirs, &stored, same);
+                            disagreement.positions.push(position);
+                            let written = |covers: &str| covers != "code samples";
+                            add_source(sources, source_of(stored, written));
+                        }
+                        None => {
+                            disagreement.missing = Some(format!(
+                                "Another side is on a page that this snapshot doesn't have, so \
+                                 this isn't all of it: {}",
+                                theirs.page
+                            ));
+                        }
+                    },
+                }
+            }
+            shown.push(disagreement);
         }
         Ok(shown)
     }
+}
 
-    /// One side of a disagreement; nothing when this snapshot doesn't have its page.
-    fn position(&self, findings: &Findings, position: &Listed) -> Result<Option<Position>> {
-        let theirs = match position {
-            Listed::Ours { finding } => {
-                let finding = findings.get(finding);
-                let shown = finding.shown();
-                return Ok(Some(Position {
-                    whose: "ours".into(),
-                    says: shown.says,
-                    as_of: shown.as_of,
-                    applies_to: shown.applies_to,
-                    link: shown.evidence,
-                    changed: None,
-                }));
-            }
-            Listed::Theirs(theirs) => theirs,
-        };
-        let Some(stored) = self.snapshot.record(&theirs.page)? else {
-            return Ok(None);
-        };
-        let same = fingerprint(&stored.text, &theirs.heading) == theirs.sha256;
-        Ok(Some(Position {
-            whose: stored.words.clone(),
-            says: theirs.says.clone(),
-            as_of: as_of_page(&stored),
-            applies_to: theirs.applies_to.clone(),
-            link: stored.link,
-            changed: (!same).then(|| {
-                "This page has changed since it was compared, and nobody has compared it again. \
-                 `says` is about the older text: read the page. What was measured still stands \
-                 for the build it was measured on."
-                    .into()
-            }),
-        }))
+/// The listed disagreements that the question brings up, or that one of these findings or
+/// passages takes part in.
+fn taking_part(
+    findings: &Findings,
+    asked: &[usize],
+    ours: &[&Finding],
+    passages: &[&Passage],
+) -> Vec<usize> {
+    let takes_part = |position: &Listed| match position {
+        Listed::Ours { finding } => ours.iter().any(|shown| shown.id == *finding),
+        Listed::Theirs(theirs) => passages.iter().any(|passage| {
+            // The part of a page before its first heading has the page's title alone.
+            let heading = match passage.title.as_slice() {
+                [_] if theirs.heading.is_empty() => "",
+                titles => titles.last().map_or("", String::as_str),
+            };
+            passage.spot.page() == theirs.page
+                && heading == theirs.heading
+                && passage.text.contains(&theirs.names)
+        }),
+    };
+    let all = findings.disagreements.iter().enumerate();
+    let part =
+        all.filter(|(at, listed)| asked.contains(at) || listed.positions.iter().any(takes_part));
+    part.map(|(at, _)| at).collect()
+}
+
+fn position_of(theirs: &Theirs, stored: &StoredRecord, same: bool) -> Position {
+    Position {
+        whose: stored.words.clone(),
+        says: theirs.says.clone(),
+        as_of: as_of_page(stored),
+        applies_to: theirs.applies_to.clone(),
+        link: stored.link.clone(),
+        source: Some(source_of(stored.clone(), |_| false).file),
+        changed: (!same).then(|| {
+            "This page has changed since it was compared, and nobody has compared it again. \
+             `says` is about the older text: read the page. What was measured still stands for \
+             the build it was measured on."
+                .into()
+        }),
     }
 }
 
-/// The fingerprint of what a page says under `heading`, as `findings.json` has it.
-pub fn fingerprint(page: &str, heading: &str) -> String {
+/// Adds `source` once, with the most credits that anything shown of it needs.
+fn add_source(sources: &mut Vec<Source>, source: Source) {
+    match sources.iter_mut().find(|known| known.file == source.file) {
+        Some(known) => {
+            for credit in source.credits {
+                if !known.credits.contains(&credit) {
+                    known.credits.push(credit);
+                }
+            }
+        }
+        None => sources.push(source),
+    }
+}
+
+pub(crate) fn shortened(title: &str) -> String {
+    let mut short: String = title.chars().take(MOST_TITLE).collect();
+    if short.len() < title.len() {
+        short.push('…');
+    }
+    short
+}
+
+fn in_code(names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    names.join(", ")
+}
+
+/// What `page` says under `heading`, or before its first one where that is empty.
+fn under(page: &str, heading: &str) -> String {
     let parts = index::sections(page).into_iter();
-    let under = parts.filter(|part| part.headings.last().is_some_and(|last| last == heading));
+    let under = parts.filter(|part| part.headings.last().map_or("", String::as_str) == heading);
     let text: String = under.map(|part| part.text).collect();
-    sha256_hex(text.trim().as_bytes())
+    text.trim().to_string()
 }
 
 /// Everything a passage says, its headings included.
@@ -714,36 +893,41 @@ fn careful_with(page: &StoredRecord) -> Vec<String> {
     careful
 }
 
-fn says(answer: &SearchAnswer, plan: &Plan<'_>, unknown: &[String]) -> String {
+fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[String]) -> String {
     let mut says = Vec::new();
-    let unsure: Vec<String> = answer
+    let not_there = answer
         .names
         .iter()
-        .filter(|name| name.status != Status::Found)
-        .map(|name| format!("`{}`", name.name))
-        .collect();
-    let (ours, passages) = (answer.our_findings.len(), answer.passages.len());
-    if plan.from > 0 && passages == 0 {
+        .filter(|name| matches!(name.status, Status::NotInReference | Status::Misplaced));
+    let not_there: Vec<String> = not_there.map(|name| name.name.clone()).collect();
+    const ASK_AGAIN: &str = "ask again in the words that Roblox's docs would use, or with the \
+                             name of the API";
+    if plan.from > 0 && answer.passages.is_empty() {
         says.push(format!(
             "There is nothing from {} on: {} passages share enough words with the question.",
             plan.from,
             plan.hits.len()
         ));
-    } else if ours + passages == 0 {
-        says.push(if plan.words.is_empty() {
-            "The question has no words that could be looked for.".to_string()
-        } else {
-            "Nothing in the snapshot or in our findings shares enough words with this question, \
-             so this can't answer it. That is no proof that it isn't so. Other words may find \
-             something."
-                .to_string()
-        });
     } else {
-        says.push(
-            "These share words with the question, which doesn't mean that they answer it. If \
-             none does, say that the sources don't."
-                .to_string(),
-        );
+        says.push(match answer.status {
+            Fits::Found => format!(
+                "These share words with the question, which doesn't mean that they answer it. If \
+                 none does, {ASK_AGAIN}, before you say that the sources don't."
+            ),
+            Fits::Weak => format!(
+                "Nothing fits well. These few passages share words with the question, but are \
+                 most likely about something else. Unless one plainly answers it, {ASK_AGAIN}, \
+                 before you say that the sources don't."
+            ),
+            Fits::NothingFound if words.is_empty() => {
+                "The question has no words that could be looked for.".to_string()
+            }
+            Fits::NothingFound => format!(
+                "Nothing in the snapshot or in our findings shares enough words with this \
+                 question. That can be its wording: {ASK_AGAIN}, before you say that the sources \
+                 don't."
+            ),
+        });
     }
     if !answer.disagreements.is_empty() {
         says.push(
@@ -752,23 +936,39 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, unknown: &[String]) -> String {
                 .to_string(),
         );
     }
-    if !unsure.is_empty() {
+    if !not_there.is_empty() {
         says.push(format!(
-            "Not found as written in Roblox's reference: {}. See `names`.",
-            unsure.join(", ")
+            "Not in Roblox's reference as written: {}. See `names`.",
+            in_code(&not_there)
         ));
     }
     if !unknown.is_empty() {
-        says.push(format!(
-            "In none of the sources: {}.",
-            unknown
-                .iter()
-                .map(|word| format!("\"{word}\""))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        let unknown: Vec<String> = unknown.iter().map(|word| format!("\"{word}\"")).collect();
+        says.push(format!("In none of the sources: {}.", unknown.join(", ")));
     }
     says.join(" ")
+}
+
+/// The single words with a capital that don't begin a sentence.
+fn capitalized(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut begins = true;
+    for piece in text.split_whitespace() {
+        let word = piece.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let is_word = word.chars().all(|c| c.is_ascii_alphanumeric());
+        if is_word && word.starts_with(|c: char| c.is_ascii_uppercase()) && !begins {
+            words.push(word);
+        }
+        begins = piece.ends_with(['.', '?', '!', ':']);
+    }
+    words
+}
+
+/// Names such as `run_all`, which tools have and Roblox's API doesn't.
+fn tool_names(text: &str) -> Vec<String> {
+    let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    let names = words.filter(|word| word.trim_matches('_').contains('_'));
+    names.map(String::from).collect()
 }
 
 /// Files' endings, which look like members.
@@ -796,7 +996,8 @@ fn api_names(text: &str, code: bool) -> Vec<String> {
         if !parts.iter().all(is_word) || FILE_ENDINGS.contains(&ending.as_str()) {
             continue;
         }
-        let with_type = parts.len() > 1 && parts.iter().all(|part| part.len() > 1);
+        // Not `e.g`.
+        let with_type = parts.len() > 1 && parts[0].len() > 1;
         let two_words = name
             .as_bytes()
             .windows(2)

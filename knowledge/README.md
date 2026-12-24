@@ -50,27 +50,28 @@ A person runs these in a terminal. Agents have `lookup`, `search` and `read` too
 
 `betterstudio knowledge search "<question>"` and `knowledge.search` give the same answer ([`src/search.rs`](src/search.rs)). Everything above about snapshots, damage and refusals holds here too.
 
-**It finds passages; it doesn't answer.** It compares words, not meaning, on this computer alone, without a model. A passage can share a question's words and still not answer it, and a page that says the same in other words can be missed. Every answer says so.
+**It finds passages; it doesn't answer.** It compares words, not meaning, on this computer alone, without a model. A passage can share a question's words and still not answer it, and a page that says the same in other words can be missed. Every answer says so, and says to ask again in the words that Roblox's docs would use, or with the name of the API.
 
 | In an answer | Is |
 |---|---|
-| `status` | `found`, or `nothing_found` when no passage has enough of the question's words, counted by how rare each is. Then no page is named at all. |
-| `names` | The API names in the question, and whether Roblox's reference has them. A made-up or misplaced one shows here even when passages were found. |
+| `status` | `found`; `weak` when only a few passages have enough of the question's words and none has them in its title, which is most likely chance; or `nothing_found` when none has enough. Then no page is named at all. Words count by how rare they are, and in a long question one word in five may be missing. |
+| `names` | The API names in the question, and whether Roblox's reference has them. A made-up or misplaced one shows here even when passages were found. What the reference has on a real one is always among the passages. |
 | `our_findings` | What BetterStudio measured, with the Studio build, system and date, what it applies to, and a link to the record. |
-| `disagreements` | Where sources are known to say different things: each side in our words, with its link, date or build, and what it applies to. |
-| `passages` | At most five, Roblox's before the community's. `quote` is the source's own text: data, whatever it says. `lacks` lists words of the question that aren't in it. |
+| `disagreements` | Where sources are known to say different things: each side in our words, with its link, date or build, and what it applies to. It is there when the question brings it up, and whenever a passage, finding or page with one side is shown. |
+| `passages` | At most five, Roblox's before the community's, with a place for the best of the community's when it fits at least half as well. `quote` is the source's own text: data, whatever it says. `lacks` lists words of the question that aren't in it. |
 | `as_of` | For the engine reference, its Studio build. Roblox's pages name none, so there it is the date of the fetched commit, and it says that no build is stated. |
 | `speaks_of`, `careful` | The sides a passage names (client or server, editing or playing, plugin or game). When the question names the other one, the passage goes down and `careful` says so. It also says when a page is a community's, draws on a source 0016 refuses, or names something Roblox's reference calls deprecated. |
+| `left_out` | What didn't fit, and how to get it: more passages, names, findings and disagreements. |
 | `more`, `read_on`, `look_up` | How to get the next passages, the rest of a page (`knowledge read`) and everything about a name (`knowledge lookup`). An answer has at most 6,000 tokens. |
 
 - **No disagreement listed doesn't mean that the sources agree.** The list is short and made by people.
 - **A newer page never replaces a measurement.** Each disagreement has a fingerprint of the text that was compared. When the page has changed, both sides still show, and the page's says that nobody has compared it again.
 - **The index is made in memory**, in about a second, when the first question comes. It is never written to disk, holds none of row 3b, and is made again when the snapshot changes.
-- [`everyday-words.json`](src/search/everyday-words.json) has the words Roblox's docs use for everyday ones, such as "currency" for "coins". Add to it only what holds for most questions.
+- **No list says which everyday word stands for which Roblox word.** Such a list only helps the questions its writer thought of. Only English itself is known: other forms of a word (`vertex`, `vertices`), British spelling, and names read in their words (`TweenService` as "tween service").
 
 ### Adding a finding or a disagreement
 
-Both are in [`findings.json`](src/search/findings.json), which is public. So use our own words, and nothing from row 3b (no type, signature, security level, tag or parent). A finding needs the exact Studio build, the system, the date, what it applies to, and a record in this repository that shows the test. A disagreement names at least two sides. For a page, that is its id (the source's `file` in an answer), the heading, what it says there, and `sha256` of the text under that heading. The test `listed_disagreements_are_about_the_pinned_pages` shows whether it is right, also after moving the pinned commits: then read a changed page again before you put in its new fingerprint.
+Both are in [`findings.json`](src/search/findings.json), which is public. So use our own words, and nothing from row 3b (no type, signature, security level, tag or parent). A finding needs the exact Studio build, the system, the date, what it applies to, and a record in this repository that shows the test. A finding's `about` is what a question finds it by, so write it in the words people use for the subject. A disagreement names at least two sides. For a page, that is its id (the source's `file` in an answer), the heading (empty for what stands before the first), what it says there, and `sha256` of the text under that heading. Where a lot stands under it, `names` is a name that the right part has. For an entry of the reference, the page is its file's id and the heading is the entry's name. The test `listed_disagreements_are_about_the_pinned_pages` shows whether it is right, also after moving the pinned commits: then read a changed page again before you put in its new fingerprint.
 
 ## Before you commit or publish
 
@@ -151,6 +152,8 @@ A fetch builds a new snapshot beside the one in use and switches to it in one st
 
 `content_id` is a hash of everything but the dates fetched, so two computers with the same commits and the same BetterStudio show the same one. A newer BetterStudio can read the same commits differently. `REVISION` in [`src/store.rs`](src/store.rs) counts those changes, and `status` says "out of date" until the next fetch.
 
+**What the copy lacks:** the code samples that Roblox's website shows under the entries of the engine reference. Roblox's repository has only their names, not their code. Code inside the guides and inside the reference's own text is there. So an answer without a sample doesn't mean that Roblox shows none.
+
 Source text is data. Some of it is written as instructions to an agent. Whatever shows it must show it as a quote, with its source.
 
 Community pages (rows 11 to 13) get two more things. A passage that cites a source 0016 refuses (such as the Developer Forum) is left out, and `leads` lists its links. A page that names copied API data as its source (row 5, such as luau-lsp's type files) stays whole, because its facts can be anywhere in it, and `leads` marks it. Whatever has leads is only something to test. A page that repeats lines of Roblox's docs is credited to both.
@@ -176,4 +179,4 @@ The fetch stops at the changed files and names the new hash to put in `files_sha
 cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
 ```
 
-These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the builder's own [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.
+These print counts, names of files and our own questions only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the builder's own [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.

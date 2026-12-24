@@ -5,6 +5,7 @@
 use serde::Deserialize;
 
 use super::OurFinding;
+use super::index::{Passage, Spot};
 
 const OURS: &str = include_str!("findings.json");
 /// Where the records of our tests are public.
@@ -52,10 +53,15 @@ pub(super) enum Position {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Theirs {
-    /// The page's id in the snapshot.
+    /// The page's id in the snapshot, or the id of the reference's file.
     pub page: String,
+    /// The heading it is under, or nothing for what stands before the first. In the reference's
+    /// file, the name of the entry.
     pub heading: String,
-    /// The fingerprint of the text under that heading when somebody compared it.
+    /// What the text about it names, where there is more under that heading.
+    #[serde(default)]
+    pub names: String,
+    /// The fingerprint of the whole text under that heading when somebody compared it.
     pub sha256: String,
     pub says: String,
     pub applies_to: String,
@@ -97,6 +103,30 @@ impl Findings {
             }
         }
         Ok(all)
+    }
+
+    /// Each finding and disagreement as something that a question can find.
+    pub(super) fn passages(&self) -> Vec<Passage> {
+        let ours = |spot, about: &str, text| Passage {
+            spot,
+            words: "ours".into(),
+            title: vec![about.to_string()],
+            text,
+        };
+        let says = |finding: &Finding| format!("{}\n{}", finding.says, finding.applies_to);
+        let findings = self.findings.iter().enumerate();
+        let findings =
+            findings.map(|(at, finding)| ours(Spot::Finding(at), &finding.about, says(finding)));
+        let listed = self.disagreements.iter().enumerate();
+        let listed = listed.map(|(at, listed)| {
+            let sides = listed.positions.iter().map(|side| match side {
+                Position::Ours { finding } => says(self.get(finding)),
+                Position::Theirs(theirs) => format!("{}\n{}", theirs.says, theirs.applies_to),
+            });
+            let sides: Vec<String> = sides.collect();
+            ours(Spot::Disagreement(at), &listed.about, sides.join("\n"))
+        });
+        findings.chain(listed).collect()
     }
 
     pub(super) fn get(&self, id: &str) -> &Finding {

@@ -739,19 +739,50 @@ impl Reference {
     }
 
     /// Whether a name is in the reference, in short.
-    pub(crate) fn what_is(&self, name: String) -> Result<search::NamedApi> {
+    /// Also how to ask for every entry that has the name, and the source of what it says.
+    pub(crate) fn what_is(&self, name: String) -> Result<(search::NamedApi, Vec<String>, Source)> {
+        let resolved = self.names.resolve(&name);
         let draft = self.draft(&name)?;
-        let found = draft.resolved.status == Status::Found;
+        let found = resolved.status == Status::Found;
+        let source = match resolved.hits.first() {
+            Some(hit) => {
+                let stored = self.snapshot.record(&self.names.get(hit.at).record)?;
+                let stored = stored.ok_or_else(|| damaged("a name has no record"))?;
+                source_of(stored, |covers| covers != "code samples")
+            }
+            None => self.whole_reference()?,
+        };
+        let entries: Vec<At> = if found {
+            resolved.hits.iter().map(|hit| hit.at).collect()
+        } else {
+            let near = resolved.on_subclasses.iter().chain(&resolved.elsewhere);
+            near.copied().collect()
+        };
         let mut elsewhere = draft.elsewhere;
         elsewhere.truncate(MOST_ELSEWHERE);
-        Ok(search::NamedApi {
-            status: draft.resolved.status,
+        let mut shown: Vec<String> = entries.iter().map(|at| self.names.ask(*at)).collect();
+        if shown.is_empty() {
+            // `polish()` for `Polish` is no such name, but most likely what was meant.
+            let last = |name: &str| {
+                let name = name.trim_end_matches("()").to_lowercase();
+                name.rsplit(['.', ':']).next().map(String::from)
+            };
+            // `Widget:Polish (method)`
+            let close = draft.resolved.close.iter();
+            let close = close.filter_map(|close| close.split(' ').next());
+            let same = close.filter(|close| last(close) == last(&name));
+            shown = same.map(String::from).collect();
+        }
+        let named = search::NamedApi {
+            status: resolved.status,
             says: draft.says,
+            source: source.file.clone(),
             deprecated: found && self.is_deprecated(&name)?,
             elsewhere: if found { Vec::new() } else { elsewhere },
             close_names: draft.resolved.close,
             name,
-        })
+        };
+        Ok((named, shown, source))
     }
 
     /// Whether everything with exactly this name is deprecated.
@@ -893,10 +924,9 @@ impl Reference {
                     .into(),
             );
         }
-        let source = self.reference_source()?;
         Ok(Lookup {
             snapshot: self.used()?,
-            sources: self.sources(drafts, &answers, source)?,
+            sources: self.sources(drafts, &answers)?,
             answers,
             left_out: (!left_out.is_empty()).then(|| left_out.join(" ")),
         })
@@ -941,12 +971,28 @@ impl Reference {
         record.split_once(':').map_or(record, |(id, _)| id)
     }
 
-    fn sources(
-        &self,
-        drafts: &[Draft],
-        answers: &[Answer],
-        source: &crate::store::SnapshotSource,
-    ) -> Result<Vec<Source>> {
+    /// The reference as one source, with the credits for everything in it.
+    pub(crate) fn whole_reference(&self) -> Result<Source> {
+        let source = self.reference_source()?;
+        let link = format!(
+            "https://github.com/{}/tree/{}/{}",
+            source.repository,
+            source.commit,
+            ENGINE_FOLDER.trim_end_matches('/')
+        );
+        let mut credits = vec![based_on("Engine API reference", &link)];
+        if self.snapshot.manifest().engine_data {
+            credits.push(api_data(&link));
+        }
+        Ok(Source {
+            file: "the whole engine reference".into(),
+            link,
+            words: Words::Roblox.name().into(),
+            credits,
+        })
+    }
+
+    fn sources(&self, drafts: &[Draft], answers: &[Answer]) -> Result<Vec<Source>> {
         let mut wanted: Vec<(&str, bool)> = Vec::new();
         for (draft, answer) in drafts.iter().zip(answers) {
             for (facts, shown) in draft.facts.iter().zip(&answer.matches) {
@@ -958,22 +1004,7 @@ impl Reference {
         let mut sources = Vec::new();
         // Once for every name that isn't there: a page for each would crowd the answers out.
         if drafts.iter().any(|draft| draft.on_all) {
-            let link = format!(
-                "https://github.com/{}/tree/{}/{}",
-                source.repository,
-                source.commit,
-                ENGINE_FOLDER.trim_end_matches('/')
-            );
-            let mut credits = vec![based_on("Engine API reference", &link)];
-            if self.snapshot.manifest().engine_data {
-                credits.push(api_data(&link));
-            }
-            sources.push(Source {
-                file: "the whole engine reference".into(),
-                link,
-                words: Words::Roblox.name().into(),
-                credits,
-            });
+            sources.push(self.whole_reference()?);
         }
         for (record, _) in &wanted {
             if !seen.insert(*record) {
@@ -993,7 +1024,16 @@ impl Reference {
 
 /// `stored` as a source, with the credits for what is `shown` of it.
 pub(crate) fn source_of(stored: StoredRecord, shown: impl Fn(&str) -> bool) -> Source {
-    let credits = stored.credits.into_iter();
+    // No title is this long today, and one that is mustn't push the answer out.
+    let title = search::shortened(&stored.title);
+    let credits = stored.credits.into_iter().map(|(covers, row, line)| {
+        let line = if title == stored.title {
+            line
+        } else {
+            line.replace(&stored.title, &title)
+        };
+        (covers, row, line)
+    });
     Source {
         file: facts::file(&stored.id).into(),
         link: stored.link,

@@ -396,6 +396,15 @@ fn front_matter(text: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// A page's own summary of itself, from its settings.
+pub(crate) fn description(front: &str) -> Option<String> {
+    let Ok(Node::Map(settings)) = yaml::parse(front) else {
+        return None;
+    };
+    let text = settings.get("description").and_then(Node::text)?.trim();
+    (!text.is_empty() && !cites_refused(text)).then(|| text.to_string())
+}
+
 /// How the sources decision 0016 refuses are written in a link or a sentence (rows 4, 5, 6 and 8,
 /// and `luau-lang/rfcs`).
 const REFUSED: [&str; 6] = [

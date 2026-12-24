@@ -5,7 +5,7 @@ use std::fs;
 
 use betterstudio_knowledge::error::ErrorKind;
 use betterstudio_knowledge::fetch::remove_engine_data;
-use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader, Refused, Status};
+use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader, Refused, Source, Status};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::search::{
     Findings, Fits, Found, LONGEST_QUESTION, PageQuery, PageText, Question, SearchAnswer, Side,
@@ -77,7 +77,8 @@ impl Setup {
             page: page.into(),
             from: Some(from),
         };
-        self.reader.read_page(&self.place(), &query)
+        self.reader
+            .read_page_with(&self.place(), &query, &self.findings)
     }
 }
 
@@ -175,13 +176,133 @@ fn an_entry_of_the_reference_names_the_build_and_how_to_look_it_up() {
     assert_eq!(first.read_on, None);
     let named = &answer.names[0];
     assert_eq!((named.status, named.deprecated), (Status::Found, true));
-    // Nothing of row 3b is quoted, so its credit isn't there either.
-    assert!(
-        !answer.sources[0]
-            .credits
-            .iter()
-            .any(|line| line.contains("API data"))
+    // That it exists and is deprecated is a fact of row 3b, so it has its link and credit.
+    let source = answer.sources.iter().find(|of| of.file == named.source);
+    assert!(is_credited(source.unwrap(), "API data"), "{answer:?}");
+}
+
+fn is_credited(source: &Source, to: &str) -> bool {
+    source.credits.iter().any(|line| line.contains(to))
+}
+
+/// Pages about something else, so that a word can be common or rare.
+fn noise(count: usize, text: &str) -> Vec<(String, String)> {
+    let noise = (0..count).map(|n| {
+        let path = format!("content/en-us/noise-{n:03}.md");
+        (path, page(&format!("Note {n}"), &format!("{text} {n}.")))
+    });
+    noise.collect()
+}
+
+fn docs(pages: &[(String, String)]) -> Vec<(&str, &str, &str)> {
+    let docs = pages.iter();
+    docs.map(|(path, text)| ("docs", path.as_str(), text.as_str()))
+        .collect()
+}
+
+/// What the reference has on a name in the question is there, whatever else the question says.
+#[test]
+fn a_name_in_the_question_is_always_answered_from_the_reference() {
+    let noise = noise(
+        30,
+        "The brass flywheel in the shed is slow and big, says the foreman",
     );
+    let setup = Setup::new(&docs(&noise));
+    for (question, name) in [
+        (
+            "Is Widget:Polish slow for a big brass flywheel in the shed?",
+            "Widget:Polish",
+        ),
+        (
+            "Can the foreman Polish a big brass flywheel in the shed?",
+            "Widget:Polish",
+        ),
+        ("Must I polish() the slow brass flywheel?", "Widget:Polish"),
+        (
+            "Is `Polish` slow for a big brass flywheel?",
+            "Widget:Polish",
+        ),
+        ("Is the slow brass flywheel a Widget?", "Widget"),
+        (
+            "Does the brass flywheel in Lisbon look good in Finish.Glossy?",
+            "Enum.Finish.Glossy",
+        ),
+    ] {
+        let answer = setup.ask(question);
+        assert_eq!(answer.status, Fits::Found, "{question} {answer:?}");
+        assert_eq!(answer.names.len(), 1, "{question}: {:?}", answer.names);
+        let mut shown = answer
+            .passages
+            .iter()
+            .filter_map(|of| of.look_up.as_deref());
+        assert!(shown.any(|shown| shown == name), "{question}: {answer:?}");
+    }
+}
+
+/// The reference's own text on a name goes before pages that have the same words more often.
+#[test]
+fn the_entry_of_a_name_goes_before_pages_about_it() {
+    let pages: Vec<(String, String)> = (0..4)
+        .map(|n| {
+            let part = |k: u32| format!("## Assemble widget\n\nAssemble widget {n} {k}\n\n");
+            let text: String = (0..3).map(part).collect();
+            let path = format!("content/en-us/assemble-{n}.md");
+            (path, page("Assemble widget", &text))
+        })
+        .collect();
+    let answer = Setup::new(&docs(&pages)).ask("What does Widget:Assemble do?");
+    assert_eq!(titles(&answer)[0], "Widget:Assemble", "{answer:?}");
+}
+
+/// `Speed` is on two types: it exists, but which one is meant isn't known.
+#[test]
+fn a_name_that_several_types_have_is_not_called_missing() {
+    let lathe = "name: Lathe\ntype: class\nsummary: Turns wood.\ninherits: []\ntags: []\nproperties:\n  \
+                 - name: Lathe.Speed\n    summary: How fast it turns.\n    type: float\n    tags: []\n";
+    let path = "content/en-us/reference/engine/classes/Lathe.yaml";
+    let setup = Setup::new(&[("docs", path, lathe)]);
+    let answer = setup.ask("How do I change its Speed?");
+    let named = &answer.names[0];
+    assert_eq!(
+        (named.name.as_str(), named.status),
+        ("Speed", Status::Several)
+    );
+    assert!(named.elsewhere.len() >= 2, "{named:?}");
+    assert!(
+        !answer.says.contains("Not in Roblox's reference"),
+        "{}",
+        answer.says
+    );
+    assert_eq!(answer.status, Fits::Found);
+}
+
+/// Check 8. The page about the other side has more of the words, and still goes second.
+#[test]
+fn the_side_that_was_asked_about_goes_first() {
+    let text = |side: &str, more: &str| {
+        page(
+            "Care",
+            &format!("Polish a widget {side} gently, with a cloth. {more}"),
+        )
+    };
+    let better = "Polish widget, polish widget: gently polish a widget. Cloth, cloth!";
+    for (asked, other) in [("client", "server"), ("server", "client")] {
+        let (asked_for, not) = (format!("on the {asked}"), format!("on the {other}"));
+        let long = "It takes a while, and then some more of it. ".repeat(6);
+        let setup = Setup::new(&[
+            ("docs", "content/en-us/a.md", &text(&not, better)),
+            ("docs", "content/en-us/b.md", &text(&asked_for, &long)),
+        ]);
+        let answer = setup.ask(&format!(
+            "How do I gently polish a widget with a cloth {asked_for}?"
+        ));
+        assert!(answer.passages[0].quote.contains(&asked_for), "{answer:?}");
+        let second = answer.passages.iter().find(|of| of.quote.contains(&not));
+        assert!(
+            second.unwrap().careful[0].contains("only names"),
+            "{answer:?}"
+        );
+    }
 }
 
 /// Check 8. Each page says the same, but for the other side.
@@ -269,6 +390,163 @@ fn a_disagreement_shows_every_side_and_our_finding_its_build_and_date() {
     );
 }
 
+/// Check 9: whoever is shown one side is shown the others, whatever the question's words were.
+#[test]
+fn one_side_of_a_disagreement_never_stands_alone() {
+    let many: Vec<(String, String)> = (0..8)
+        .map(|n| {
+            let text = format!("It squeaks daily in the shed, says foreman {n}.");
+            let path = format!("content/en-us/squeaks-{n}.md");
+            (
+                path,
+                page(&format!("It squeaks daily in the shed {n}"), &text),
+            )
+        })
+        .collect();
+    let mut pages = docs(&many);
+    let oiling = oiling("A widget squeaks daily, unless it stands in a dry shed. So oil it.");
+    pages.push(("docs", "content/en-us/oiling.md", &oiling));
+    let setup = Setup::new(&pages).with(&with_disagreement("0"));
+    let mut from = None;
+    let mut found = false;
+    loop {
+        let answer = setup
+            .try_ask("Why does it squeak daily in the shed?", from)
+            .unwrap();
+        let mut titles = answer.passages.iter().map(|of| of.title.as_str());
+        let has_side = titles.any(|title| title == "Widget care > Oil the spindle");
+        assert_eq!(
+            answer.disagreements.len(),
+            usize::from(has_side),
+            "{answer:?}"
+        );
+        if has_side {
+            assert!(
+                from.is_some(),
+                "this test is about a later part of an answer"
+            );
+            assert_eq!(answer.disagreements[0].positions.len(), 2);
+            assert!(answer.says.contains("disagree"), "{}", answer.says);
+            found = true;
+        }
+        from = answer.more;
+        if from.is_none() {
+            break;
+        }
+    }
+    assert!(found);
+    // Also when the page itself is read, with the credit of each side.
+    let page = "docs:content/en-us/oiling.md";
+    let read = setup.read(page, 0).unwrap();
+    assert_eq!(read.disagreements[0].positions.len(), 2);
+    let roblox = &read.disagreements[0].positions[1];
+    let source = read
+        .sources
+        .iter()
+        .find(|of| Some(&of.file) == roblox.source.as_ref());
+    assert!(is_credited(source.unwrap(), "CC BY 4.0"), "{read:?}");
+    // Other parts of that page are no side of it.
+    let paint = setup.ask("Widget care: paint, or not?");
+    assert!(paint.disagreements.is_empty(), "{paint:?}");
+}
+
+/// A side can also be the reference's own text, or what a page says before its first heading.
+#[test]
+fn a_side_can_be_an_entry_or_the_beginning_of_a_page() {
+    let whirs = "Widgets whir. This sentence exists only so that a test can plant it somewhere \
+                 and find it again.\n\n```lua\nlocal widget = Workshop.new('Widget')\n```";
+    let side = |page: &str, heading: &str, text: &str| {
+        json!({ "page": page, "heading": heading, "sha256": sha256_hex(text.as_bytes()),
+                "says": "x", "applies_to": "y" })
+    };
+    let widget = "docs:content/en-us/reference/engine/classes/Widget.yaml";
+    let setup = Setup::new(&[("docs", "content/en-us/oiling.md", &oiling(OILING))]).with(&json!({
+        "findings": [],
+        "disagreements": [{ "about": "Whether widgets are quiet", "positions": [
+            side(widget, "Widget", whirs),
+            side("docs:content/en-us/oiling.md", "", "Care for it."),
+            side("docs:content/en-us/gone.md", "", "")
+        ]}]
+    }));
+    for question in ["What is a Widget?", "How do I care for it, widget care?"] {
+        let answer = setup.ask(question);
+        let shown = &answer.disagreements[0];
+        assert_eq!(shown.positions.len(), 2, "{answer:?}");
+        assert!(
+            shown.positions.iter().all(|side| side.changed.is_none()),
+            "{shown:?}"
+        );
+        // The third side's page isn't in this snapshot, and that is said.
+        let missing = shown.missing.as_ref().unwrap();
+        assert!(missing.contains("content/en-us/gone.md"), "{missing}");
+    }
+}
+
+/// Our findings go before every page, so one ordinary word in common isn't enough for them.
+#[test]
+fn a_word_that_is_everywhere_brings_up_no_finding() {
+    let noise = noise(300, "A widget stands in the shed, and so does another");
+    let setup = Setup::new(&docs(&noise)).with(&with_disagreement("0"));
+    let answer = setup.ask("How do I use a widget?");
+    assert!(answer.our_findings.is_empty() && answer.disagreements.is_empty());
+    assert!(!answer.passages.is_empty());
+    let answer = setup.ask("How often does a widget's spindle need oil?");
+    assert_eq!(answer.our_findings.len(), 1);
+}
+
+/// What doesn't fit in an answer is named in it, with how to get it.
+#[test]
+fn what_is_left_out_is_said() {
+    let findings: Vec<Value> = (0..5)
+        .map(|n| {
+            let mut finding = finding();
+            finding["id"] = json!(format!("oil-{n}"));
+            finding["about"] = json!(format!("Oil for a widget's spindle of kind{n}"));
+            finding
+        })
+        .collect();
+    let noise = noise(60, "A widget stands in the shed, and so does another");
+    let setup =
+        Setup::new(&docs(&noise)).with(&json!({ "findings": findings, "disagreements": [] }));
+    let answer = setup.ask("Which oil does the spindle need?");
+    assert_eq!(answer.our_findings.len(), 3);
+    let left_out = answer.left_out.unwrap();
+    for n in [3, 4] {
+        let about = format!("Oil for a widget's spindle of kind{n}");
+        assert!(left_out.contains(&about), "{left_out}");
+        // And those words do bring it up.
+        let again = setup.ask(&about);
+        assert!(!again.left_out.unwrap_or_default().contains(&about));
+    }
+    let answer =
+        setup.ask("Widget.A1 Widget.B1 Widget.C1 Widget.D1 Widget.E1 Widget.F1 and Widget.G1?");
+    assert_eq!(answer.names.len(), 5);
+    let left_out = answer.left_out.unwrap();
+    assert!(left_out.contains("`Widget.F1`, `Widget.G1`"), "{left_out}");
+}
+
+/// Two readers of the same snapshot give the same order.
+#[test]
+fn the_order_never_depends_on_chance() {
+    let pages: Vec<(String, String)> = (0..40)
+        .map(|n| {
+            let text = format!("{}the flywheel spindle rattles", "a cog and ".repeat(n % 7));
+            let parts = format!("{text}\n\n## More\n\n{text}\n\n## Most\n\nrattles");
+            (
+                format!("content/en-us/p{n:02}.md"),
+                page("Flywheel", &parts),
+            )
+        })
+        .collect();
+    let mut setup = Setup::new(&docs(&pages));
+    let question = "Why does the flywheel spindle rattle on a cog?";
+    let first = setup.ask(question);
+    for _ in 0..8 {
+        setup.reader = Reader::default();
+        assert_eq!(setup.ask(question), first);
+    }
+}
+
 #[test]
 fn a_community_page_comes_after_robloxs_and_says_what_is_deprecated_in_it() {
     let community = "# Assemble a widget\n\nAssemble the widget with `Widget:Assemble(spindle)`, \
@@ -343,6 +621,114 @@ fn what_nothing_answers_gives_no_page() {
     }
     let answer = setup.ask("What is the capital of Australia?");
     assert!(answer.says.contains("\"australia\""), "{}", answer.says);
+}
+
+/// A few passages with chance words in them aren't given as an answer.
+#[test]
+fn a_few_chance_passages_are_called_weak() {
+    let mut pages = noise(40, "A widget stands in the shed, and so does another");
+    let chance = "The foreman once won a football championship in Lisbon with a widget";
+    pages.push((
+        "content/en-us/foreman.md".into(),
+        page("The foreman", chance),
+    ));
+    let setup = Setup::new(&docs(&pages));
+    let answer = setup.ask("Who won the football championship in Lisbon?");
+    assert_eq!(answer.status, Fits::Weak, "{answer:?}");
+    assert!(answer.says.contains("Nothing fits well"), "{}", answer.says);
+    // With what was asked about in its title, it is what the page is about.
+    let title = page(
+        "Football championship in Lisbon",
+        &format!("{chance}, they say"),
+    );
+    pages.push(("content/en-us/lisbon.md".into(), title));
+    let setup = Setup::new(&docs(&pages));
+    let answer = setup.ask("Who won the football championship in Lisbon?");
+    assert_eq!(answer.status, Fits::Found, "{answer:?}");
+    assert_eq!(titles(&answer)[0], "Football championship in Lisbon");
+}
+
+/// How a word is written isn't what a question is about.
+#[test]
+fn other_forms_of_a_word_find_it() {
+    let text = "The matrices were built in one color by a WhirService, one data store at a time. \
+                WhirService! WhirService!";
+    let pages = [("docs", "content/en-us/forms.md", &*page("Forms", text))];
+    let setup = Setup::new(&pages);
+    for question in [
+        "matrix colour",
+        "How do I build a matrix?",
+        "whir service matrix",
+        "DataStore matrices",
+        "coloured matrix by WhirService",
+    ] {
+        let answer = setup.ask(question);
+        assert_eq!(
+            titles(&answer).first(),
+            Some(&"Forms"),
+            "{question}: {answer:?}"
+        );
+        assert!(
+            answer.passages[0].lacks.is_empty(),
+            "{question}: {answer:?}"
+        );
+    }
+}
+
+/// Details that no page has don't sink a long question.
+#[test]
+fn one_odd_word_does_not_sink_a_question() {
+    let setup = Setup::new(&[("docs", "content/en-us/oiling.md", &oiling(OILING))]);
+    let answer = setup.ask("Which spindle oil stops squeaks every day on my zeppelin?");
+    assert_eq!(titles(&answer)[0], "Widget care > Oil the spindle");
+    assert_eq!(answer.passages[0].lacks, ["stops", "zeppelin"]);
+}
+
+/// Roblox's pages can fill an answer. One place is kept for what the community says.
+#[test]
+fn the_best_community_passage_has_a_place() {
+    let mut pages: Vec<(String, String)> = Vec::new();
+    for n in 0..9 {
+        let path = format!("content/en-us/flywheel-{n}.md");
+        pages.push((
+            path,
+            page(
+                "Flywheel spindle",
+                &format!("Turn the flywheel spindle {n}."),
+            ),
+        ));
+    }
+    let mut all = docs(&pages);
+    let theirs = "# Flywheel spindle\n\nTurn the flywheel spindle twice.\n";
+    all.push(("skills", "skills/flywheel/SKILL.md", theirs));
+    let answer = Setup::new(&all).ask("How do I turn the flywheel spindle?");
+    let whose: Vec<&str> = answer.passages.iter().map(|of| of.whose.as_str()).collect();
+    assert_eq!(whose, ["roblox", "roblox", "roblox", "roblox", "community"]);
+}
+
+/// Pages made to be awkward: headings longer than an answer, and a tag that never ends.
+#[test]
+fn a_page_with_endless_headings_or_tags_can_still_be_read() {
+    let long = "spindle \u{1f600} ".repeat(3_000);
+    let endless = "<a ".repeat(100_000);
+    let text = format!("# {long}\n\n## {long}\n\nOil it.\n\n{endless}\n");
+    let setup = Setup::new(&[("skills", "skills/long/SKILL.md", &text)]);
+    let answer = setup.ask("Oil the spindle?");
+    assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+    let page = "skills:skills/long/SKILL.md";
+    let mut from = 0;
+    loop {
+        let part = setup.read(page, from).unwrap();
+        assert!(cost(&part) <= MOST_TOKENS, "{}", cost(&part));
+        match part.more {
+            Some(next) => {
+                assert!(next > from, "it gets further each time");
+                // The rest is the same letters over and over.
+                from = next.max(part.of.saturating_sub(5_000));
+            }
+            None => break,
+        }
+    }
 }
 
 #[test]
@@ -448,7 +834,7 @@ fn an_answer_stays_within_its_limit_and_the_rest_can_be_read() {
     let places: std::collections::HashSet<(String, u32)> =
         seen.iter().map(|on| (on.page.clone(), on.from)).collect();
     assert_eq!(places.len(), seen.len(), "none twice");
-    // Two of each page.
+    // Every part of each page: the ones that crowd come last.
     assert_eq!(seen.len(), 24);
     let past = setup.try_ask("flywheel spindle", Some(500)).unwrap();
     assert!(past.passages.is_empty() && past.says.contains("nothing from 500 on"));

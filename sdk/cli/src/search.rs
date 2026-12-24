@@ -8,7 +8,9 @@
 use std::fmt::Write as _;
 
 use betterstudio_knowledge::lookup::Reader;
-use betterstudio_knowledge::search::{Found, PageQuery, PageText, Question, SearchAnswer};
+use betterstudio_knowledge::search::{
+    Disagreement, Found, PageQuery, PageText, Question, SearchAnswer,
+};
 use betterstudio_protocol::ids::escape_invisible;
 
 use crate::args::{ReadArgs, SearchArgs};
@@ -48,8 +50,60 @@ fn quoted(text: &str) -> String {
         .collect()
 }
 
+/// BetterStudio's own words in an answer, which name the operations, with the commands instead.
+fn in_commands(says: &str) -> String {
+    let mut says = says.replace("with this `from`", "with this `--from`");
+    for (operation, command) in [
+        ("`from` ", "`--from` "),
+        ("`knowledge.lookup`", "`knowledge lookup`"),
+        ("`knowledge.read`", "`knowledge read`"),
+        ("`read_on`", "\"Read on\""),
+        ("`look_up`", "\"Look up\""),
+        ("`disagreements` has", "\"Sources disagree\" has"),
+        ("See `names`.", "See below."),
+    ] {
+        says = says.replace(operation, command);
+    }
+    escape_invisible(&says)
+}
+
+/// A command to copy. An id or a name that a shell could take for something else gets none.
+fn command(name: &str, value: &str, rest: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || " ._-/:+,@".contains(c);
+    let value = escape_invisible(value);
+    if value.chars().all(plain) {
+        format!("betterstudio knowledge {name} \"{value}\"{rest}")
+    } else {
+        format!("`knowledge {name}`{rest}, with this between quotes that suit your shell: {value}")
+    }
+}
+
+fn disagreements(all: &[Disagreement]) -> String {
+    let mut text = String::new();
+    let mut line = |indent: usize, line: &str| {
+        let _ = writeln!(text, "{}{}", " ".repeat(indent), escape_invisible(line));
+    };
+    for disagreement in all {
+        line(0, "");
+        line(0, &format!("Sources disagree: {}", disagreement.about));
+        for side in &disagreement.positions {
+            line(2, &format!("{}: {}", whose(&side.whose), side.says));
+            line(4, &format!("As of: {}", side.as_of));
+            line(4, &format!("Applies to: {}", side.applies_to));
+            line(4, &side.link);
+            if let Some(changed) = &side.changed {
+                line(4, changed);
+            }
+        }
+        if let Some(missing) = &disagreement.missing {
+            line(2, missing);
+        }
+    }
+    text
+}
+
 fn search_text(found: &SearchAnswer) -> String {
-    let mut text = format!("{}\n", escape_invisible(&found.says));
+    let mut text = format!("{}\n", in_commands(&found.says));
     let mut line = |indent: usize, line: &str| {
         let _ = writeln!(text, "{}{}", " ".repeat(indent), escape_invisible(line));
     };
@@ -74,19 +128,10 @@ fn search_text(found: &SearchAnswer) -> String {
             }
         }
     }
-    for disagreement in &found.disagreements {
-        line(0, "");
-        line(0, &format!("Sources disagree: {}", disagreement.about));
-        for side in &disagreement.positions {
-            line(2, &format!("{}: {}", whose(&side.whose), side.says));
-            line(4, &format!("As of: {}", side.as_of));
-            line(4, &format!("Applies to: {}", side.applies_to));
-            line(4, &side.link);
-            if let Some(changed) = &side.changed {
-                line(4, changed);
-            }
-        }
-    }
+    text.push_str(&disagreements(&found.disagreements));
+    let mut line = |indent: usize, line: &str| {
+        let _ = writeln!(text, "{}{}", " ".repeat(indent), escape_invisible(line));
+    };
     for ours in &found.our_findings {
         line(0, "");
         line(0, &format!("BetterStudio measured: {}", ours.says));
@@ -98,7 +143,7 @@ fn search_text(found: &SearchAnswer) -> String {
         show(&mut text, passage);
     }
     if let Some(left_out) = &found.left_out {
-        let _ = writeln!(text, "\n{left_out}");
+        let _ = writeln!(text, "\n{}", in_commands(left_out));
     }
     text.push('\n');
     text.push_str(&sources(&found.sources));
@@ -129,19 +174,11 @@ fn show(text: &mut String, passage: &Found) {
     }
     text.push_str(&quoted(&passage.quote));
     if let Some(on) = &passage.read_on {
-        let _ = writeln!(
-            text,
-            "  Read on: betterstudio knowledge read \"{}\" --from {}",
-            escape_invisible(&on.page),
-            on.from
-        );
+        let read = command("read", &on.page, &format!(" --from {}", on.from));
+        let _ = writeln!(text, "  Read on: {read}");
     }
     if let Some(name) = &passage.look_up {
-        let _ = writeln!(
-            text,
-            "  Look up: betterstudio knowledge lookup \"{}\"",
-            escape_invisible(name)
-        );
+        let _ = writeln!(text, "  Look up: {}", command("lookup", name, ""));
     }
 }
 
@@ -159,8 +196,9 @@ fn page_text(page: &PageText) -> String {
     if let Some(more) = page.more {
         let _ = writeln!(text, "There is more: --from {more} (of {})", page.of);
     }
+    text.push_str(&disagreements(&page.disagreements));
     text.push('\n');
-    text.push_str(&sources(std::slice::from_ref(&page.source)));
+    text.push_str(&sources(&page.sources));
     text.push_str(&snapshot(&page.snapshot));
     text
 }
