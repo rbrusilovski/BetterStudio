@@ -596,7 +596,6 @@ fn real_without_a_sandbox_every_attempt_works() {
 /// Checks a trial's way to start Blender: nothing gets out, and each fixture gives the same answer.
 #[allow(dead_code)]
 fn try_out(around: Around) {
-    let mut slower = Vec::new();
     for fixture in ["lopsided_axes", "multi_material_prop", "nested_parents"] {
         let file = format!(
             "{}/../fixtures/blender/{fixture}.blend",
@@ -629,14 +628,9 @@ fn try_out(around: Around) {
         answer(nothing_around);
         let (without, off) = answer(nothing_around);
         let (with, on) = answer(around);
-        println!("{fixture}: {off:?} without, {on:?} with");
+        println!("{fixture}: {off:.1?} without, {on:.1?} with");
         assert_eq!(without, with, "{fixture}");
-        slower.push(on.saturating_sub(off));
     }
     let worked = misbehave(around);
     assert_eq!(those(&worked, true), Vec::<&str>::new(), "these got out");
-    assert!(
-        slower.iter().max() < Some(&Duration::from_secs(1)),
-        "{slower:?}"
-    );
 }

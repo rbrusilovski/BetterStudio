@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
     STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-use super::{Planted, Proof, try_out};
+use super::{Planted, Proof, real_blender, try_out};
 
 pub const CURL: &str = r"C:\Windows\System32\curl.exe";
 pub const READS_MEMORY: &[&str] = &["direct"];
@@ -409,16 +409,55 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
     }
 }
 
+/// What Windows keeps for our AppContainers, and who may open Blender's folder.
+fn kept() -> (Vec<String>, String) {
+    let packages = std::env::home_dir()
+        .unwrap()
+        .join(r"AppData\Local\Packages");
+    let folders = fs::read_dir(packages).into_iter().flatten().flatten();
+    let folders = folders.map(|folder| folder.file_name().to_string_lossy().into_owned());
+    let all = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer";
+    let keys = Command::new("reg.exe")
+        .args(["query", all, "/s"])
+        .output()
+        .unwrap()
+        .stdout;
+    let keys = String::from_utf8_lossy(&keys).into_owned();
+    let ours = folders.chain(keys.lines().map(String::from));
+    let ours = ours
+        .filter(|name| name.to_lowercase().contains("betterstudio.trial"))
+        .collect();
+    let blender = real_blender();
+    (
+        ours,
+        done(&[
+            OsStr::new("icacls.exe"),
+            blender.parent().unwrap().as_os_str(),
+        ]),
+    )
+}
+
+fn leaves_nothing(trial: impl FnOnce()) {
+    let before = kept();
+    trial();
+    assert_eq!(kept(), before);
+}
+
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_plain_appcontainer() {
-    try_out(|blender, script| in_an_appcontainer("plain", blender, script));
+    leaves_nothing(|| try_out(|blender, script| in_an_appcontainer("plain", blender, script)));
 }
 
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_less_privileged_appcontainer() {
-    try_out(|blender, script| in_an_appcontainer("less privileged+registryRead", blender, script));
+    // Without the one capability it can't even load its libraries.
+    leaves_nothing(|| {
+        try_out(|blender, script| {
+            in_an_appcontainer("less privileged+registryRead", blender, script)
+        })
+    });
 }
 
 /// TEMPORARY: a Blender outside Program Files.
@@ -431,4 +470,14 @@ fn explore_elsewhere() {
         .output()
         .unwrap();
     println!("== elsewhere: {ran:?}");
+    println!("== while it runs: {:?}", {
+        let script = betterstudio_toolkit::blender::script("import time; time.sleep(5)").unwrap();
+        let mut ran = in_an_appcontainer("plain", script.command(&real_blender()), &script)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let kept = kept().0;
+        ran.wait().unwrap();
+        kept
+    });
 }

@@ -109,6 +109,11 @@ jobs:
         run: |
           cp -r "/c/Program Files/Blender Foundation/Blender 5.2" /c/elsewhere
           cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture explore_
+          powershell -c "Get-NetFirewallProfile | Select Name, Enabled; Get-Service mpssvc, bfe"
+          netsh advfirewall set allprofiles state off
+          powershell -c "Get-NetFirewallProfile | Select Name, Enabled"
+          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture trial_windows_with_a_plain | grep "network\|result\|connect"
+          netsh advfirewall set allprofiles state on
 
       - name: As an ordinary user (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
