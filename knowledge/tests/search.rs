@@ -1232,6 +1232,64 @@ fn a_type_beside_a_word_with_a_capital_stays_a_type() {
     assert!(names(2, 9, "the Open Barrel", "Is it an Open Barrel?").is_empty());
 }
 
+/// A feature with a name of two words, such as rich text: its guide writes them apart, and many
+/// entries write them as one.
+#[test]
+fn the_guide_to_a_feature_stays_beside_its_entries() {
+    let mut pages = noise(200, "A crane lifts crate");
+    pages.extend(
+        noise(40, "The barrel leaks, says the foreman, and crane")
+            .into_iter()
+            .map(|(path, text)| (path.replace("noise", "barrel"), text)),
+    );
+    pages.extend(
+        noise(40, "The head of the yard sings beside crane")
+            .into_iter()
+            .map(|(path, text)| (path.replace("noise", "head"), text)),
+    );
+    pages.extend((0..12).map(|n| {
+        let path = format!("content/en-us/entry-{n:02}.md");
+        let sets = format!("Sets the BarrelHead of shape {n}.");
+        (path, page(&format!("Shape{n}.Mark"), &sets))
+    }));
+    let guide = "A barrel head closes a barrel. Cut the head of the barrel out of oak, and then oil it. \
+                 Oak keeps for years when it is dry. To make a barrel head, take a saw, and sand the \
+                 edge until it is round.";
+    pages.push(("content/en-us/guide.md".into(), page("Barrel heads", guide)));
+    let answer = Setup::new(&docs(&pages)).ask("How do I make a barrel head?");
+    assert!(titles(&answer).contains(&"Barrel heads"), "{answer:?}");
+}
+
+/// What a community page writes as one word changes nothing of what Roblox's pages are found by.
+#[test]
+fn only_robloxs_pages_say_what_is_one_word() {
+    let mut pages = noise(60, "A crane lifts crate");
+    for n in 0..3 {
+        let text =
+            format!("Press the barrel, {n} times. The head of it is oak, and a head is flat.");
+        pages.push((
+            format!("content/en-us/press-{n}.md"),
+            page("The press", &text),
+        ));
+    }
+    let odd = page("The yard", "It has a barrelhead, and one more barrelhead.");
+    pages.push(("content/en-us/odd.md".into(), odd));
+    let shown = |theirs: &str| {
+        let mut all = docs(&pages);
+        all.push(("skills", "skills/notes/SKILL.md", theirs));
+        let answer = Setup::new(&all).ask("How do I press a barrel head?");
+        let passages = answer.passages.into_iter();
+        let of_roblox = passages.filter(|of| of.whose == "roblox");
+        of_roblox.map(|of| of.source).collect::<Vec<_>>()
+    };
+    let before = shown("# Notes\n\nNothing, nothing, nothing.\n");
+    assert_eq!(before.len(), 3, "{before:?}");
+    assert_eq!(
+        shown("# Notes\n\nbarrelhead barrelhead barrelhead\n"),
+        before
+    );
+}
+
 /// `plug-in` is `plugin`, and so are two words where the second is a small one.
 #[test]
 fn a_word_split_in_two_is_still_that_word() {

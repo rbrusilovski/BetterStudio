@@ -60,7 +60,7 @@ const OTHER_SIDE: f64 = 0.5;
 const MOST_WORDS: usize = 40;
 /// A misspelled word is only read as one that is in the sources at least this often.
 const COMMON: u32 = 20;
-/// Two words of a question are also looked for as one when the sources write them so this often.
+/// Two words of a question are also looked for as one when Roblox writes them so this often.
 const WRITTEN_AS_ONE: u32 = 3;
 /// Two words with a capital are the name of something else, such as `Open Cloud`, when this many of
 /// Roblox's pages write them so.
@@ -217,6 +217,8 @@ pub(crate) struct Index {
     titles: Vec<f64>,
     /// How often each word is in the sources.
     vocabulary: HashMap<String, u32>,
+    /// The same in Roblox's words alone, so that no other page decides what is written as one.
+    robloxs: HashMap<String, u32>,
 }
 
 /// The names in a question.
@@ -410,9 +412,9 @@ impl Index {
         let mut passages = findings;
         read_pages(snapshot, &mut passages).map_err(unreadable)?;
         read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
-        let mut vocabulary = HashMap::new();
+        let (mut vocabulary, mut robloxs) = (HashMap::new(), HashMap::new());
         let db = Connection::open_in_memory().map_err(unreadable)?;
-        fill(&db, &passages, &mut vocabulary).map_err(unreadable)?;
+        fill(&db, &passages, &mut vocabulary, &mut robloxs).map_err(unreadable)?;
         let mut entries: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, passage) in passages.iter().enumerate() {
             if let Spot::Entry { name, .. } = &passage.spot {
@@ -425,6 +427,7 @@ impl Index {
             entries,
             titles: Vec::new(),
             vocabulary,
+            robloxs,
         };
         for passage in &index.passages[..ours] {
             let rows = index.rows(&passage.title.join(" "), &mut Hits::default())?;
@@ -715,15 +718,13 @@ impl Index {
                 let Some(both) = joined(first, last, hyphens.contains(&second)) else {
                     continue;
                 };
-                if self.vocabulary.get(&both).copied().unwrap_or(0) >= WRITTEN_AS_ONE {
-                    // `Set up` can be two words, and `plug-in` or `tool box` are one.
-                    let little = SECOND_HALF.contains(&&*last.to_lowercase());
-                    as_one.push((both, hyphens.contains(&second) || !little));
+                if self.robloxs.get(&both).copied().unwrap_or(0) >= WRITTEN_AS_ONE {
+                    as_one.push(both);
                 }
             }
             let mut shares = self.shares(&self.forms(piece))?;
-            for (both, is_one) in as_one {
-                shares = self.either(shares, self.shares(&[both])?, is_one);
+            for both in as_one {
+                shares = self.either(shares, self.shares(&[both])?);
             }
             if shares.by_passage.is_empty() {
                 let known = self.vocabulary.iter();
@@ -796,17 +797,16 @@ impl Index {
     }
 
     /// The passages with a word, or with it and its neighbour written as one: `plug` or `plugin`.
-    /// A word that was asked always counts. Unless they are most likely one word, that doesn't count
-    /// more for being the rarer one.
-    fn either(&self, asked: Shares, as_one: Shares, is_one: bool) -> Shares {
+    /// A word that was asked always counts, and neither counts more only for being the rarer one:
+    /// `RichText` is rare, and the guide to it says `rich text`.
+    fn either(&self, asked: Shares, as_one: Shares) -> Shares {
         let mut both = Shares {
             forms: asked.forms,
             by_passage: HashMap::new(),
             ..as_one
         };
         both.forms.extend(as_one.forms);
-        let of_one = if is_one { 1.0 } else { as_one.weight };
-        let weights = [asked.weight, of_one];
+        let weights = [asked.weight, as_one.weight];
         for (of, weight) in [asked.by_passage, as_one.by_passage].iter().zip(weights) {
             for (at, share) in of {
                 let none = Share {
@@ -977,6 +977,7 @@ fn fill(
     db: &Connection,
     passages: &[Passage],
     vocabulary: &mut HashMap<String, u32>,
+    robloxs: &mut HashMap<String, u32>,
 ) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE VIRTUAL TABLE f USING fts5(title, body, content='', tokenize='porter unicode61');
@@ -988,6 +989,9 @@ fn fill(
         let title = format!("{title} {}", apart(&title));
         let body = said(&passage.text);
         for word in words(&title).chain(words(&body)) {
+            if passage.words == "roblox" {
+                *robloxs.entry(word.clone()).or_default() += 1;
+            }
             *vocabulary.entry(word).or_default() += 1;
         }
         add.execute((i64::try_from(at).unwrap_or(i64::MAX), title, body))?;
@@ -1098,66 +1102,43 @@ mod tests {
                 text,
             })
             .collect();
-        let mut vocabulary = HashMap::new();
+        let (mut vocabulary, mut robloxs) = (HashMap::new(), HashMap::new());
         let db = Connection::open_in_memory().unwrap();
-        fill(&db, &passages, &mut vocabulary).unwrap();
+        fill(&db, &passages, &mut vocabulary, &mut robloxs).unwrap();
         Index {
             db,
             passages,
             entries: HashMap::new(),
             titles: Vec::new(),
             vocabulary,
+            robloxs,
         }
     }
 
-    /// How well text 0 fits the first word of `question`, whose word is as rare as texts with it or
-    /// `both` are.
-    fn fits(index: &Index, question: &str, alone: &str, both: &str) -> [f64; 3] {
-        let rows = index.rows(question, &mut Hits::default()).unwrap();
-        let of = |word: &str| index.shares(&[word.to_string()]).unwrap();
-        let (alone, both) = (of(alone), of(both));
-        let there: HashSet<&usize> = alone
-            .by_passage
-            .keys()
-            .chain(both.by_passage.keys())
-            .collect();
-        assert!(alone.weight > 1.0 && both.weight > 1.0);
-        let weight = index.rarity(there.len());
-        assert!((rows[0].weight - weight).abs() < 1e-9, "{question}");
-        [
-            rows[0].by_passage[&0].rank,
-            both.by_passage[&0].rank * weight,
-            both.weight,
-        ]
-    }
-
-    /// `Barrel head` most likely is `barrelhead`, and so is `lock-in` a `lockin`: what has that fits
-    /// as well as it can. `Lock in` can be two words.
+    /// A text with the two words as one fits, but not better for that being the rarer word. The word
+    /// counts by how many texts have it either way.
     #[test]
-    fn two_words_that_are_written_as_one_are_that_word() {
-        let heads = [
+    fn words_written_as_one_do_not_count_more_for_being_rare() {
+        let texts = [
             "A barrelhead dries.",
             "A barrelhead leaks.",
             "One barrelhead.",
+            "The barrel is here.",
+            "A barrel leaks.",
         ];
-        let barrels = ["The barrel is here.", "A barrel leaks."];
-        let of_barrels = index(&[&heads[..], &barrels[..]].concat(), 60);
-        let locks = [
-            "A lockin holds.",
-            "A lockin leaks.",
-            "One lockin.",
-            "Lock it.",
-        ];
-        let of_locks = index(&locks, 60);
-        for (index, question, alone, both, is_one) in [
-            (&of_barrels, "barrel head", "barrel", "barrelhead", true),
-            (&of_barrels, "barrel-head", "barrel", "barrelhead", true),
-            (&of_locks, "lock-in", "lock", "lockin", true),
-            (&of_locks, "lock in", "lock", "lockin", false),
-        ] {
-            let [rank, whole, weight] = fits(index, question, alone, both);
-            let wanted = if is_one { whole } else { whole / weight };
-            assert!((rank - wanted).abs() < 1e-9, "{question}: {rank}, {wanted}");
+        let index = index(&texts, 60);
+        let of = |word: &str| index.shares(&[word.to_string()]).unwrap();
+        let (barrel, one) = (of("barrel"), of("barrelhead"));
+        assert!(barrel.weight > 1.0 && one.weight > 1.0);
+        for question in ["barrel head", "barrel-head"] {
+            let rows = index.rows(question, &mut Hits::default()).unwrap();
+            let weight = index.rarity(texts.len());
+            assert!((rows[0].weight - weight).abs() < 1e-9, "{question}");
+            for (at, of) in [(0, &one), (3, &barrel)] {
+                let rank = rows[0].by_passage[&at].rank;
+                let wanted = of.by_passage[&at].rank / of.weight * weight;
+                assert!((rank - wanted).abs() < 1e-9, "{question}: {rank}, {wanted}");
+            }
         }
     }
 

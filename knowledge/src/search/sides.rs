@@ -347,6 +347,14 @@ mod tests {
             ("How do I read the mouse, not in a plugin?", &game),
             ("How do I read the mouse \u{2014} not in a plugin?", &game),
             ("How do I read the mouse (not in a plugin)?", &game),
+            ("How do I read the mouse \u{2013} not in a plugin?", &game),
+            ("How do I read the mouse; not in a plugin?", &game),
+            ("How do I read the mouse: not in a plugin?", &game),
+            ("(How do I read the mouse, not in a plugin?)", &game),
+            (
+                "\u{201c}How do I read the mouse, not in a plugin?\u{201d},",
+                &game,
+            ),
             ("How do I read the mouse, not from any plugin?", &game),
             ("How do I read the mouse, not by a plugin?", &game),
             ("How do I read the mouse, not for plugins?", &game),
@@ -432,22 +440,25 @@ mod tests {
         assert_eq!(about(published, "Care", "A plugin can."), [Side::Plugin]);
     }
 
-    /// Fetching allows a page of nothing but tiny sentences. Reading it takes a few times as long as
-    /// going through its words does, not a hundred times.
+    /// Fetching allows a page of nothing but tiny sentences. Reading it takes about twice as long as
+    /// going through its words does, and not a dozen times.
     #[test]
     fn a_text_of_tiny_sentences_takes_no_longer_than_others() {
         let text = format!("A plugin can. {}", "x. ".repeat(100_000));
         let time = |read: &dyn Fn() -> Vec<Side>| {
-            let times = (0..3).map(|_| {
-                let start = std::time::Instant::now();
-                assert!(read().len() < 2);
-                start.elapsed()
-            });
-            times.min().unwrap()
+            let start = std::time::Instant::now();
+            assert!(read().len() < 2);
+            start.elapsed()
         };
-        let one_look = time(&|| named(&text));
-        let whole = time(&|| about("Is it for my game?", "Care", &text));
-        assert!(whole < one_look * 8, "{whole:?} and {one_look:?}");
+        // On a busy machine any one look can be slow, so one good pair in ten is enough.
+        let mut tries = (0..10).map(|_| {
+            let one_look = time(&|| named(&text));
+            (
+                one_look,
+                time(&|| about("Is it for my game?", "Care", &text)),
+            )
+        });
+        assert!(tries.any(|(one_look, whole)| whole < one_look * 4));
     }
 
     #[test]
