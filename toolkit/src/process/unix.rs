@@ -12,14 +12,13 @@
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::thread;
 use std::time::Instant;
 
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use super::{GONE_WAIT, POLL, system};
+use super::{GONE_WAIT, POLL, one_at_a_time, system};
 
 /// Waits for the pipe to close, or for `$1` seconds, and then kills its own group. It ignores the
 /// polite signals, so a program that sends one to its group doesn't lose its guard.
@@ -82,16 +81,13 @@ fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
 }
 
 impl Group {
-    /// Starts the guard, then `command` in its group.
-    pub(super) fn start(mut command: Command, ends: Instant) -> io::Result<Self> {
-        // On macOS a new pipe can be inherited by a program another thread starts at that moment,
-        // which would keep a guard's pipe open. One start at a time keeps that from happening
-        // between two tools; each guard's own time limit covers the rest.
-        static STARTS: Mutex<()> = Mutex::new(());
-        let _one = STARTS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    /// Starts the guard, then `command` in its group. Nothing else may be started meanwhile, or it
+    /// could keep a guard's pipe open; each guard's own time limit is there in case it does.
+    pub(super) fn start(command: Command, ends: Instant) -> io::Result<Self> {
+        one_at_a_time(|| Self::start_now(command, ends))
+    }
 
+    fn start_now(mut command: Command, ends: Instant) -> io::Result<Self> {
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs() + 1 + GUARD_LATER;
         let seconds = seconds.to_string();
         let mut guard = start_guard(GUARD, &[&seconds])?;

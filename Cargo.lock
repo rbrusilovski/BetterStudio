@@ -67,6 +67,7 @@ version = "0.0.0"
 dependencies = [
  "betterstudio-adapter-filesystem",
  "betterstudio-protocol",
+ "betterstudio-toolkit",
  "serde",
  "serde_json",
  "tempfile",

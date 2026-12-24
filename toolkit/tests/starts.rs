@@ -77,11 +77,12 @@ fn a_tool_gets_nothing_that_another_start_is_just_opening() {
     assert_eq!(got, alone, "it got the other one's file");
 }
 
-/// The real thing, on macOS: without turns some 4 in 100 programs got another one's pipe.
+/// The real thing, on macOS: without turns, 1 of 3,640 programs got another one's pipe on GitHub's Mac.
+/// It takes this many to see it nearly every time.
 #[test]
 fn programs_started_side_by_side_get_nothing_of_each_other() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let ways: [(fn() -> usize, usize); 2] = [(open_in_a_server, 60), (open_in_a_tool, 10)];
+    let ways: [(fn() -> usize, usize); 2] = [(open_in_a_server, 300), (open_in_a_tool, 10)];
     let ways = ways.map(|(open, times)| (open, times, open()));
     let got: usize = thread::scope(|scope| {
         let threads: Vec<_> = (0..16)
@@ -92,5 +93,5 @@ fn programs_started_side_by_side_get_nothing_of_each_other() {
             .collect();
         threads.into_iter().map(|all| all.join().unwrap()).sum()
     });
-    assert_eq!(got, 0, "of 760 programs that got another one's files");
+    assert_eq!(got, 0, "of 3,640 programs that got another one's files");
 }

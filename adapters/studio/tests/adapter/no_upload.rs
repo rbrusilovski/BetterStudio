@@ -536,6 +536,40 @@ fn the_one_program_that_reaches_the_web_only_downloads() {
     );
 }
 
+/// Where a program is started without taking a turn in `process::one_at_a_time`, and why it can't
+/// keep another one's files: on macOS, one that another thread starts at the same moment could.
+const WITHOUT_A_TURN: [(&str, &str); 6] = [
+    ("core/src/paths.rs", "a test's, for Windows"),
+    (
+        "knowledge/src/download.rs",
+        "`betterstudio knowledge` starts one program after the other, from one thread",
+    ),
+    ("sdk/cli/src/knowledge.rs", "the same command"),
+    (
+        "toolkit/src/process/unix.rs",
+        "one turn for the program and its two guards together",
+    ),
+    (
+        "toolkit/src/process/windows.rs",
+        "on Windows the standard library sees to it",
+    ),
+    (
+        "verification/src/store.rs",
+        "a test's, for what a stop leaves",
+    ),
+];
+
+#[test]
+fn every_program_takes_its_turn_to_start() {
+    let starts = |code: &str| code.matches(".spawn()").count() + code.matches(".output()").count();
+    let without: Vec<String> = (rust_files().into_iter())
+        .filter(|(_, code)| starts(code) > code.matches("one_at_a_time(||").count())
+        .map(|(path, _)| path)
+        .collect();
+    let known = WITHOUT_A_TURN.map(|(path, _)| path.to_string());
+    assert_eq!(without, known, "let it take a turn, or say why it needn't");
+}
+
 /// Whether `code` has `name` as a whole word.
 fn has_word(code: &str, name: &str) -> bool {
     code.split(|c: char| !c.is_alphanumeric() && c != '_')

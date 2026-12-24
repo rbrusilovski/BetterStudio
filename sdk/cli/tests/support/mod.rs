@@ -19,6 +19,7 @@ use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::channel::ADDRESS_ENV;
 use betterstudio_protocol::{AccessLevel, OperationResult, StudioChoice};
 use betterstudio_toolkit::blender::{choice_file, write_choice};
+use betterstudio_toolkit::process::one_at_a_time;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -199,20 +200,12 @@ impl Env {
     }
 }
 
-/// Starts `command` while no other test thread is starting a process.
-///
-/// On macOS the standard library makes a child's pipes with `pipe()` and only then marks them
-/// close-on-exec, so a process another thread starts in between inherits this child's stdout.
-/// An auto-started daemon then holds it open, and [`Run::wait`]'s inherited-pipe check fails for
-/// a reason that isn't the CLI's (seen in `daemon_two_concurrent_starts_end_with_exactly_one_daemon`
-/// on macOS CI). Starting one process at a time closes that window; the processes still run at
-/// the same time.
+/// Starts `command` while no other test thread is starting a process: on macOS an auto-started daemon
+/// could otherwise hold this child's stdout open, and [`Run::wait`]'s inherited-pipe check would fail
+/// for a reason that isn't the CLI's (seen in
+/// `daemon_two_concurrent_starts_end_with_exactly_one_daemon` on macOS CI).
 pub fn spawn_one_at_a_time(command: &mut Command) -> std::io::Result<Child> {
-    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = SPAWN
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    command.spawn()
+    one_at_a_time(|| command.spawn())
 }
 
 /// A `betterstudio` run that is still going. Dropping it kills it.
@@ -533,10 +526,8 @@ impl Env {
         }
         // The test's own variables: a throwaway daemon address, and the fake Studio.
         command.envs(self.vars());
-        let (transport, _) = rmcp::transport::TokioChildProcess::builder(command)
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("betterstudio mcp starts");
+        let server = rmcp::transport::TokioChildProcess::builder(command).stderr(Stdio::null());
+        let (transport, _) = one_at_a_time(|| server.spawn()).expect("betterstudio mcp starts");
         let pid = transport.id().expect("a process ID");
         let client = ClientConfig::new(
             ClientCapabilities::default(),

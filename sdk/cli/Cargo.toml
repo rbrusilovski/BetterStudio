@@ -26,6 +26,7 @@ betterstudio-sdk = { path = ".." }
 betterstudio-skill-package = { path = "../../toolkit/skill-package" }
 betterstudio-skill-store = { path = "../../toolkit/skill-store" }
 # Where the person's choice of Blender is kept, and how a Blender says its version (`blender use`).
+# Also starts the daemon while no other program is being started.
 betterstudio-toolkit = { path = "../../toolkit" }
 clap.workspace = true
 # `betterstudio mcp` (decision 0008 rule 12): an MCP server over stdio only. No `macros`: the tools

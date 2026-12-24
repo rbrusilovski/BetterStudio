@@ -18,6 +18,8 @@ use std::io::{self, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, OnceLock};
+#[cfg(unix)]
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,6 +59,11 @@ pub use memory::{Over, shared_bytes};
 /// `opens` holds everyone else up, so it must not wait for the program it starts, nor come here again.
 /// On Windows it just runs: the standard library sees to it there.
 pub fn one_at_a_time<T>(opens: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    let _turn = {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    };
     opens()
 }
 
@@ -126,7 +133,7 @@ pub enum Ended {
     TooMuchMemory(Over),
     /// It ran, but how it ended or all it wrote to stdout couldn't be learned, so there is no
     /// result to rely on. Something that isn't in its group holds its stdout open: a program that
-    /// left the group or, rarely on macOS, one this process started elsewhere at the same instant.
+    /// left the group or, on macOS, one that this process started without [its turn](one_at_a_time).
     Lost,
 }
 

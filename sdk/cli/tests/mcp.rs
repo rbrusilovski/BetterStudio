@@ -198,14 +198,14 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_betterstudio"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
+    command
         .args(["mcp", "--json", "--project", &arg(project.path())])
         .envs(env.vars())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let mut child = spawn_one_at_a_time(&mut command).unwrap();
     let messages = [
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
@@ -459,14 +459,14 @@ fn stops_within(messages: &[Value], time: Duration) {
     let env = Env::new();
     let project = connected_project();
     let _lock = hold_start_lock(&env);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_betterstudio"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
+    command
         .args(["mcp", "--project", &arg(project.path())])
         .envs(env.vars())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    let mut child = spawn_one_at_a_time(&mut command).unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {},

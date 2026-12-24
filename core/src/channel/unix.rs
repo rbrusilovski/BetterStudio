@@ -18,11 +18,13 @@
 //!   daemon bound.
 
 use std::fs::{self, File, TryLockError};
+use std::future::poll_fn;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use betterstudio_toolkit::process::one_at_a_time;
 use tokio::net::{UnixListener, UnixStream};
 
 use super::{BindError, peer_allowed};
@@ -53,9 +55,9 @@ pub struct Listener {
     own_uid: u32,
     /// The socket file's device and inode, so only this daemon's file is removed.
     identity: (u64, u64),
-    /// The lock file, locked for as long as this listener lives. Dropped after the socket file
-    /// is removed. The file itself stays: removing it would let two daemons lock two files.
-    _lock: File,
+    /// The lock file, locked for as long as this listener lives. Let go of after the socket
+    /// file is removed. The file itself stays: removing it would let two daemons lock two files.
+    lock: File,
 }
 
 impl Listener {
@@ -138,7 +140,7 @@ impl Listener {
             path: path.to_path_buf(),
             own_uid,
             identity: (meta.dev(), meta.ino()),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -148,7 +150,8 @@ impl Listener {
         let Some(inner) = &self.inner else {
             return std::future::pending().await;
         };
-        let (stream, _) = inner.accept().await?;
+        // macOS can't take a connection that is closed to other programs from the start.
+        let (stream, _) = poll_fn(|cx| one_at_a_time(|| inner.poll_accept(cx))).await?;
         match stream.peer_cred() {
             Ok(cred) if peer_allowed(&self.own_uid, &cred.uid()) => Ok(Some(stream)),
             // Dropping the stream closes it without a word.
@@ -176,6 +179,9 @@ impl Drop for Listener {
         {
             let _ = fs::remove_file(&self.path);
         }
+        // Closing the lock file isn't enough: a program that another thread is starting right now
+        // holds a copy of it for a moment, and with it the lock.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -461,6 +467,37 @@ mod tests {
         drop(held);
         let listener = Listener::bind(&path).await.unwrap();
         drop(listener);
+    }
+
+    /// A program that another thread is starting holds a copy of the lock file until it runs.
+    #[tokio::test]
+    async fn a_copy_of_the_lock_file_doesnt_hold_the_address() {
+        let base = short_dir();
+        let path = base.path().join("d").join("s.sock");
+        let first = Listener::bind(&path).await.unwrap();
+        let copy = first.lock.try_clone().unwrap();
+        drop(first);
+        let second = Listener::bind(&path).await;
+        drop(second.expect("the first let go of its lock"));
+        drop(copy);
+    }
+
+    /// On macOS a program that starts just then would keep the connection.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_connection_is_taken_while_a_program_starts() {
+        let base = short_dir();
+        let path = base.path().join("d").join("s.sock");
+        let mut listener = Listener::bind(&path).await.unwrap();
+        let taking = tokio::task::spawn_blocking(move || {
+            one_at_a_time(|| {
+                let _client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+                let taking = tokio::spawn(async move { listener.accept().await });
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!taking.is_finished(), "it was taken during a start");
+                taking
+            })
+        });
+        assert!(taking.await.unwrap().await.unwrap().unwrap().is_some());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

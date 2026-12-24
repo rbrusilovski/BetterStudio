@@ -16,6 +16,7 @@ use betterstudio_protocol::{AccessLevel, ErrorCode, SideEffects, Status};
 use betterstudio_sdk::client::{Client, ClientError, Connection, DEFAULT_TIMEOUT, default_address};
 use betterstudio_sdk::frontdoor::reports::{DaemonCommand, DaemonOutcome, DaemonReport};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, hello_for, open_control, session_error};
+use betterstudio_toolkit::process::one_at_a_time;
 use serde_json::json;
 
 use crate::output::{Output, client_name};
@@ -314,8 +315,7 @@ fn spawn_daemon(log: &Path) -> Result<Child, FrontDoorError> {
         .stdout(Stdio::null())
         .stderr(Stdio::from(file));
     detach(&mut command);
-    command
-        .spawn()
+    one_at_a_time(|| command.spawn())
         .map_err(|err| FrontDoorError::local(format!("couldn't start the daemon: {err}")))
 }
 
