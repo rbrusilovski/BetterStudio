@@ -23,6 +23,8 @@ use support::harness::{Harness, Options, STUDIO};
 use tempfile::TempDir;
 
 const FILE: &str = "props/crate.glb";
+/// The template that runs before the steps are given, and again to look for the import.
+const LOOK: &str = "import_arrived";
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -826,6 +828,74 @@ fn a_yes_that_was_taken_back_never_counts_again() {
     }
     s.say_yes();
     assert_eq!(s.answer()["result"], "waiting_for_person");
+}
+
+/// The yes ends while a call waits for Studio. No steps are given then, the first time or later, also if
+/// the copy is back at once.
+#[test]
+fn a_yes_that_ends_during_a_call_gives_no_steps() {
+    for steps_first in [false, true] {
+        for (taken_back, put_back) in [(false, false), (true, false), (true, true)] {
+            let s = Setup::new();
+            s.say_yes();
+            if steps_first {
+                assert_eq!(s.answer()["result"], "waiting_for_person");
+            }
+            let (spot, copy) = (s.spot(), s.copy());
+            s.studio
+                .before_does(LOOK, 1 + usize::from(steps_first), move || {
+                    if taken_back {
+                        assert!(spot.take_back().unwrap());
+                    } else {
+                        std::fs::remove_file(&copy).unwrap();
+                    }
+                    if put_back {
+                        std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+                    }
+                });
+            let reason = refused(&s.run()).1;
+            assert!(["yes_ended", "yes_changed"].contains(&&*reason), "{reason}");
+            assert_eq!(refused(&s.run()).1, "yes_ended");
+            assert_eq!(s.heard().is_empty(), !steps_first && taken_back);
+        }
+    }
+}
+
+/// What a check saw is kept, also if the yes ended or was replaced during that very check.
+#[test]
+fn a_sighting_isnt_lost_when_the_yes_ends_meanwhile() {
+    for new_yes in [false, true] {
+        for (name, told) in [
+            (None, "the whole file was seen"),
+            (Some("Scene"), "could be that import"),
+        ] {
+            let s = Setup::new();
+            s.say_yes();
+            s.answer();
+            let body = pieces(&model("multi_material_prop"), 100);
+            let name = name.map_or_else(|| s.name(), String::from);
+            s.studio.person::<()>(&import(&name, &body));
+            let spot = s.spot();
+            s.studio.before_does(LOOK, 2, move || {
+                if new_yes {
+                    let model = Model::read(&fixture("multi_material_prop")).unwrap();
+                    spot.give(FILE, &model).unwrap();
+                } else {
+                    assert!(spot.take_back().unwrap());
+                }
+            });
+            s.run();
+            let heard = s.heard();
+            assert_eq!(heard.len(), 2, "{heard:?}");
+            assert!(heard[1].contains(told), "{heard:?}");
+            // The one that ended stays ended, and the new one isn't used up.
+            if new_yes {
+                assert_eq!(s.answer()["result"], "waiting_for_person");
+            } else {
+                assert_eq!(refused(&s.run()).1, "yes_ended");
+            }
+        }
+    }
 }
 
 /// The copy is found gone also when the file in the project has changed too.

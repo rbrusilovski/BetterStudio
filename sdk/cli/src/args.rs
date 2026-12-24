@@ -459,7 +459,9 @@ pub struct ApproveUploadArgs {
     /// The .glb file, in the project.
     pub file: String,
     /// Take back the yes you gave this file before, instead of giving one. It never counts again. What
-    /// BetterStudio knows of earlier imports is kept.
+    /// BetterStudio knows of earlier imports is kept. Name the file as it was when you said yes, in the
+    /// same project folder. If you pressed Import, let your agent check what arrived first: afterwards
+    /// it can't.
     #[arg(long)]
     pub take_back: bool,
     #[command(flatten)]

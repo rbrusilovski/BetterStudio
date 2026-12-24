@@ -9,9 +9,10 @@ use betterstudio_core::ops::asset::unreadable;
 use betterstudio_core::ops::by_hand::can_import;
 use betterstudio_core::ops::by_hand::steps::{ACCOUNT, GUIDE};
 use betterstudio_core::ops::by_hand::yes::{Model, Yes, Yeses, shown_time};
+use betterstudio_core::paths::display_path;
 use betterstudio_core::project::Project;
-use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::time::rfc3339;
+use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, project_folder};
 
 use crate::args::ApproveUploadArgs;
@@ -36,12 +37,30 @@ fn no_yes(message: &str) -> FrontDoorError {
     }
 }
 
+/// What went wrong, for the person who wanted their yes to end.
+fn not_taken_back(what: &str, err: OperationError) -> FrontDoorError {
+    let mut failed = failure(err);
+    failed.message = match failed.code {
+        // Meant for an agent, so in other words.
+        ErrorCode::ApprovalRequired => format!(
+            "nothing was taken back for {what}: what was noted about its yes is damaged, or from another \
+             version of BetterStudio. To be sure that no yes for this file counts, say yes to it again, \
+             which replaces what was noted, and take that yes back"
+        ),
+        _ => format!(
+            "nothing was taken back for {what}, so a yes for it may still count: {}",
+            failed.message
+        ),
+    };
+    failed
+}
+
 fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     if !person_is_here(out) {
         return Err(no_yes(
-            "only a person can say yes to an upload, after seeing what it is, or take a yes back: ask them to run this \
-             command in a terminal, without --json and without sending what it says to a file. No \
-             agent may answer for them",
+            "only a person can say yes to an upload, after seeing what it is, or take a yes back: ask them \
+             to run this command in a terminal, without --json and without sending what it says to a \
+             file. No agent may answer for them",
         ));
     }
     let project = Project::open(&project_folder(args.project.project.as_deref())?);
@@ -50,15 +69,29 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     let path = path.map_err(|err| failure(err.to_operation_error()))?;
     let spot = Yeses::in_home().spot(&project, &path).map_err(failure)?;
     if args.take_back {
-        let taken = spot.take_back().map_err(failure)?;
-        out.human(match taken {
-            true => {
-                "Your yes for this file is taken back, and never counts again. What BetterStudio knows of \
+        // As it was found: a link in the project leads to another file's yes.
+        let file = match path.root_index() {
+            0 => path.relative_string(),
+            _ => project.roots().spelled(&path),
+        };
+        let what = format!(
+            "{file:?} in the project folder {:?}",
+            display_path(project.folder())
+        );
+        out.human(&match spot.take_back() {
+            Ok(true) => format!(
+                "Your yes for {what} is taken back, and never counts again. What BetterStudio knows of \
                  earlier imports is kept. If you pressed Import already, that upload stays on Roblox, and \
                  BetterStudio can't check any more what arrived. If the file is still open in Studio's \
                  import window, close it and clear the panel Import Queue."
-            }
-            false => "There is no yes for this file that could still be used, so nothing changed.",
+            ),
+            Ok(false) => format!(
+                "BetterStudio knows of no yes for {what} that could still be used, so nothing changed. A \
+                 yes that you gave under another name or in another project folder still counts. If the \
+                 file or the folder was renamed or moved, use the name and the folder from when you said \
+                 yes."
+            ),
+            Err(err) => return Err(not_taken_back(&what, err)),
         });
         return Ok(());
     }
@@ -122,12 +155,20 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     }
     let question = "# To say yes, type {number}. Anything else changes nothing: ";
     if !types_the_number(question)? {
-        return Err(no_yes(match &earlier {
+        // It may have changed while the question was open.
+        return Err(no_yes(match spot.find() {
             Ok(None) => "that wasn't the number, so there is no yes",
-            Ok(Some(yes)) if yes.is_open() && !matches!(spot.model(yes), Ok(None)) => {
-                "that wasn't the number, so nothing changed. The yes you gave this file before can still \
-                 be used. To take it back, run this command again with --take-back"
-            }
+            Ok(Some(yes)) if yes.is_open() => match spot.model(&yes) {
+                Ok(None) => {
+                    "that wasn't the number, so there is no new yes. The copy of the file for the yes you \
+                     gave before is gone, so that yes has ended now"
+                }
+                _ => {
+                    "that wasn't the number, so there is no new yes. The yes you gave this file before \
+                     wasn't taken back, and may still be used. To take it back, run this command again \
+                     with --take-back"
+                }
+            },
             _ => "that wasn't the number, so there is no new yes, and nothing changed",
         }));
     }

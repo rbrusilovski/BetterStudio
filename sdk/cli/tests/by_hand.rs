@@ -134,20 +134,21 @@ fn a_read_only_agent_is_told_what_to_ask_and_gets_no_step() {
 /// what is typed.
 #[cfg(target_os = "linux")]
 fn at_a_terminal(world: &World, answer: impl Fn(&str) -> String) -> (Option<i32>, String) {
-    at_a_terminal_with(world, "", answer)
+    at_a_terminal_for(world, FILE, "", answer)
 }
 
-/// The same, with one more option.
+/// The same for another file, with one more option.
 #[cfg(target_os = "linux")]
-fn at_a_terminal_with(
+fn at_a_terminal_for(
     world: &World,
+    file: &str,
     option: &str,
     answer: impl Fn(&str) -> String,
 ) -> (Option<i32>, String) {
     use std::io::{Read, Write};
 
     let command = format!(
-        "'{}' asset approve-upload '{FILE}' {option} --project '{}'",
+        "'{}' asset approve-upload '{file}' {option} --project '{}'",
         env!("CARGO_BIN_EXE_betterstudio"),
         arg(world.project.path())
     );
@@ -231,7 +232,7 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     let (code, said) = at_a_terminal(&world, |_| "n".into());
     assert_eq!(code, Some(5));
     assert!(
-        said.contains("before can still be used") && !said.contains("NOTE"),
+        said.contains("before wasn't taken back") && !said.contains("NOTE"),
         "{said}"
     );
     assert!(
@@ -311,7 +312,7 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         assert_eq!(said.lines().nth(top - 1), Some(""), "{said}");
         // It can still be used until the import was seen whole.
         let can_be_used = whole != Some(true);
-        assert_eq!(said.contains("can still be used"), can_be_used, "{said}");
+        assert_eq!(said.contains("may still be used"), can_be_used, "{said}");
         assert_eq!(
             world.spot().find().unwrap().as_ref(),
             Some(&used),
@@ -328,10 +329,10 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
 fn a_person_takes_a_yes_back() {
     let world = World::new();
     let daemon = Foreground::start(&world.env);
-    let take_back = || at_a_terminal_with(&world, "--take-back", |_| String::new());
+    let take_back = || at_a_terminal_for(&world, FILE, "--take-back", |_| String::new());
     let (code, said) = take_back();
     assert_eq!(code, Some(0), "{said}");
-    assert!(said.contains("nothing changed"), "{said}");
+    assert!(said.contains("so nothing changed"), "{said}");
     assert!(!world.imports().exists());
 
     at_a_terminal(&world, the_number);
@@ -348,7 +349,60 @@ fn a_person_takes_a_yes_back() {
     world.put("multi_material_prop");
     assert!(world.is_refused());
     let (_, said) = at_a_terminal(&world, |_| "n".into());
-    assert!(!said.contains("can still be used"), "{said}");
+    assert!(!said.contains("may still be used"), "{said}");
+
+    // A wrong number that finds the copy gone ends the yes, and says so.
+    at_a_terminal(&world, the_number);
+    let yes = world.spot().find().unwrap().unwrap();
+    let copy = world.spot().shown(&yes);
+    let copy = world.home.path().join(copy.trim_start_matches("~/"));
+    std::fs::remove_file(&copy).unwrap();
+    let (_, said) = at_a_terminal(&world, |_| "n".into());
+    assert!(said.contains("has ended now"), "{said}");
+    assert!(!said.contains("nothing changed"), "{said}");
+    world.put("multi_material_prop");
+    std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+    assert!(world.is_refused());
+
+    // With a damaged note, nothing is taken back, and the person hears what to do.
+    let note = copy.with_file_name("yes.json");
+    std::fs::write(note, "{").unwrap();
+    let (code, said) = take_back();
+    assert_eq!(code, Some(5), "{said}");
+    assert!(said.contains("nothing was taken back"), "{said}");
+    assert!(said.contains("say yes to it again"), "{said}");
+    daemon.stop();
+}
+
+/// It says which file it looked at. "Nothing found" is no proof for a file with another name.
+#[cfg(target_os = "linux")]
+#[test]
+fn taking_back_names_the_file_and_the_project() {
+    let world = World::new();
+    let daemon = Foreground::start(&world.env);
+    at_a_terminal(&world, the_number);
+    let props = world.project.path().join("props");
+    let project = std::fs::canonicalize(world.project.path()).unwrap();
+    let project = format!("in the project folder {:?}", project.display().to_string());
+    let take_back = |file: &str| at_a_terminal_for(&world, file, "--take-back", |_| String::new());
+
+    let (code, said) = take_back("props/crat.glb");
+    assert_eq!(code, Some(0), "{said}");
+    for part in [
+        "no yes for \"props/crat.glb\"",
+        &project,
+        "another name or in another project folder still counts",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!world.is_refused());
+
+    // A link leads to another file's yes, so that one is named.
+    std::os::unix::fs::symlink("crate.glb", props.join("link.glb")).unwrap();
+    let (_, said) = take_back("props/link.glb");
+    assert!(said.contains("Your yes for \"props/crate.glb\""), "{said}");
+    assert!(said.contains(&project), "{said}");
+    assert!(world.is_refused());
     daemon.stop();
 }
 
