@@ -74,10 +74,11 @@ const ALL_OF_THEM: &str = "S-1-15-2-2";
 /// (WINSTA_READATTRIBUTES).
 const MAKE_AND_NAME: u32 = 0x0008 | 0x0002;
 
-/// What Blender may do with the station: read who may use it (READ_CONTROL) and share short texts, by a number
-/// that Windows gives each (WINSTA_ACCESSGLOBALATOMS). Measured with 5.2.5: without either one, Windows ends it
-/// before it starts, and it needs no other. So not the clipboard, which every run could read.
-const STATION: &str = "0x20020";
+/// What Blender may do with the station: read who may use it (READ_CONTROL), share short texts, by a number that
+/// Windows gives each (WINSTA_ACCESSGLOBALATOMS), and read its name (WINSTA_READATTRIBUTES). Measured with
+/// 5.2.5: without either of the first two, Windows ends it before it starts; without the third, it takes 0.9
+/// seconds longer; no other made a difference. So not the clipboard, which every run could read.
+const STATION: &str = "0x20022";
 
 /// PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT, which makes it a less privileged one.
 const LESS_PRIVILEGED: u32 = 1;
