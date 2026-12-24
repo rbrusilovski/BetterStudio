@@ -19,8 +19,8 @@ cargo test -p betterstudio-adapter-studio --locked --test live_rig -- --ignored 
 
 | Test | You do | It passes when |
 |---|---|---|
-| `live_rig_during_a_playtest` | Press Play when `NEEDS YOU` says so, and Stop when it says you can | All 20 are read as they are in the edited place |
-| `live_rig_matches_the_expected_files` | Nothing | All 20 match their files in `fixtures/rigs/` |
+| `live_rig_during_a_playtest` | Press Play when `NEEDS YOU` says so, and Stop when it says you can | All 19 are read as they are in the edited place |
+| `live_rig_matches_the_expected_files` | Nothing | All 19 match their files in `fixtures/rigs/` |
 
 Expected: `2 passed; 0 failed`.
 
@@ -50,7 +50,7 @@ The test rigs are ours, so they can't show a mistake in how we think Roblox buil
    betterstudio tool run rig.inspect --input "@rig.json" --json
    ```
 
-Rig Generator is in Studio's Avatar tab. It calls every rig `Rig`, so rename each one in the Explorer as the row says, or two have the same path and the tool refuses it (`ambiguous_path`).
+To insert a rig, click `Character` in Studio's Avatar tab. It can give every rig the same name, so rename each one in the Explorer as the row says, or two have the same path and the tool refuses it (`ambiguous_path`).
 
 | # | Do this | `path` | Expect in `output.answer` |
 |---|---|---|---|

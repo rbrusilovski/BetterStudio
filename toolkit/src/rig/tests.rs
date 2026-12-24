@@ -44,9 +44,25 @@ fn each_broken_rig_has_its_fault_and_no_other() {
         assert!(rig.faults.iter().any(|f| json!(f.kind) == json!(name)));
         assert!(rig.faults.iter().all(|f| !f.message.is_empty()));
     }
-    // There is one for every fault.
+    // There is one for every fault, except the one that the next test makes.
     let all = schemars::schema_for!(FaultKind).to_value();
-    assert_eq!(all["oneOf"].as_array().unwrap().len(), rigs.len());
+    let mut without = all["oneOf"].as_array().unwrap().clone();
+    without.retain(|kind| !rigs.contains_key(kind["const"].as_str().unwrap()));
+    assert_eq!(without.len(), 1, "{without:?}");
+    assert_eq!(without[0]["const"], "bone_misplaced");
+}
+
+/// Real Studio stops a script that puts a bone in a folder (seen 2026-12-23), so no test rig has one.
+/// A saved place may still hold one; nobody has seen that.
+#[test]
+fn a_bone_in_a_folder_is_misplaced() {
+    let folder = json!({ "name": "Bones", "class": "Folder", "parent": 3 });
+    let bone = json!({ "name": "Finger", "class": "Bone", "kind": "bone", "parent": 5 });
+    let rig = two(vec![folder, bone]);
+    let fault =
+        json!([{ "kind": "bone_misplaced", "joints": ["Finger"], "at": ["B.Bones.Finger"] }]);
+    assert_eq!(differences(&json!(rig), &fault), [""; 0]);
+    assert!(!rig.faults[0].message.is_empty());
 }
 
 #[test]
