@@ -1,8 +1,9 @@
 //! What a person has to click to import a file. The names are those of Studio 0.751.0.7511598 on macOS,
 //! where the steps were followed up to "press Import" on 2026-12-23
-//! (`docs/survey/2E-local-build/import-window.md`). Some words were changed because of that, and an agent
-//! followed those on 2026-12-24, up to the same step. Nobody has done the later ones in real Studio, nor
-//! any of them on Windows (`adapters/studio/tests/LIVE.md`).
+//! (`docs/survey/2E-local-build/import-window.md`). Some words were changed because of that. On 2026-12-24
+//! all of them were done once on a Mac, and the file arrived whole: an agent did steps 4 to 8, because the
+//! person asked it to, and the person pressed Import. Step 1's first two sentences are newer. Nobody has
+//! followed steps 4 to 8 alone, nor done any of them on Windows (`adapters/studio/tests/LIVE.md`).
 
 use std::borrow::Cow;
 
@@ -139,7 +140,7 @@ pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
     };
     let steps = [
         format!(
-            "You typed a number in your own terminal to say yes to this file, and the SHA-256 shown there began with {}. If you didn't, or it was another, stop here. Now do check 1 under \"Before you press Import\" on this page, whose address your own terminal showed too: {GUIDE}",
+            "There are 11 steps, and you may get a few at a time. Studio's import window, which the settings are for, opens only at step 5. You typed a number in your own terminal to say yes to this file, and the SHA-256 shown there began with {}. If you didn't, or it was another, stop here. Now do check 1 under \"Before you press Import\" on this page, whose address your own terminal showed too: {GUIDE}",
             &sha256[..12]
         ),
         format!(

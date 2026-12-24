@@ -248,6 +248,20 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
     assert!(name.starts_with("crate-bs") && file["model_name"] == name.as_str());
     assert!(import_this.ends_with(&format!("{name}.glb")) && import_this.contains("imports"));
     assert!(!import_this.contains(&s.home.path().display().to_string()));
+    // What the first step and the summary say about the steps is true of them.
+    let all = first["steps"].as_array().unwrap();
+    let step = |n: usize| all[n - 1].as_str().unwrap();
+    assert_eq!(all.len(), 11);
+    assert!(step(1).contains("There are 11 steps") && step(1).contains("opens only at step 5"));
+    assert!(step(5).contains("press Open") && step(6).contains("Studio shows a window"));
+    assert!(step(7).contains("everything in `settings`"));
+    assert!(
+        step(9).contains("press Import, once") && step(10).contains("don't press Import again")
+    );
+    let pass_on = "1 to 3, then 4 to 6, then 7 and 8 with all the `settings`, then 9 to 11. Pass on \
+                   every step and setting word for word, and leave none out.";
+    let summary = first["summary"].as_str().unwrap();
+    assert!(summary.contains(pass_on) && summary.contains("Don't do the steps yourself"));
     let steps = first["steps"].to_string();
     for said in [
         "File menu",
@@ -286,6 +300,7 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
     assert_eq!(later["steps"], first["steps"]);
     let summary = later["summary"].as_str().unwrap();
     assert!(summary.contains("doesn't show that nothing was uploaded"));
+    assert!(summary.contains(pass_on));
 
     s.import("multi_material_prop", 100);
     let done = s.answer();
