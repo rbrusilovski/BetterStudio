@@ -89,12 +89,12 @@ pub enum Sides {
 
 impl Sides {
     /// Two searches to compare. Only what is behind the lookup may differ, so the model must see
-    /// the same tools on both sides.
+    /// the same tools on both sides, and each side must ask a daemon of its own.
     pub fn two(first: Lookup, second: Lookup) -> Result<Self, String> {
         if first.tools != second.tools {
             return Err("both lookups must have the same tools".to_owned());
         }
-        if first.config == second.config {
+        if first.config_json() == second.config_json() {
             return Err(
                 "both lookups have the same configuration, so there is nothing to compare"
                     .to_owned(),
@@ -104,6 +104,13 @@ impl Sides {
             return Err(
                 "give the two configuration files different names: the report calls each side by \
                  its file's name"
+                    .to_owned(),
+            );
+        }
+        if first.daemon()? == second.daemon()? {
+            return Err(
+                "both configurations name the same BETTERSTUDIO_DAEMON_ADDR, so both sides would \
+                 get the same search; give each one its own"
                     .to_owned(),
             );
         }
@@ -704,6 +711,8 @@ impl RunFolder {
                 question,
             }));
         }
+        // Mixed in time, as the full runs are.
+        out.sort_by_key(|i| set.questions.iter().position(|q| q.id == i.question.id));
         Ok(out)
     }
 

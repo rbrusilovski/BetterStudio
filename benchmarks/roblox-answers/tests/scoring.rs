@@ -55,12 +55,28 @@ fn lookup() -> Lookup {
 
 /// Two searches behind the same tools.
 fn two() -> Sides {
-    let second = Lookup {
-        name: "other".to_owned(),
-        config: r#"{"mcpServers":{"look":{"command":"other"}}}"#.to_owned(),
-        ..lookup()
+    let first = with_daemon("look", &address("one"));
+    Sides::two(first, with_daemon("other", &address("two"))).unwrap()
+}
+
+/// An address for a daemon that nobody starts.
+fn address(name: &str) -> String {
+    let folder = if cfg!(windows) {
+        r"\\.\pipe\"
+    } else {
+        "/nowhere/"
     };
-    Sides::two(lookup(), second).unwrap()
+    format!("{folder}{name}")
+}
+
+fn with_daemon(name: &str, address: &str) -> Lookup {
+    let env = json!({"BETTERSTUDIO_DAEMON_ADDR": address});
+    let config = json!({"mcpServers": {"look": {"command": name, "env": env}}});
+    Lookup {
+        name: name.to_owned(),
+        config: config.to_string(),
+        ..lookup()
+    }
 }
 
 fn both() -> Sides {
@@ -708,10 +724,86 @@ fn two_searches_that_cant_be_compared_are_refused() {
     assert_eq!(other(&|_| {}), None);
     let tools = other(&|l| l.tools = vec!["mcp__look__other".to_owned()]);
     assert!(tools.unwrap().contains("same tools"));
-    let config = other(&|l| l.config = lookup().config);
+    // Spaces and the order of keys are no difference.
+    let first = with_daemon("look", &address("one"));
+    let config = other(&|l| {
+        let value: Value = serde_json::from_str(&first.config).unwrap();
+        let server = &value["mcpServers"]["look"];
+        let (command, env) = (&server["command"], &server["env"]);
+        l.config =
+            format!(r#"{{ "mcpServers": {{"look": {{"env": {env}, "command": {command}}}}} }}"#);
+        assert_ne!(l.config, first.config);
+    });
     assert!(config.unwrap().contains("same configuration"));
     let name = other(&|l| l.name = lookup().name);
     assert!(name.unwrap().contains("different names"));
+
+    // Without a daemon each, both sides would get the search of the one that runs.
+    let none = other(&|l| l.config = r#"{"mcpServers":{"look":{"command":"other"}}}"#.to_owned());
+    assert!(none.unwrap().contains("BETTERSTUDIO_DAEMON_ADDR"));
+    for unclear in [
+        "",
+        "d.sock",
+        "${HOME}/d.sock",
+        &address("$X"),
+        &address("../one"),
+    ] {
+        let refused = other(&|l| l.config = with_daemon("other", unclear).config);
+        assert!(refused.unwrap().contains("a daemon each"), "{unclear}");
+    }
+    let same = |a: &str, b: &str| {
+        let refused = Sides::two(with_daemon("look", a), with_daemon("other", b)).err();
+        refused.is_some_and(|why| why.contains("name the same"))
+    };
+    assert!(same(&address("one"), &address("ONE")));
+    assert!(!same(&address("one"), &address("two")));
+    #[cfg(unix)]
+    {
+        assert!(same("/nowhere/one", "/nowhere//./one"));
+        // Through a link, also when only the folder is there.
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let at = |folder: &Path| folder.join("d.sock").to_str().unwrap().to_owned();
+        assert!(same(&at(&real), &at(&link)));
+    }
+}
+
+/// Only the call itself counts as its time, and not the wait for another one's money.
+#[test]
+fn the_time_of_a_call_leaves_out_waiting() {
+    struct SlowOnce(StandIn);
+    impl Model for SlowOnce {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(
+            &self,
+            settings: &Settings,
+            request: &Request,
+            lookup: Option<&Lookup>,
+        ) -> Result<Reply, Failed> {
+            // The others wait for the first call, because no cost is known yet.
+            if self.0.asked.lock().unwrap().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            self.0.call(settings, request, lookup)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    folder.ask(&SlowOnce(StandIn::default()), LIMITS).unwrap();
+    let results = folder.results().unwrap();
+    let mut slow = 0;
+    for question in &folder.set.set.questions {
+        for side in [Side::With, Side::Without] {
+            let seconds = results.asked(side, 1, &question.id).unwrap().seconds;
+            slow += usize::from(seconds >= 0.5);
+        }
+    }
+    assert_eq!(slow, 1);
 }
 
 /// Where sources disagree, a needed claim is marked as a side, which also counts when it is only
@@ -776,8 +868,8 @@ fn a_run_that_isnt_the_scored_one_gets_no_verdict() {
 /// One bad run of the two fails, however good the other is.
 #[test]
 fn every_run_has_to_pass() {
-    // Loses its source on question 5, in the second run with the lookup only.
-    struct Once(StandIn, AtomicUsize);
+    // Loses its source on question 5, in one run with the lookup only.
+    struct Once(StandIn, AtomicUsize, usize);
     impl Model for Once {
         fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
             1.0
@@ -792,25 +884,28 @@ fn every_run_has_to_pass() {
             let mut reply = self.0.call(settings, request, lookup)?;
             if request.prompt == "ask 5?"
                 && lookup.is_some()
-                && self.1.fetch_add(1, Ordering::Relaxed) == 1
+                && self.1.fetch_add(1, Ordering::Relaxed) == self.2
             {
                 reply.value["sources"] = json!(["https://create.roblox.com/docs/not/a/real/page"]);
             }
             Ok(reply)
         }
     }
-    let dir = tempfile::tempdir().unwrap();
-    let folder = full_folder(dir.path(), 2);
-    let model = Once(StandIn::default(), AtomicUsize::new(0));
-    let one_by_one = Limits { jobs: 1, ..LIMITS };
-    folder.ask(&model, one_by_one).unwrap();
-    folder.mark_all(&model, one_by_one).unwrap();
-    let report = score::report(&folder).unwrap();
-    let with = report.runs.iter().filter(|r| r.side == Side::With);
-    let passes: Vec<_> = with.map(|r| r.passes()).collect();
-    assert_eq!(passes, [true, false]);
-    assert_eq!(report.verdict, Verdict::Fail);
-    assert!(report.text().contains("with 2 without a source: q005"));
+    for bad in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = full_folder(dir.path(), 2);
+        let model = Once(StandIn::default(), AtomicUsize::new(0), bad);
+        let one_by_one = Limits { jobs: 1, ..LIMITS };
+        folder.ask(&model, one_by_one).unwrap();
+        folder.mark_all(&model, one_by_one).unwrap();
+        let report = score::report(&folder).unwrap();
+        let with = report.runs.iter().filter(|r| r.side == Side::With);
+        let passes: Vec<_> = with.map(|r| r.passes()).collect();
+        assert_eq!(passes, [bad != 0, bad != 1]);
+        assert_eq!(report.verdict, Verdict::Fail);
+        let says = format!("with {} without a source: q005", bad + 1);
+        assert!(report.text().contains(&says));
+    }
 }
 
 /// A new folder for the full set, with the lookup and the list of pages.
@@ -956,8 +1051,9 @@ fn a_failed_run_cant_be_turned_into_a_pass() {
 }
 
 #[test]
-fn a_lookup_nobody_used_gets_no_verdict() {
-    struct Unused(StandIn);
+fn a_run_that_never_used_the_lookup_gets_no_verdict() {
+    // The first run uses it, and the second doesn't.
+    struct Unused(StandIn, AtomicUsize);
     impl Model for Unused {
         fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
             1.0
@@ -970,19 +1066,20 @@ fn a_lookup_nobody_used_gets_no_verdict() {
             lookup: Option<&Lookup>,
         ) -> Result<Reply, Failed> {
             let reply = self.0.call(settings, request, lookup)?;
+            let first_run = lookup.is_some() && self.1.fetch_add(1, Ordering::Relaxed) < 100;
             Ok(Reply {
-                lookups: 0,
+                lookups: u32::from(first_run),
                 ..reply
             })
         }
     }
     let dir = tempfile::tempdir().unwrap();
     let folder = full_folder(dir.path(), 2);
-    let model = Unused(StandIn::default());
-    folder.ask(&model, LIMITS).unwrap();
+    let model = Unused(StandIn::default(), AtomicUsize::new(0));
+    folder.ask(&model, Limits { jobs: 1, ..LIMITS }).unwrap();
     folder.mark_all(&model, LIMITS).unwrap();
     match score::report(&folder).unwrap().verdict {
-        Verdict::NotJudged(why) => assert!(why[0].contains("used the lookup")),
+        Verdict::NotJudged(why) => assert_eq!(why, ["no answer in with 2 used the lookup"]),
         other => panic!("{other:?}"),
     }
 }

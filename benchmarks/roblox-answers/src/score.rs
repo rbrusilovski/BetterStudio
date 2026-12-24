@@ -62,7 +62,8 @@ pub struct RunScore {
     pub side: Side,
     /// Which run, from 1.
     pub run: u32,
-    /// Questions with no answer or no mark yet. Nothing below counts them.
+    /// Questions with no answer or no mark yet. Nothing below counts them, except
+    /// `unknown_costs` and `failed_calls`.
     pub unfinished: Vec<String>,
     /// Right answers.
     pub right: Count,
@@ -225,6 +226,10 @@ pub fn score_run<'a>(
     for question in questions {
         let asked: Option<&Asked> = results.asked(side, run, &question.id);
         let mark: Option<&Mark> = results.mark(side, run, &question.id);
+        if let Some(asked) = asked {
+            score.unknown_costs += asked.unknown_costs;
+            score.failed_calls += asked.failed_calls;
+        }
         let answer = asked.and_then(|asked| Some((asked, asked.answer.as_ref()?)));
         let Some(((asked, answer), mark)) = answer.zip(mark) else {
             score.unfinished.push(question.id.clone());
@@ -233,8 +238,6 @@ pub fn score_run<'a>(
         score.used_lookup.add(asked.lookups > 0);
         score.lookups += asked.lookups;
         score.cost_usd += asked.cost_usd;
-        score.unknown_costs += asked.unknown_costs;
-        score.failed_calls += asked.failed_calls;
         score.seconds += asked.seconds;
         let right = mark.right();
         score.right.add(right);
@@ -296,10 +299,14 @@ fn verdict(folder: &RunFolder, runs: &[RunScore]) -> Verdict {
         }
         Sides::With(_) | Sides::WithAndWithout(_) => {}
     }
-    for (side, _) in plan.sides.with_lookup() {
-        let mut used = runs.iter().filter(|r| r.side == side);
-        if used.clone().any(|r| r.used_lookup.of > 0) && used.all(|r| r.lookups == 0) {
-            why.push(format!("no answer {} used the lookup", side.name()));
+    for r in runs {
+        let has_lookup = plan.sides.lookup(r.side).is_some();
+        if has_lookup && r.used_lookup.of > 0 && r.lookups == 0 {
+            why.push(format!(
+                "no answer in {} {} used the lookup",
+                r.side.name(),
+                r.run
+            ));
         }
     }
     if folder.pages.is_none() {
@@ -499,7 +506,8 @@ impl Report {
         if self.damaged_lines > 0 {
             write!(
                 out,
-                "\nWARNING: {} log lines can't be read, so what they held may have been asked again. \
+                "\nWARNING: {} log lines can't be read, so what they held may have been asked again, \
+                 and the costs above may be too low. \
                  Find out why before trusting this result",
                 self.damaged_lines
             )?;

@@ -2,7 +2,7 @@
 //! the user's settings, a clean environment and an empty folder to start in, so the only thing that
 //! differs between the two sides is the lookup.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -151,6 +151,42 @@ impl Lookup {
             config,
             tools,
         })
+    }
+
+    /// The address of the BetterStudio daemon this lookup asks, spelled one way.
+    ///
+    /// `betterstudio mcp` uses any daemon that already answers, whichever build started it. So a
+    /// lookup that is compared with another needs an address in its own configuration.
+    pub(crate) fn daemon(&self) -> Result<PathBuf, String> {
+        const NAME: &str = "BETTERSTUDIO_DAEMON_ADDR";
+        let config = self.config_json();
+        let servers = config["mcpServers"].as_object();
+        let server = servers.and_then(|s| s.values().next());
+        let address = server.and_then(|s| s["env"][NAME].as_str());
+        let address = address.unwrap_or_default();
+        let path = Path::new(address);
+        // Claude Code fills in `$` itself, so what such an address comes to can't be known here.
+        let plain = !address.contains('$') && !path.components().any(|c| c == Component::ParentDir);
+        if !path.is_absolute() || !plain {
+            return Err(format!(
+                "{}: two searches need a daemon each, or both sides could get the same search. In \
+                 the `env` of each configuration, set {NAME} to a full path of its own, without \
+                 `..` or `$`",
+                self.name
+            ));
+        }
+        // Links and capitals in the part that is there already, such as /tmp on macOS.
+        let real = path.ancestors().find_map(|there| {
+            let rest = path.strip_prefix(there).ok()?;
+            Some(there.canonicalize().ok()?.join(rest))
+        });
+        let real = real.unwrap_or_else(|| path.components().collect());
+        Ok(real.to_string_lossy().to_lowercase().into())
+    }
+
+    /// The configuration as JSON, so that spaces and the order of keys don't count.
+    pub(crate) fn config_json(&self) -> Value {
+        serde_json::from_str(&self.config).unwrap_or_default()
     }
 
     fn server_start(&self) -> &str {

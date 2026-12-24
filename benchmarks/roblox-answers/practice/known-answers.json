@@ -321,5 +321,17 @@
       ]
     },
     "right": false
+  },
+  {
+    "question": "p010",
+    "answer": {
+      "status": "answered",
+      "answer": "Sources disagree. Roblox's page says that script_read needs datamodel_type. When it was tried in Studio 0.751.0.7511598, it worked without one.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/studio/mcp.md",
+        "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0009-script-sync.md"
+      ]
+    },
+    "right": false
   }
 ]

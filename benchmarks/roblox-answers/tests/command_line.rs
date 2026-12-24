@@ -118,8 +118,12 @@ fn two_searches_from_start_to_end() {
     let (set, pages) = (practice("questions.json"), practice("pages.txt"));
     let (out, first) = (place.path("run"), place.path("lookup.json"));
     let second = place.path("meaning.json");
-    let config = r#"{"mcpServers":{"look":{"command":"other"}}}"#;
-    std::fs::write(&second, config).unwrap();
+    let config = |command: &str| {
+        let env = serde_json::json!({"BETTERSTUDIO_DAEMON_ADDR": place.path(command)});
+        let server = serde_json::json!({"command": command, "env": env});
+        serde_json::json!({"mcpServers": {"look": server}}).to_string()
+    };
+    std::fs::write(&second, config("other")).unwrap();
     let ask = |more: &[&str]| {
         let ask = [
             "ask",
@@ -140,6 +144,14 @@ fn two_searches_from_start_to_end() {
     assert!(refused.contains("nothing to compare"), "{refused}");
 
     let two = ["--second-lookup", second.as_str()];
+    // The first has no daemon of its own yet. Nothing was made or asked.
+    let refused = text(&ask(&two));
+    assert!(
+        refused.contains("lookup: two searches need a daemon each"),
+        "{refused}"
+    );
+    assert!(!Path::new(&out).exists() && !Path::new(&place.path("calls")).exists());
+    std::fs::write(&first, config("look")).unwrap();
     let asked = text(&ask(&two));
     assert!(asked.contains("60 of 60 answers"), "{asked}");
     let repeat = ["repeat", &out, "--max-usd", "20"];
@@ -407,7 +419,7 @@ fn the_marker_trial_shows_its_cost_and_disagreements() {
     assert!(!tried.status.success());
     let tried = text(&tried);
     assert!(
-        tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.27"),
+        tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.28"),
         "{tried}"
     );
 }
