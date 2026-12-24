@@ -1,6 +1,7 @@
-//! What a person has to click to import a file, as Roblox describes Studio's importer
-//! (<https://create.roblox.com/docs/studio/importer>, read as updated on 2026-12-18). It wasn't seen on
-//! a screen: the first real import checks these words (`adapters/studio/tests/LIVE.md`).
+//! What a person has to click to import a file. The names are those of Studio 0.751.0.7511598 on macOS,
+//! where the steps were followed up to "press Import" on 2026-12-23
+//! (`docs/survey/2E-local-build/import-window.md`). Nobody has done the later ones in real Studio, nor
+//! any of them on Windows (`adapters/studio/tests/LIVE.md`).
 
 use std::borrow::Cow;
 
@@ -49,22 +50,32 @@ pub fn settings(model: &str) -> Vec<Setting> {
 
 const NAME: &str = "Name";
 
-const SETTINGS: [Setting; 21] = [
-    setting("Top of the window", "Preset", "Studio Default", ""),
+const SETTINGS: [Setting; 22] = [
+    setting(
+        "Top of the window",
+        "Preset",
+        "Studio Default",
+        "It gets a * once you change a setting. That is right.",
+    ),
     setting(
         FILE,
         NAME,
         "",
-        "It should be that already. The check afterwards knows the model by it.",
+        "Studio fills in the name of the scene in the file, often Scene. Clear it with the delete key, then put this one in, exactly. It must be the file's name that your own terminal showed, without .glb. The check afterwards knows the model only by it.",
     ),
-    setting(FILE, "Import Only As Model", "On", ""),
+    setting(FILE, "Import Only as a Model", "On", ""),
     setting(
         FILE,
         "Upload to Roblox",
         "Off",
-        "The meshes and pictures are uploaded all the same. This only keeps the whole model from being added to your inventory too.",
+        "It starts on. Off, the meshes and pictures are uploaded all the same. This only keeps the whole model from being added to your inventory too.",
     ),
-    setting(FILE, "Import as Package", "Off", ""),
+    setting(
+        FILE,
+        "Import as Package",
+        "Off",
+        "It goes away once Upload to Roblox is off, and everything below it moves up. So look again before the next click.",
+    ),
     setting(
         FILE,
         "Creator",
@@ -79,17 +90,23 @@ const SETTINGS: [Setting; 21] = [
         FILE,
         "Anchored",
         "On",
-        "So that it doesn't fall in a playtest.",
+        "It starts off, and then the prop falls in a playtest. Turned on here, it is on for every mesh too.",
     ),
-    setting(FILE, "Uses Cage", "Off", ""),
+    setting(FILE, "Uses Cages", "Off", ""),
     setting("Rig General", "Rig Type", "No Rig", ""),
     setting("File Transform", "World Forward", "Front", ""),
     setting("File Transform", "World Up", "Top", ""),
     setting(
         "File Geometry",
         "Scale Unit",
-        "Studs",
+        "Stud",
         "With another unit every size is wrong.",
+    ),
+    setting(
+        "File Geometry",
+        "Scale Factor",
+        "1",
+        "With another number every size is wrong.",
     ),
     setting(
         "File Geometry",
@@ -99,9 +116,13 @@ const SETTINGS: [Setting; 21] = [
     ),
     setting("File Geometry", "Invert Negative Faces", "Off", ""),
     setting(OBJECT, "Use Imported Pivot", "On", ""),
-    setting(SHAPE, "Make Double Sided", "Off", ""),
+    setting(SHAPE, "Make Double-Sided", "Off", ""),
     setting(SHAPE, "Ignore Vertex Colors", "Off", ""),
 ];
+
+/// Where a person finds the checks to do before Import, without asking an agent.
+pub const GUIDE: &str =
+    "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/upload-by-hand.md";
 
 /// Where a person sees which account it goes to. BetterStudio can't see it.
 pub const ACCOUNT: &str = "The account or group that Studio's import window shows as Creator. \
@@ -111,15 +132,13 @@ pub const ACCOUNT: &str = "The account or group that Studio's import window show
 /// Every click, in order, for the copy at `file`, whose checksum is `sha256`.
 pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
     let open = if cfg!(windows) {
-        format!("In the file window, paste this in the box File name and press Open: {file}")
+        "In the file window, paste it in the box File name and press Open."
     } else {
-        format!(
-            "In the file window, press Command+Shift+G, paste this, press Return, then press Open: {file}"
-        )
+        "In the file window, press Command+Shift+G, paste it, press Return, then press Open."
     };
     let steps = [
         format!(
-            "You typed a number in your own terminal to say yes to this file, and the SHA-256 shown there began with {}. If you didn't, or it was another, stop here.",
+            "You typed a number in your own terminal to say yes to this file, and the SHA-256 shown there began with {}. If you didn't, or it was another, stop here. Now do check 1 under \"Before you press Import\" on this page, whose address your own terminal showed too: {GUIDE}",
             &sha256[..12]
         ),
         format!(
@@ -127,12 +146,14 @@ pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
         ),
         "Look at the top right of Studio: is that the account the model is to belong to? If not, stop here.".into(),
         "Open the File menu and choose Import.".into(),
-        open,
-        "If Studio shows a list of files, click this file's name in it to see its settings. The list must hold no other file.".into(),
-        "Set everything in `settings`, top to bottom. If a setting isn't shown, skip it. If one is shown that isn't in the list, leave it as it is.".into(),
-        "Look at Creator once more, and at warnings in the window. If anything looks wrong, close the window: nothing is uploaded yet.".into(),
-        "Press Import, once. This uploads, and can't be undone.".into(),
-        "Wait until Studio says it is done. If it shows an error, don't press Import again: write down what it says.".into(),
+        format!(
+            "Copy the path that your own terminal showed after you typed the number, not one from your agent. It must be the same as the path at the end of this step, or stop here. {open} If that terminal is gone and you haven't pressed Import yet, stop here too, run `betterstudio asset approve-upload` again, and ask your agent for new steps. The path: {file}"
+        ),
+        "Studio shows a window named Import Preview, with the settings, and a panel named Import Queue. If the panel holds any other file, close the window, clear the panel and go back to step 4. To clear it, click the broom icon at its top left, which says \"Clear queue\" when the pointer rests on it. If the panel isn't empty then, stop here. If there is no window with settings, click this file's name in the panel. Never press Start Import in the panel.".into(),
+        "Some headings are folded shut at first, such as Rig General, File Transform, File Geometry and Object Geometry, and so are lines in the list of meshes next to them. Open them all. Then set everything in `settings`, top to bottom. Studio usually starts with three of them wrong: Name, Upload to Roblox and Anchored. Those under Object General and Object Geometry show when you click a mesh in the list. Skip a setting only if it still isn't there with every heading open. If one is shown that isn't in `settings`, such as the name of a mesh, leave it as it is.".into(),
+        "Click the top line of that list again. Look once more at Name, Anchored and Creator, and at warnings in the window. Then do check 2 on the page from step 1: the end of File Path in the panel, and the preview. If anything looks wrong, close the window, clear the panel as in step 6, and stop here: nothing is uploaded yet.".into(),
+        "In the window Import Preview, press Import, once. This uploads, and can't be undone.".into(),
+        "Wait until Studio says it is done. If it shows an error, don't press Import again: write down what it says. If the file is still in the panel, don't press Start Import there.".into(),
         "Leave the model and its name as they are, and tell your agent that you are done. It runs asset.import_by_hand again with the same input, which checks what arrived.".into(),
     ];
     let numbered = steps.iter().enumerate();

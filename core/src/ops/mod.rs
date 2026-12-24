@@ -3,13 +3,15 @@
 //! (decision 0007 rule 12, decision 0013 rule 2), 1.4's `daemon.operations` and `sync.status` and
 //! 1.6's `sync.check` and `sync.write_script` in [`sync`] (decision 0008 rule 11, decision 0009
 //! rule 11), and 1.8's `evidence.list` and `evidence.inspect` in [`evidence`] (decision 0012 rules
-//! 10 and 11). 2D's `knowledge.lookup` is in [`knowledge`], 2E's `asset.import` and `asset.check`
-//! are in [`asset`] (decision 0018) and its `asset.import_by_hand` in [`by_hand`], and 2B's `skills.*` in [`skills`] (decision 0019).
+//! 10 and 11). 2D's `knowledge.*` is in [`knowledge`], 2E's `asset.import` and `asset.check` are in
+//! [`asset`] (decision 0018) and its `asset.import_by_hand` in [`by_hand`], and 2B's `skills.*` in
+//! [`skills`] (decision 0019).
 
 pub mod asset;
 pub mod by_hand;
 pub mod evidence;
 pub mod knowledge;
+pub mod skill_uses;
 pub mod skills;
 pub mod studio;
 pub mod sync;
@@ -38,6 +40,7 @@ pub(crate) fn register(registry: &mut Registry) {
     knowledge::register(registry);
     asset::register(registry);
     skills::register(registry);
+    skill_uses::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
@@ -277,7 +280,7 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 24] = [
+    const BUILTIN: [&str; 29] = [
         "asset.check",
         "asset.import",
         "asset.import_by_hand",
@@ -287,13 +290,18 @@ mod tests {
         "evidence.inspect",
         "evidence.list",
         "knowledge.lookup",
+        "knowledge.read",
+        "knowledge.search",
         "project.info",
         "skills.inspect",
         "skills.install",
         "skills.list",
+        "skills.read",
         "skills.remove",
+        "skills.report",
         "skills.rollback",
         "skills.update",
+        "skills.use",
         "studio.probe",
         "studio.read",
         "studio.run_tests",

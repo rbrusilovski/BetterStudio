@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::args::{EvidenceInspectArgs, EvidenceListArgs};
 use crate::daemon::address;
 use crate::output::{Output, client_name};
+use crate::skills::SKILL_PAGES;
 
 /// `betterstudio evidence list`.
 pub async fn list(out: Output, args: EvidenceListArgs) -> u8 {
@@ -88,10 +89,8 @@ async fn call_inner(
     }
     match raw.result.output.as_ref().filter(|_| code == exit::SUCCESS) {
         Some(output) => {
-            let mut text = render(output);
             let warnings = raw.result.warnings.iter().map(|w| w.message.as_str());
-            add_warnings(&mut text, warnings);
-            out.human(&text);
+            out.human(&with_warnings(operation, render(output), warnings));
         }
         None => out.human(&summarize(&raw.result)),
     }
@@ -132,6 +131,22 @@ fn about(record: &Value) -> String {
         (Some("file"), Some(id), _) | (_, Some(id), None) => escape_invisible(id),
         _ => tested_name(tested),
     }
+}
+
+/// `operation`'s text with its warnings. They come before a skill's page, which says that all below
+/// is the skill's own text.
+fn with_warnings<'a>(
+    operation: &str,
+    mut text: String,
+    warnings: impl IntoIterator<Item = &'a str>,
+) -> String {
+    if !SKILL_PAGES.contains(&operation) {
+        add_warnings(&mut text, warnings);
+        return text;
+    }
+    let lines = warnings.into_iter();
+    let lines = lines.map(|warning| format!("Warning: {}\n\n", escape_invisible(warning)));
+    lines.collect::<String>() + &text
 }
 
 /// The result's warnings, one line each, after the text: records left out of a list, or a stale
@@ -247,6 +262,19 @@ fn render_inspect(output: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is ours never comes after a line that says that all below is the skill's.
+    #[test]
+    fn a_warning_comes_before_a_skills_page() {
+        let said = |operation| with_warnings(operation, "The page.\n".into(), ["one", "two"]);
+        for page in SKILL_PAGES {
+            assert_eq!(said(page), "Warning: one\n\nWarning: two\n\nThe page.\n");
+        }
+        assert_eq!(
+            said("skills.list"),
+            "The page.\n\nWarning: one\nWarning: two"
+        );
+    }
 
     #[test]
     fn a_long_check_value_is_cut() {

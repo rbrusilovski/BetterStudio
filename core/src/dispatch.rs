@@ -2709,7 +2709,10 @@ mod tests {
             })
             .to_string(),
         );
-        h.send(h.request("evidence.list", json!({})));
+        // An operation stops converting after 2 s, which a slow machine can need for one note.
+        let (state, project) = (h.dispatcher.state(), h.session.project());
+        let settled = crate::evidence::settle_within(state, project, Duration::MAX);
+        assert_eq!(settled, Ok(()));
         let records = h.records();
         assert_eq!(records.len(), 2);
         assert_eq!(started_in(&records[0].record).as_deref(), Some(STARTED));
@@ -2874,11 +2877,8 @@ mod tests {
             leave_note(&h, path);
         }
         std::thread::scope(|scope| {
-            let lists: Vec<_> = (0..4)
-                .map(|_| scope.spawn(|| h.send(h.request("evidence.list", json!({})))))
-                .collect();
-            for list in lists {
-                assert_eq!(list.join().unwrap().status, Status::Succeeded);
+            for _ in 0..4 {
+                scope.spawn(|| list_all(&h));
             }
         });
         let made: Vec<String> = h
@@ -2955,6 +2955,23 @@ mod tests {
         holder
     }
 
+    /// Sends `evidence.list` until every note it can convert is a record. One use may leave some for
+    /// the next, but only once its 2 s are over, as on a slow machine, and it converts at least one.
+    fn list_all(h: &Harness) -> OperationResult {
+        let out_of_time = crate::evidence::Unsettled::OutOfTime.to_string();
+        for _ in 0..10 {
+            let started = Instant::now();
+            let listed = h.send(h.request("evidence.list", json!({})));
+            assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+            if !listed.warnings.iter().any(|w| w.message == out_of_time) {
+                return listed;
+            }
+            let took = started.elapsed();
+            assert!(took >= Duration::from_secs(2), "it had time left: {took:?}");
+        }
+        panic!("it never converts them all");
+    }
+
     /// The file each saved record names, oldest first.
     fn files_recorded(h: &Harness) -> Vec<String> {
         h.records()
@@ -2975,6 +2992,7 @@ mod tests {
 
     #[test]
     fn one_unreadable_note_doesnt_stop_the_others_becoming_records() {
+        use crate::evidence::{Unsettled, settle_within};
         let h = harness();
         let older = h.send(h.request("test.write", json!({ "input": { "path": "src/b.luau" } })));
         leave_note(&h, "src/a.luau");
@@ -2991,9 +3009,18 @@ mod tests {
             })
             .to_string(),
         );
+        // One use converts all three that can be read. It gets a long time here, because a slow
+        // disk may need more than the 2 s that `evidence.list` allows.
+        assert_eq!(
+            settle_within(
+                h.dispatcher.state(),
+                h.session.project(),
+                Duration::from_secs(60)
+            ),
+            Err(Unsettled::Unreadable(1))
+        );
         for _ in 0..2 {
-            let listed = h.send(h.request("evidence.list", json!({})));
-            assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+            let listed = list_all(&h);
             assert_eq!(listed.output.as_ref().unwrap()["total"], 4, "{listed:#?}");
             // It says what is wrong each time, and doesn't suggest that trying again helps.
             let message = store_warning(&h, &listed);

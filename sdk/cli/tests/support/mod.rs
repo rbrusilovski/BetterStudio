@@ -19,6 +19,7 @@ use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::channel::ADDRESS_ENV;
 use betterstudio_protocol::{AccessLevel, OperationResult, StudioChoice};
 use betterstudio_toolkit::blender::{choice_file, write_choice};
+use betterstudio_toolkit::process::one_at_a_time;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -199,20 +200,12 @@ impl Env {
     }
 }
 
-/// Starts `command` while no other test thread is starting a process.
-///
-/// On macOS the standard library makes a child's pipes with `pipe()` and only then marks them
-/// close-on-exec, so a process another thread starts in between inherits this child's stdout.
-/// An auto-started daemon then holds it open, and [`Run::wait`]'s inherited-pipe check fails for
-/// a reason that isn't the CLI's (seen in `daemon_two_concurrent_starts_end_with_exactly_one_daemon`
-/// on macOS CI). Starting one process at a time closes that window; the processes still run at
-/// the same time.
+/// Starts `command` while no other test thread is starting a process: on macOS an auto-started daemon
+/// could otherwise hold this child's stdout open, and [`Run::wait`]'s inherited-pipe check would fail
+/// for a reason that isn't the CLI's (seen in
+/// `daemon_two_concurrent_starts_end_with_exactly_one_daemon` on macOS CI).
 pub fn spawn_one_at_a_time(command: &mut Command) -> std::io::Result<Child> {
-    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = SPAWN
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    command.spawn()
+    one_at_a_time(|| command.spawn())
 }
 
 /// A `betterstudio` run that is still going. Dropping it kills it.
@@ -533,10 +526,8 @@ impl Env {
         }
         // The test's own variables: a throwaway daemon address, and the fake Studio.
         command.envs(self.vars());
-        let (transport, _) = rmcp::transport::TokioChildProcess::builder(command)
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("betterstudio mcp starts");
+        let server = rmcp::transport::TokioChildProcess::builder(command).stderr(Stdio::null());
+        let (transport, _) = one_at_a_time(|| server.spawn()).expect("betterstudio mcp starts");
         let pid = transport.id().expect("a process ID");
         let client = ClientConfig::new(
             ClientCapabilities::default(),
@@ -818,6 +809,15 @@ impl FakeLog {
             .collect()
     }
 
+    /// Lets the next answer that waits for a `cue` go out.
+    pub fn cue(&self) {
+        use std::io::Write;
+        let cue = format!("{}.cue", self.path().display());
+        let mut cues = std::fs::OpenOptions::new();
+        let mut cues = cues.create(true).append(true).open(cue).unwrap();
+        cues.write_all(b"!").unwrap();
+    }
+
     pub fn count(&self, line: &str) -> usize {
         self.lines().iter().filter(|l| *l == line).count()
     }
@@ -1069,6 +1069,17 @@ pub fn skills_of_our_own(env: &mut Env) -> TempDir {
     env.set("HOME", &home);
     env.set("USERPROFILE", &home);
     dir
+}
+
+/// A folder of the test's own that isn't in the person's home folder, for a knowledge snapshot that
+/// a program with a made-up home folder uses. On Windows the usual folder for temporary files is in
+/// the real home folder. To that program, approvals there look like a project's.
+pub fn folder_outside_home() -> TempDir {
+    #[cfg(windows)]
+    let parent = std::env::var_os("PUBLIC").expect("Windows sets PUBLIC");
+    #[cfg(unix)]
+    let parent = "/tmp";
+    tempfile::tempdir_in(parent).unwrap()
 }
 
 /// Adds a later version of one of [`skills_of_our_own`], before the daemon starts: the same package

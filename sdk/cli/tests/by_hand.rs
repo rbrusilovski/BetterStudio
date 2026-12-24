@@ -197,6 +197,8 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         "It can't be undone",
         "Creator",
         "nothing was uploaded",
+        "blob/main/docs/upload-by-hand.md",
+        "Keep this window open",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
@@ -225,23 +227,63 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     assert_eq!(world.spot().find().unwrap().as_ref(), Some(&yes));
 
     // Asked again for the same file, the person hears that it may be there already.
-    use betterstudio_core::ops::by_hand::yes::Import;
-    let mut used = yes.clone();
-    used.import = Some(Import {
-        studio_id: "s".into(),
-        place: "p".into(),
-        mark: "m".into(),
-        known: vec![],
-        since: "2026-01-02T03:04:05.000Z".into(),
-        seen: None,
-    });
-    assert!(world.spot().change(&yes, &used).unwrap());
-    let (_, said) = at_a_terminal(&world, |_| "n".into());
-    assert!(
-        said.contains("2026-01-02T03:04:05.000Z, and may have been imported"),
-        "{said}"
-    );
-    assert_eq!(world.spot().find().unwrap(), Some(used), "nothing changed");
+    use betterstudio_core::ops::by_hand::yes::{Import, Seen};
+    let (steps_at, steps_shown) = ("2026-01-02T03:04:05.000Z", "2026-01-02 03:04 UTC");
+    let (again_at, again_shown) = ("2026-01-05T06:07:08.000Z", "2026-01-05 06:07 UTC");
+    let (seen_at, seen_shown) = ("2026-01-06T04:05:06.000Z", "2026-01-06 04:05 UTC");
+    let mut was = yes;
+    for (whole, first, then) in [
+        (None, "may have been imported already", "never recognized"),
+        (
+            Some(false),
+            "may have been imported already",
+            "another model",
+        ),
+        (
+            Some(true),
+            "was imported already",
+            "the whole file was seen",
+        ),
+    ] {
+        let mut used = was.clone();
+        used.import = Some(Import {
+            studio_id: "s".into(),
+            place: "p".into(),
+            mark: "m".into(),
+            known: vec![],
+            since: steps_at.into(),
+            last_given: Some(again_at.into()),
+            seen: whole.map(|whole| Seen {
+                at: seen_at.into(),
+                whole,
+                meshes: vec![],
+            }),
+        });
+        assert!(world.spot().change(&was, &used).unwrap());
+        let (_, said) = at_a_terminal(&world, |_| "n".into());
+        let note = said
+            .lines()
+            .skip_while(|line| !line.starts_with("# NOTE: "));
+        let note: Vec<&str> = note.take(3).collect();
+        assert!(note[0].contains(first), "{said}");
+        assert!(note[0].contains("another upload"), "{said}");
+        assert!(note[1].starts_with("#   - "), "{said}");
+        assert!(note[1].contains(then), "{said}");
+        let times: &[&str] = match whole {
+            None => &[steps_shown, again_shown],
+            Some(false) => &[steps_shown, again_shown, seen_shown],
+            Some(true) => &[seen_shown],
+        };
+        assert!(times.iter().all(|time| note[1].contains(time)), "{said}");
+        assert!(note[2].contains("press Import at any time since"), "{said}");
+        assert!(note[2].contains("in UTC, and it is 20"), "{said}");
+        assert_eq!(
+            world.spot().find().unwrap().as_ref(),
+            Some(&used),
+            "nothing changed"
+        );
+        was = used;
+    }
     daemon.stop();
 }
 

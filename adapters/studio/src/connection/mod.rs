@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use betterstudio_toolkit::process::one_at_a_time;
 use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
 use rmcp::service::{NotificationContext, RunningService, ServiceError};
 use rmcp::{ClientHandler, RoleClient, ServiceExt};
@@ -1223,17 +1224,17 @@ impl Connection {
             LaunchPlan::Misconfigured(why) => return Err(CallError::Misconfigured(why.clone())),
         };
         let init_cap = self.time_for(self.config.init_timeout, Stage::Initialize)?;
-        let mut child = Command::new(&command.program)
+        let mut starts = Command::new(&command.program);
+        starts
             .args(&command.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| CallError::LaunchFailed {
-                program: command.program.display().to_string(),
-                detail: e.to_string(),
-            })?;
+            .kill_on_drop(true);
+        let mut child = one_at_a_time(|| starts.spawn()).map_err(|e| CallError::LaunchFailed {
+            program: command.program.display().to_string(),
+            detail: e.to_string(),
+        })?;
         self.counters.starts.fetch_add(1, Ordering::SeqCst);
         let pid = child.id();
         let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {

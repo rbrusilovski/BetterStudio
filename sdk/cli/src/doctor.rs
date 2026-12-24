@@ -266,6 +266,10 @@ async fn diagnose(folder: &Path) -> DoctorReport {
                     reason: None,
                 },
             };
+            let readiness = match &probe {
+                Ok(view) if d.needs_editor => in_the_chosen_studio(readiness, view, &choice),
+                _ => readiness,
+            };
             if !operations
                 .iter()
                 .any(|o: &OperationReadiness| o.operation == readiness.operation)
@@ -285,14 +289,20 @@ async fn diagnose(folder: &Path) -> DoctorReport {
             })
             .collect();
         checks.push(if unavailable.is_empty() {
-            let no_copy = operations
+            let mut off = operations
                 .iter()
-                .any(|o| o.status == Readiness::Unavailable);
-            let reason = if no_copy {
-                "every operation is ready, except studio.run_tests, which runs only in a copy of \
-                 BetterStudio's own fixture place"
-            } else {
-                "every operation is ready"
+                .filter(|o| o.status == Readiness::Unavailable);
+            let reason = match off.next().map(|o| o.reason.as_deref()) {
+                None => "every operation is ready",
+                Some(Some("not_known")) => {
+                    "every operation is ready, except studio.run_tests, which runs only in a copy \
+                     of BetterStudio's own fixture place: Studio doesn't say whether the open place \
+                     is one"
+                }
+                Some(_) => {
+                    "every operation is ready, except studio.run_tests, which runs only in a copy \
+                     of BetterStudio's own fixture place"
+                }
             };
             check("operations", CheckState::Ok, reason)
         } else {
@@ -344,11 +354,54 @@ async fn diagnose(folder: &Path) -> DoctorReport {
     }
 }
 
+/// The probe's reason for a Studio that is open but doesn't answer.
+const BUSY: &str = "busy";
+
+/// What to do about one.
+pub(crate) const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio doctor` again; if Studio \
+                               still doesn't answer, look at its window: it may be frozen";
+
+/// `readiness` of an operation that needs Studio, for the Studio it would go to: the remembered one,
+/// when it is listed. The probe names none, so it speaks for whichever Studio could do it, and only
+/// for `studio.*`. It doesn't say which Studio has a fixture copy open, so a `studio.run_tests` that
+/// is ready, playing or not known may still be so because of another one (decision 0008 rule 9).
+fn in_the_chosen_studio(
+    mut readiness: OperationReadiness,
+    probe: &ProbeView,
+    choice: &Result<Option<StudioChoice>, FrontDoorError>,
+) -> OperationReadiness {
+    // Changed tools are the same for every Studio.
+    if readiness.reason.as_deref() == Some("contract") {
+        return readiness;
+    }
+    let chosen = choice.as_ref().ok().and_then(Option::as_ref);
+    let chosen = chosen.and_then(|c| probe.studios().iter().find(|s| s.studio_id == c.studio_id));
+    let reason = match chosen.map(|s| s.state.as_str()) {
+        Some("not_answering") => BUSY,
+        Some("starting") => "no_studio",
+        // Only a test run is `busy` where a Studio answers: none of those that do has a fixture copy
+        // open, and another one may.
+        Some("ready") if readiness.reason.as_deref() == Some(BUSY) => "not_a_fixture",
+        None if probe
+            .operations
+            .iter()
+            .any(|o| o.operation == "studio.read" && o.reason.as_deref() == Some(BUSY)) =>
+        {
+            BUSY
+        }
+        _ => return readiness,
+    };
+    readiness.status = Readiness::Unavailable;
+    readiness.reason = Some(reason.into());
+    readiness
+}
+
 /// Whether an operation can't run for a reason a person could do something about. A test run that
 /// has no fixture copy open isn't one: in a real game that is how it should be (decision 0013
-/// rule 3).
+/// rule 3). Nor is one where Studio doesn't say whether it has.
 fn needs_something(o: &OperationReadiness) -> bool {
-    o.status == Readiness::Unavailable && o.reason.as_deref() != Some("not_a_fixture")
+    o.status == Readiness::Unavailable
+        && !matches!(o.reason.as_deref(), Some("not_a_fixture" | "not_known"))
 }
 
 /// What to do about the unavailable operations, from their reasons.
@@ -363,6 +416,7 @@ fn next_steps(operations: &[OperationReadiness]) -> String {
             Some("os") => "use BetterStudio's Studio operations on Windows or macOS",
             Some("not_checked") => "fix the checks above (not checked yet)",
             Some("playing") => "stop the playtest in Studio",
+            Some(BUSY) => WAIT_FOR_STUDIO,
             _ => "run `betterstudio connect` to reconnect to Studio",
         };
         if !steps.contains(&step) {
@@ -456,12 +510,27 @@ fn studio_checks(
         }
     };
     let studios = view.studios();
+    let silent: Vec<_> = studios
+        .iter()
+        .filter(|s| s.state == "not_answering")
+        .collect();
     checks.push(match choice {
         Err(err) => check("studio_choice", CheckState::Failed, err.message.clone()),
         Ok(None) => check(
             "studio_choice",
             CheckState::NotReady,
             "no Studio is chosen for this project: run `betterstudio connect`",
+        ),
+        Ok(Some(c)) if silent.iter().any(|s| s.studio_id == c.studio_id) => with(
+            check(
+                "studio_choice",
+                CheckState::NotReady,
+                format!(
+                    "the remembered Studio {} is open but isn't answering: {WAIT_FOR_STUDIO}",
+                    c.studio_id
+                ),
+            ),
+            json!(c),
         ),
         Ok(Some(c)) if studios.iter().any(|s| s.studio_id == c.studio_id) => with(
             check(
@@ -555,14 +624,17 @@ fn studio_checks(
             "no Studio is open: open a place in Roblox Studio with its MCP server on",
         )
     } else {
-        with(
-            check(
-                "studio_instances",
-                CheckState::Ok,
-                format!("{} Studio(s) open", studios.len()),
-            ),
-            json!(studios),
-        )
+        let open = format!("{} Studio(s) open", studios.len());
+        let (state, reason) = if silent.is_empty() {
+            (CheckState::Ok, open)
+        } else if silent.len() < studios.len() {
+            let reason = format!("{open}, {} of them not answering", silent.len());
+            (CheckState::Ok, reason)
+        } else {
+            let reason = format!("{open}, but not answering: {WAIT_FOR_STUDIO}");
+            (CheckState::NotReady, reason)
+        };
+        with(check("studio_instances", state, reason), json!(studios))
     });
     checks
 }

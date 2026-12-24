@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::time::{Duration, Instant};
+
 use betterstudio_protocol::ErrorCode;
 use betterstudio_skill_store::{INSTRUCTION_TOKENS, Shelf, State, What};
 use support::{Make, World, id, make, reason, version, world};
@@ -306,18 +308,22 @@ fn a_chain_of_two_hundred_skills_is_fine() {
         assert_eq!(world.open(&last).unwrap().packages.len(), length);
         (world, last)
     });
-    // In turns, and the fastest of each, so that what else the computer does counts for little.
-    let mut fastest = [std::time::Duration::MAX; 2];
-    for _ in 0..5 {
+    // In turns, and the fastest of each, so that what else the computer does counts for little. On a
+    // busy one that takes more rounds.
+    let mut fastest = [Duration::MAX; 2];
+    let all = Instant::now();
+    let grows_evenly = |[short, long]: [Duration; 2]| long < short * 9;
+    let mut round = 0;
+    while round < 5 || (!grows_evenly(fastest) && all.elapsed() < Duration::from_secs(60)) {
+        round += 1;
         for (fastest, (world, last)) in fastest.iter_mut().zip(&chains) {
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             world.open(last).unwrap();
             *fastest = started.elapsed().min(*fastest);
         }
     }
-    let [short, long] = fastest;
     // With the square of the length it would be 16 times as long.
-    assert!(long < short * 9, "{short:?} for 50, {long:?} for 200");
+    assert!(grows_evenly(fastest), "{fastest:?} for 50 and 200");
 }
 
 #[test]
@@ -515,7 +521,7 @@ fn hundreds_of_linked_skills_are_looked_at_in_time() {
     let all: [Vec<Make>; 3] = [chain.collect(), ring.collect(), web.collect()];
     for makes in &all {
         let world = merged(&makes.iter().collect::<Vec<_>>());
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let skills = world.store().look().unwrap();
         assert_eq!(skills.len(), makes.len());
         let took = started.elapsed();
@@ -796,7 +802,7 @@ fn a_search_without_an_end_is_given_up() {
     makes.push(user);
     let world = world(&makes.iter().collect::<Vec<_>>());
     world.install("there").unwrap();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let message = refusal(&world, "user");
     assert!(message.contains("No way was found"), "{message}");
     assert!(message.contains("conflict"), "{message}");

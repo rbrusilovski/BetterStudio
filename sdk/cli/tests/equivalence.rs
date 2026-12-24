@@ -267,7 +267,8 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     map_scripts(&mut env, folder, holder.path());
     let skills = skills_of_our_own(&mut env);
     a_later_version(&skills, "full-fixture", "1.4.0", "1.5.0");
-    let knowledge = Place::at(env.base().join("knowledge")).unwrap();
+    let outside = folder_outside_home();
+    let knowledge = Place::at(outside.path().join("knowledge")).unwrap();
     env.set("BETTERSTUDIO_KNOWLEDGE_DIR", knowledge.root());
     let daemon = Foreground::start(&env);
     let ops = operations(&env);
@@ -555,6 +556,48 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             );
         }
 
+        // A use of a skill. Its pages go out as text alone, the same text on both sides.
+        let small = json!({ "id": "small-fixture", "version": "0.1.0" });
+        cli_run(
+            &env,
+            folder,
+            &ops,
+            &Case::new("skills.install", small),
+            true,
+        );
+        let start = Case::new("skills.use", json!({ "id": "small-fixture" }));
+        let page_of = async |case: &Case| {
+            let args = json!({ "operation": case.operation, "input": case.input });
+            let result = mcp.call("skills", args).await;
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+            assert_eq!(result.structured_content, None, "it is sent once");
+            assert_eq!(result.content.len(), 1, "{result:?}");
+            result.content[0].as_text().unwrap().text.clone()
+        };
+        let cli = cli_run(&env, folder, &ops, &start, false)["output"].clone();
+        let its_use = cli["use"].as_str().unwrap();
+        let over_mcp = page_of(&start).await;
+        let line = over_mcp.lines().next().unwrap();
+        let other = line.rsplit(' ').next().unwrap().trim_end_matches('.');
+        assert_ne!(other, its_use);
+        assert_eq!(
+            over_mcp.replace(other, its_use),
+            cli["text"].as_str().unwrap()
+        );
+        let read = |path: &str| Case::new("skills.read", json!({ "use": its_use, "path": path }));
+        let entry = read("SKILL.md");
+        let cli = cli_run(&env, folder, &ops, &entry, false)["output"].clone();
+        assert_eq!(page_of(&entry).await, cli["text"].as_str().unwrap());
+        let got = sides.compare(&read("gone.md"), false, "no part", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        let gone = Case::new("skills.use", json!({ "id": "nobody" }));
+        sides.compare(&gone, false, "no skill", c).await;
+        let report = Case::new("skills.report", json!({ "use": its_use }));
+        let got = sides.compare(&report, false, "three pages", c).await;
+        let pages = got["output"]["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 3, "{got}");
+        assert_eq!(pages[1]["tokens"], cli["tokens"]);
+
         // asset.import and asset.check (roadmap 2E): what is answered without Studio.
         let fixture = "/../../fixtures/glb/nested_parents.glb";
         let fixture = env!("CARGO_MANIFEST_DIR").to_string() + fixture;
@@ -685,7 +728,55 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         }
         let got = sides.compare(&lookup(&[]), false, "no names", c).await;
         assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        // Plain questions and pages, the same way (check 11).
+        let whirring = "docs:content/en-us/whirring.md";
+        let ask = |question: &str| Case::new("knowledge.search", json!({ "question": question }));
+        for (case, args, status) in [
+            (
+                ask("Whirring: when do widgets whir?"),
+                ["search", "Whirring: when do widgets whir?"],
+                json!("found"),
+            ),
+            (
+                // One of our own findings.
+                ask("Does the Studio MCP server's inspect_instance need a datamodel_type?"),
+                [
+                    "search",
+                    "Does the Studio MCP server's inspect_instance need a datamodel_type?",
+                ],
+                json!("found"),
+            ),
+            (
+                ask("How do I bake bread?"),
+                ["search", "How do I bake bread?"],
+                json!("nothing_found"),
+            ),
+            (
+                Case::new("knowledge.read", json!({ "page": whirring })),
+                ["read", whirring],
+                json!(null),
+            ),
+        ] {
+            let got = sides.compare(&case, false, args[1], c).await;
+            assert_eq!(got["status"], "succeeded", "{got}");
+            assert_eq!(got["output"]["status"], status, "{got}");
+            let run = env.cli(&["knowledge", args[0], "--json", args[1]]);
+            assert_eq!(run.code, 0, "{run:?}");
+            assert_eq!(run.json(), got["output"], "{args:?}");
+        }
+        for wrong in [
+            ask(" "),
+            Case::new("knowledge.read", json!({ "page": "nowhere" })),
+        ] {
+            let got = sides.compare(&wrong, false, "a wrong request", c).await;
+            assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        }
         damage(&knowledge);
+        let got = sides.compare(&ask("a widget"), false, "damaged", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "damaged_snapshot",
+            "{got}"
+        );
         let got = sides.compare(&widget, false, "damaged", c).await;
         assert_eq!(
             got["errors"][0]["details"]["reason"], "damaged_snapshot",

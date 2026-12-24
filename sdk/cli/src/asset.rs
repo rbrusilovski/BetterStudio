@@ -3,12 +3,15 @@
 //! terminal, and has no option that answers for them. It uploads nothing. An agent with a terminal of
 //! its own can still answer it: `docs/upload-by-hand.md`.
 
+use std::time::SystemTime;
+
 use betterstudio_core::ops::asset::unreadable;
 use betterstudio_core::ops::by_hand::can_import;
-use betterstudio_core::ops::by_hand::steps::ACCOUNT;
-use betterstudio_core::ops::by_hand::yes::{Model, Yeses};
+use betterstudio_core::ops::by_hand::steps::{ACCOUNT, GUIDE};
+use betterstudio_core::ops::by_hand::yes::{Model, Yeses, shown_time};
 use betterstudio_core::project::Project;
 use betterstudio_protocol::ErrorCode;
+use betterstudio_protocol::time::rfc3339;
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, project_folder};
 
 use crate::args::ApproveUploadArgs;
@@ -75,24 +78,27 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
         file.bytes,
         model.uploads(),
     ));
-    if let Ok(Some(yes)) = &earlier
-        && let Some(import) = &yes.import
-    {
-        let what = match &import.seen {
-            Some(seen) => format!("was imported already, and seen in Studio at {}", seen.at),
-            None => format!(
-                "got its steps at {}, and may have been imported without BetterStudio seeing it",
-                import.since
-            ),
-        };
-        out.human(&format!(
-            "# NOTE: this file, or an earlier version of it, {what}. This would be another upload."
-        ));
-    } else if earlier.is_err() {
-        out.human(
+    match &earlier {
+        Ok(Some(yes)) => {
+            let lines = yes.may_be_imported();
+            for (at, line) in lines.iter().enumerate() {
+                let start = if at == 0 { "# NOTE:" } else { "#   -" };
+                out.human(&format!("{start} {line}"));
+            }
+            if !lines.is_empty() {
+                out.human(&format!(
+                    "# Did you press Import at any time since the earliest of these times, also long after \
+                     you got the steps? Then this would be another upload. Times are in UTC, and it is \
+                     {} now.",
+                    shown_time(&rfc3339(SystemTime::now()))
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(_) => out.human(
             "# NOTE: what was noted about an earlier yes for this file can't be read. If it was \
              imported already, this would be another upload.",
-        );
+        ),
     }
     let question = "# To say yes, type {number}. Anything else changes nothing: ";
     if !types_the_number(question)? {
@@ -108,12 +114,16 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     // The very bytes that were shown: the file isn't read again.
     let named = path.relative_string();
     let yes = spot.give(&named, &model).map_err(failure)?;
-    // The person hears the steps from an agent, so this is the only place that shows them the true path.
+    // The person hears the steps from an agent, so this shows them the path without one.
     out.human(&format!(
         "Your yes is noted, and nothing was uploaded. It is for this copy of the file:\n\n\
          {}\n\n\
          Tell your agent to go on: it runs asset.import_by_hand again, and gives you the steps. When \
-         Studio asks for the file, copy the path from here. If your agent names another one, stop.",
+         Studio asks for the file, copy the path from here. If your agent names another one, stop. \
+         In Studio, the model's name is the file's name in that path, without .glb.\n\n\
+         Before you press Import, do the two checks on this page:\n\n\
+         {GUIDE}\n\n\
+         Keep this window open until you are done.",
         spot.shown(&yes)
     ));
     Ok(())

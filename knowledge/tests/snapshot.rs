@@ -807,7 +807,21 @@ fn the_snapshot_is_never_kept_where_git_could_take_it() {
     {
         std::os::unix::fs::symlink(&worktree, root.join("link")).unwrap();
         assert!(Place::at(root.join("link/knowledge")).is_err());
+        // Only following this one shows the repository: nothing above the link's own name has it.
+        fs::create_dir(worktree.join("inside")).unwrap();
+        std::os::unix::fs::symlink(worktree.join("inside"), root.join("deep")).unwrap();
+        assert!(Place::at(root.join("deep/knowledge")).is_err());
     }
+    // `..` after a folder that isn't there yet leads into the repository once it is made. Windows
+    // takes the two out before it looks.
+    for back in ["nope/../worktree/knowledge", "nope/a/../../worktree/k"] {
+        assert!(Place::at(root.join(back)).is_err(), "{back}");
+    }
+    // After one that is there, it is followed as usual.
+    let beside = root.join("beside");
+    fs::create_dir(&beside).unwrap();
+    assert!(Place::at(beside.join("../worktree/knowledge")).is_err());
+    Place::at(beside.join("../knowledge")).unwrap();
     assert!(Place::at("knowledge".into()).is_err(), "a relative folder");
 
     // And if a repository is made around it later, Git ignores it.

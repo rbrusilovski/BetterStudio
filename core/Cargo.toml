@@ -69,6 +69,8 @@ rusqlite.workspace = true
 # Runs the import templates against the adapter's `mock_studio.luau`.
 mlua.workspace = true
 tempfile.workspace = true
+# The same crate with its test clock, which a test can stop and move (`tokio::time::pause`).
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # The trial of an AppContainer around Blender (`tests/blender_sandbox.rs`, roadmap 2I). The crate is
