@@ -307,6 +307,10 @@ BETTERSTUDIO_TEST_BLENDER=/path/to/blender cargo test -p betterstudio-core --tes
 
 In PowerShell, set `$env:BETTERSTUDIO_TEST_BLENDER` first. Only the tests read that variable.
 
-`core/tests/blender_sandbox.rs` has a script in a real Blender misbehave on purpose, and looks at what it could reach. BetterStudio has no sandbox around Blender yet. These tests show that without one everything can be reached, and try the sandboxes that [decision 0020](../docs/decisions/0020-blender-sandbox.md) proposes. Run them the same way, with `--test blender_sandbox` and `--test-threads 1` at the end. On Windows they replace what is on the clipboard.
+`core/tests/blender_sandbox.rs` has a script in a real Blender misbehave on purpose, and looks at what it could reach. BetterStudio has no sandbox around Blender yet. These tests show that without one everything can be reached, and try the sandboxes that [decision 0020](../docs/decisions/0020-blender-sandbox.md) proposes. Run them the same way, with `--test blender_sandbox` and `--test-threads 1` at the end.
+
+- On Windows they replace what is on the clipboard, and show a small colored window in the corner of the screen.
+- `BETTERSTUDIO_TEST_OTHER_DRIVE=<folder>` also tries a folder on another drive, such as a USB stick. `BETTERSTUDIO_TEST_OUTSIDE=1` also asks github.com for a page. GitHub's run sets both.
+- Everything they plant goes when they end. Stopped halfway, they can leave folders named `betterstudio tést …` in the home and temporary folders and a small program that waits up to 10 minutes. On macOS that can also be a job named `betterstudio.test.…`, two keychains in the run's folder and a settings file, and on Windows a scheduled job, a registry key, a saved password and an AppContainer profile, all with `betterstudio` in the name.
 
 GitHub's computers have no Blender. `.github/workflows/blender.yml` downloads 5.2.5 and 5.3.0, checks them, and runs both files on macOS and Windows, only when code that starts Blender or its sandbox changes.

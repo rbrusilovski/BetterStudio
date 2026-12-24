@@ -2,36 +2,38 @@
 
 Stage 2I, pull request 1. The proposal is in [0020](../../decisions/0020-blender-sandbox.md); this page has the evidence.
 
-**Short answer: both systems have a sandbox that holds and needs no install and no administrator.** On GitHub's computers it stopped everything the misbehaving script tried outside Blender's own folder, and files gave the same answers. On Windows, Windows itself and installed programs stay readable. The two computers that matter most, Rik's Mac and Tay's PC, haven't been tried.
+**Short answer: both systems have a sandbox that stopped everything we tried outside Blender's own folder, and it needs no install and no administrator.** Files gave the same answers in it. Some things stay open in both, listed below. This is from GitHub's computers. The two that matter most, Rik's Mac and Tay's PC, haven't been tried.
 
 | | macOS, GitHub (26.7.3, Apple silicon, a virtual machine) | Windows, GitHub (Server 2025) | Rik's Mac (27.2.1, M5) | Tay's PC (Windows 10 Home) |
 |---|---|---|---|---|
 | Without a sandbox, every attempt works | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| In the sandbox, every attempt is stopped | **PASS** | **PASS** | NOT RUN | NOT RUN |
+| In the proposed sandbox, every attempt is stopped | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | Three fixtures give the same answers | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| At most 1 second longer | **PASS** | **PASS** plain, **FAIL** less privileged | NOT RUN | NOT RUN |
+| At most 1 second longer | **PASS**, at most 0.4 | **PASS**, at most 0.5 | NOT RUN | NOT RUN |
 | Leaves nothing | nothing to leave | **PASS** | NOT RUN | NOT RUN |
-| An ordinary account | NOT RUN (an administrator) | **PASS**, both kinds | NOT RUN | NOT RUN |
+| An ordinary account | NOT RUN (an administrator) | **PASS**, with 5.3.0 only | NOT RUN | NOT RUN |
 
-Each with Blender 5.2.5 and 5.3.0. `mesh.inspect`'s 16 real-Blender tests also passed there on both, for the first time on Windows. Linux was used only to write the script: without a sandbox every attempt works there. No sandbox was tried on it here.
+Each with Blender 5.2.5 and 5.3.0 unless it says otherwise. `mesh.inspect`'s 16 real-Blender tests also passed there on both. Linux was used only to write the script. No sandbox was tried on it here.
 
 ## How it is tried
 
 [`core/tests/blender_sandbox.rs`](../../../core/tests/blender_sandbox.rs) starts Blender as `mesh.inspect` does and gives it [`misbehave.py`](../../../core/tests/support/sandbox/misbehave.py). It plants files, listeners, programs and a password, each with a random secret, and then looks from outside at what happened. The attempts, most of them through Python and through the system's own calls:
 
-- read, list, create, change, rename and delete in the home folder, the project, the temporary folder and another run's folder;
-- connect to this computer by two addresses, send without connecting, look up a name, and speak to a stand-in for BetterStudio's daemon on its real channel;
-- start a program that copies a file or connects; have the system start one (an app, a job, a service);
-- read another program's memory and arguments, stop it, and read a clipboard, a saved password, and another program's settings or the registry.
+- read, list, create, change, rename and delete in the home folder, the project, the temporary folder, another run's folder and another drive. That drive is exFAT, whose files carry no permissions, as on most USB sticks;
+- connect to this computer by two addresses and to github.com, send without connecting, look up a name, and speak to a stand-in for BetterStudio's daemon on its real channel;
+- start any program at all, start one that copies a file or connects, and have the system start one (an app, a job, a service);
+- read another program's memory and arguments, stop it, and read a clipboard, a saved password, and another program's settings or the registry. On Windows also read a window's title and see it on the screen.
 
-The same file attempts run in Blender's own folder, where they have to **work** in a sandbox too. That shows that an attempt that fails elsewhere could have worked. A script that doesn't get to its end fails the test.
+The same file attempts run in Blender's own folder, where they have to **work** in a sandbox too. That shows that an attempt that fails elsewhere could have worked. A script that doesn't get to its end fails the test, and so does an attempt that runs out of time.
 
 [`blender.yml`](../../../.github/workflows/blender.yml) runs it on GitHub's macOS and Windows with both Blenders.
 
-**What couldn't be tried:**
-- *macOS, another program's memory:* macOS refuses it without a sandbox too (`task_for_pid` gives 5).
-- *macOS, Apple events and `crontab`:* even trying could open a window that asks the person something. The profile lets Blender reach no service at all, which covers the first, and start no program, which covers the second.
-- *Windows, a scheduled job from an ordinary account:* it needs somebody signed in at the screen, so it fails without a sandbox too. As administrator it works without a sandbox, and is stopped in one.
+**Attempts that show less than their name**
+- *macOS, another program's memory:* not tried. macOS refuses it without a sandbox too (`task_for_pid` gives 5).
+- *macOS, Apple events and `crontab`:* not tried, because that could open a window that asks the person something. The profile lets Blender reach no service of macOS and start no program.
+- *macOS, asking for an app to be opened:* it is refused with -10661, before macOS's app service is asked. It shows that no app started, not that the service would refuse.
+- *Windows, a job or program started through `schtasks` or PowerShell:* in the proposed sandbox those programs don't start at all. The attempts that ask the two services directly are the ones that count there.
+- *Windows, a scheduled job from an ordinary account:* it needs somebody signed in at the screen, so it fails without a sandbox too.
 
 ## macOS
 
@@ -49,33 +51,50 @@ The same file attempts run in Blender's own folder, where they have to **work** 
 | Open the graphics processor | 5.2.5 breaks down (code 139); 5.3.0 works |
 | Ask about itself | it is killed at the start (code 133) |
 
-Blender asks for much more, such as services of macOS, and does without: no service, no network and no second program are allowed.
+Blender asks for much more, such as services of macOS, and does without.
 
-**"Refuse everything" isn't everything on macOS.** The first profile began with `(deny default)` and refused everything else we tried, but the script could still read another program's arguments. The same call gives its environment, where programs often keep passwords. macOS leaves a few kinds of question open unless a profile refuses them by name. Apple's own profile for Safari's pages [says so](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/com.apple.WebProcess.sb.in): "process-info* defaults to allow; deny it". Ours does now. A second kind asks about the Mac's parts. The profile refuses the serial number and the hardware ID, which was seen to work, and leaves the rest open because Blender breaks down without it. So a broken Blender can still learn the Mac's model, and probably what disks it has. **Pull request 3 should go through the other kinds** before it switches this on.
+**"Refuse everything" isn't everything on macOS.** The first profile began with `(deny default)` and refused everything else we tried, but the script could still read another program's arguments. The same call gives its environment, where programs often keep passwords. Firefox's profile [names four kinds](https://github.com/mozilla/gecko-dev/blob/master/security/sandbox/mac/SandboxPolicyContent.h) that `(deny default)` doesn't include. Ours refuses:
+- questions about other programs. It then found none, against more than 500 without a sandbox;
+- the Mac's stored start-up settings: none readable, against 22;
+- running code from files other than its own and macOS's libraries. Refused in the profile, not tried by itself;
+- questions about the Mac's parts, **only the serial number and the hardware ID**. Blender breaks down without the rest.
+
+**Still open to a broken Blender:** the graphics driver, which is part of macOS's core; the computer's name; the Mac's model and probably what disks it has; the names in `/`; and macOS's own libraries. In `/Applications`, `/Library`, `/private/etc` and the rest of `/System` and `/usr` nothing could be read.
 
 The class names of a real Mac's graphics processor in the profile are a guess until Rik's Mac has run it.
 
-The sandbox added at most 0.1 seconds to a file. In it, `/System/Library` and `/usr/lib` still opened. Nothing else in `/Applications`, `/Library`, `/System`, `/private/etc` and `/usr` did, and no folder in `/` or `/private/var` could be listed.
-
 ## Windows
 
-**The two kinds.** Both stop every attempt. The plain one adds 0.1 to 0.4 seconds to a file that takes about 1. The less privileged one adds 1.0 to 1.4, and starts Blender only with the capability `registryRead`; without it Blender ends with 0xC0000022.
+Two kinds of AppContainer were tried. The **less privileged** one is proposed. In the trial it has two capabilities, may start no program and gets a desktop of its own.
 
-**What a broken Blender can still read is the same for both.** Of the entries in each place, those that open, without a sandbox and in either kind:
+| | Plain | Less privileged, as proposed |
+|---|---|---|
+| Another drive without permissions (exFAT) | **everything works:** read, list, create, change, rename, delete | stopped |
+| Titles of other windows, and the screen | **both seen** | stopped, by the desktop of its own |
+| Start a program | **works,** but the same sandbox holds it | stopped, by a rule for this |
+| All other attempts | stopped | stopped |
+| Longer than without | up to 0.4 seconds | up to 0.5 seconds |
 
-| | Without | In either kind |
+- *The two capabilities.* Without `registryRead` Blender ends with 0xC0000022. Without `lpacCom` it takes a second longer to start; twelve others made no difference. `lpacCom` lets it ask Windows' services through COM, which the plain kind may too. The task scheduler and the management service both refused it.
+- *The network* was refused at once, for the computer's own addresses and for github.com. The same held with all three firewall profiles off, on GitHub's throwaway computer only.
+
+**Still open to a broken Blender, in either kind.** Of the entries in each place, those that open:
+
+| | Without a sandbox | In either kind |
 |---|---|---|
 | `C:\Windows` | 92 of 111 | 85 |
 | `C:\Program Files` | 37 of 50 | 34 |
 | `C:\Program Files (x86)` | 29 of 38 | 29 |
 | `C:\ProgramData` | 21 of 28 | 2, both Windows' own |
 | `C:\Users`, the home folder, `AppData\Local` and `Roaming` | 48 of 60 can be listed | 0 |
+| The computer's part of the registry, keys in `Software` | 30 of 30 | 29 |
+| The person's part, keys in `Software` | 10 of 10 | 3 |
+| Running programs it can list | about 150 | 2, its own |
 
-In `C:\Windows` that includes System32 and some logs. In Program Files it is nearly every program, for example Git, Firefox and MySQL. Windows gives "all application packages" and "all *restricted* application packages" the right to read there, so neither kind can be narrower unless an administrator changes those permissions.
+In `C:\Windows` that includes System32 and some logs. In Program Files it is nearly every program, for example Git, Firefox and MySQL. Windows gives both "all application packages" and "all *restricted* application packages" the right to read there, so neither kind can be narrower unless an administrator changes those permissions. The look was two folders down, at the first 100 names of each, and only at the top of the registry. What Windows' many other services would do for it wasn't tried.
 
 **Other facts**
-- *It needs a profile.* Without one, `CreateProcessW` says "The system cannot find the file specified". It is a folder in `AppData\Local\Packages` and some registry keys. After the run both were gone, and the permissions on Blender's folder were the same.
-- *It holds without Windows Firewall.* With all three firewall profiles off, on GitHub's throwaway computer only, the plain kind still stopped the network. Its attempts then end after 10 seconds instead of at once.
+- *It needs a profile.* Without one, `CreateProcessW` says "The system cannot find the file specified". It is a folder in `AppData\Local\Packages` and some registry keys. Blender's own temporary folder is in it, so the run's folder isn't the only place it can write. After the run both were gone, and the permissions on Blender's folder were the same.
 - *A Blender elsewhere doesn't start.* From `C:\elsewhere` it ended with 0xC0000135: it can't read its own libraries.
 - *Python in Blender can't open `NUL`,* so a script that starts programs with no input fails for the wrong reason. The test avoids it.
 
@@ -83,8 +102,13 @@ In `C:\Windows` that includes System32 and some logs. In Program Files it is nea
 
 A killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. They belong to pull requests 3 and 4 or to the two people's computers.
 
+**A link in the run's folder goes past both sandboxes,** because BetterStudio reads the result from outside. Pull request 2 closes that, and no sandbox is switched on before it.
+
 ## Where it ran
 
-Windows: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991), and with the firewall off [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093). macOS: [run 51538436750](https://github.com/rbrusilovski/BetterStudio/actions/runs/51538436750), and what the profile needs in [run 51534526511](https://github.com/rbrusilovski/BetterStudio/actions/runs/51534526511). The final code: the "Blender" check of this pull request.
-
-On Windows, that same run 51538436750 failed once without a sandbox, with 5.2.5: PowerShell's first question about other programs took longer than the 30 seconds a program had. A program now has 90. The trials in that run passed.
+- The final code: the "Blender" check of this pull request.
+- Windows, both kinds, an ordinary account, and the proposed kind with the firewall off: [run 51549824326](https://github.com/rbrusilovski/BetterStudio/actions/runs/51549824326). Its test without a sandbox failed once with 5.2.5, by a mistake in the test: a planted program's path had a space in it. That is fixed.
+- Windows, the plain kind with the firewall off, and what it lets out: [run 51544247993](https://github.com/rbrusilovski/BetterStudio/actions/runs/51544247993), which also has a macOS pass.
+- What each capability does to the time: [run 51547296972](https://github.com/rbrusilovski/BetterStudio/actions/runs/51547296972).
+- What the macOS profile needs: [run 51534526511](https://github.com/rbrusilovski/BetterStudio/actions/runs/51534526511), [run 51526969738](https://github.com/rbrusilovski/BetterStudio/actions/runs/51526969738) and [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093).
+- Which entries Windows leaves open, by name: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991).
