@@ -463,12 +463,13 @@ impl Reference {
             ));
         }
         let (functions, types) = self.functions_and_types(&question.question);
-        let last = |named: &NamedApi| {
-            let name = named.name.trim_end_matches("()");
-            let last = name.rsplit(['.', ':']).next().unwrap_or(name);
-            last.to_lowercase()
-        };
-        let members = names.iter().map(last).collect();
+        let mut members = Vec::new();
+        for named in &names {
+            let last = named.name.trim_end_matches("()").rsplit(['.', ':']).next();
+            // Words are looked for one by one, also those of `run_all`.
+            let words = last.into_iter().flat_map(|last| last.split('_'));
+            members.extend(words.map(str::to_lowercase));
+        }
         let named = Named {
             entries,
             functions,
@@ -483,10 +484,19 @@ impl Reference {
             sides::other(&question_sides, &about).is_some()
         };
         let found = index.search(&question.question, &named, other_side, MOST_PASSAGES)?;
-        let (mut ours, passages): (Vec<Hit>, Vec<Hit>) = found
+        let (ours, passages): (Vec<Hit>, Vec<Hit>) = found
             .hits
             .into_iter()
             .partition(|hit| index.passage(hit.at).spot.is_ours());
+        // Something of ours that seems to be about something else is only named, unless there is
+        // nothing else.
+        let (aside, fitting): (Vec<Hit>, Vec<Hit>) = ours.into_iter().partition(|hit| hit.aside);
+        let only_aside = fitting.is_empty() && passages.is_empty() && !aside.is_empty();
+        let (mut ours, aside) = if only_aside {
+            (aside, fitting)
+        } else {
+            (fitting, aside)
+        };
         let best = ours.iter().map(|hit| hit.share).fold(0.0, f64::max);
         let mut more_ours = Vec::new();
         let (mut measured, mut disagreements) = (0, 0);
@@ -502,6 +512,7 @@ impl Reference {
             }
             kept
         });
+        more_ours.extend(aside.iter().map(|hit| hit.at));
         if found.cut {
             left_out.push(format!(
                 "Only the first {} words that say something were looked for: ask about the rest \
@@ -591,6 +602,7 @@ impl Reference {
             answer.status = match (from_us, answer.passages.len()) {
                 (0, 0) => Fits::NothingFound,
                 (0, _) if found.weak => Fits::Weak,
+                _ if only_aside => Fits::Weak,
                 _ => Fits::Found,
             };
             answer.says = says(&answer, &plan, &found.words, &found.unknown);

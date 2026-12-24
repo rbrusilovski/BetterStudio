@@ -928,6 +928,126 @@ fn every_finding_can_be_found() {
     }
 }
 
+/// Whoever asks about something that BetterStudio measured is shown it, or told that it is there.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn a_finding_that_fits_is_shown_or_named() {
+    let (place, _, _) = snapshot();
+    let reader = Reader::default();
+    let findings = findings();
+    let mut missed = Vec::new();
+    let questions = [
+        (
+            "mesh-limits",
+            "What is the maximum number of vertices for an EditableMesh?",
+        ),
+        (
+            "mesh-limits",
+            "How many triangles can an EditableMesh have?",
+        ),
+        (
+            "mesh-save-lost",
+            "Is a mesh built in code still there after saving and reopening the place?",
+        ),
+        (
+            "mesh-save-lost",
+            "Do I lose meshes made with EditableMesh when I close Studio?",
+        ),
+        (
+            "mesh-playtest",
+            "Do meshes I build while editing show up in a playtest?",
+        ),
+        (
+            "mesh-client-count",
+            "How many EditableMesh objects can a client have?",
+        ),
+        (
+            "mesh-empty-copy",
+            "Why is the mesh from CreateEditableMeshAsync empty?",
+        ),
+        (
+            "mesh-collision-readback",
+            "Why does my MeshPart's Box collision read back as Hull?",
+        ),
+        (
+            "surface-appearance-content",
+            "Does CreateSurfaceAppearanceAsync accept content from CreateDataModelContentAsync?",
+        ),
+        (
+            "surface-appearance-content",
+            "Which images can a SurfaceAppearance take?",
+        ),
+        (
+            "mcp-missing-path",
+            "What does inspect_instance() return for a path that doesn't exist?",
+        ),
+        (
+            "mcp-missing-path",
+            "What happens when a path is missing in inspect_instance?",
+        ),
+        (
+            "mcp-partial-luau",
+            "If my Luau errors halfway through execute_luau(), are the earlier changes kept?",
+        ),
+        (
+            "mcp-undo-recording",
+            "Does one undo take back a whole execute_luau call?",
+        ),
+        (
+            "mcp-float-readback",
+            "Why does a transparency of 0.3 read back as a different number?",
+        ),
+        (
+            "mcp-unique-id",
+            "Is the uniqueId of an instance the same after I reopen the place?",
+        ),
+        (
+            "mcp-script-read-format",
+            "Does script_read() return line numbers?",
+        ),
+        (
+            "script-sync-newlines",
+            "What does Script Sync do with Windows line endings?",
+        ),
+        (
+            "playtest-stopped-luau",
+            "What happens to running Luau when a playtest stops?",
+        ),
+        (
+            "cancelled-luau-windows",
+            "Does cancelling execute_luau stop it on Windows?",
+        ),
+        (
+            "position-precision",
+            "How precise are positions far from the origin?",
+        ),
+        ("redo-emptied", "Does execute_luau clear the redo history?"),
+    ];
+    for (id, question) in questions {
+        let finding = list(&findings["findings"]).iter().find(|of| of["id"] == id);
+        let finding = finding.unwrap();
+        let answer = ask(&reader, &place, question);
+        let says = finding["says"].as_str().unwrap();
+        let in_disagreements = answer.disagreements.iter().flat_map(|of| &of.positions);
+        let shown = answer.our_findings.iter().any(|of| of.says == says)
+            || in_disagreements.into_iter().any(|of| of.says == says);
+        let left_out = answer.left_out.unwrap_or_default();
+        if !shown && !left_out.contains(finding["about"].as_str().unwrap()) {
+            missed.push(question);
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+    for question in [
+        "What is the maximum number of vertices for an EditableMesh?",
+        "How many currencies can I use with AnalyticsService:LogEconomyEvent()?",
+    ] {
+        assert!(
+            !ask(&reader, &place, question).disagreements.is_empty(),
+            "{question}"
+        );
+    }
+}
+
 /// What the reference has on a name is shown for any question with that name in it.
 #[test]
 #[ignore = "needs the real knowledge snapshot"]

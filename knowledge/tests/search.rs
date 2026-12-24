@@ -564,6 +564,48 @@ fn a_finding_shows_for_the_function_it_is_about() {
     );
 }
 
+/// A tool is the same with `()` behind it, and a function counts where a finding only mentions it
+/// when the rest of the question fits too.
+#[test]
+fn a_finding_shows_for_a_tool_however_it_is_written() {
+    let findings = json!({ "findings": [
+        about("missing", "The winder: a missing bobbin isn't reported", "wind_all says nothing of it."),
+        about("copper", "Lacquer: which bobbins it takes", "SprayBobbinAsync refused copper bobbins."),
+    ], "disagreements": [] });
+    let noise = noise(60, "A foreman stands in the shed, and so does another");
+    let setup = Setup::new(&docs(&noise)).with(&findings);
+    for (question, says) in [
+        (
+            "What does wind_all say of a missing bobbin?",
+            "wind_all says",
+        ),
+        (
+            "What does wind_all() say of a missing bobbin?",
+            "wind_all says",
+        ),
+        (
+            "Does SprayBobbinAsync take copper?",
+            "SprayBobbinAsync refused",
+        ),
+        (
+            "Does Sprayer:SprayBobbinAsync() take copper?",
+            "SprayBobbinAsync refused",
+        ),
+    ] {
+        let answer = setup.ask(question);
+        let shown: Vec<&str> = answer
+            .our_findings
+            .iter()
+            .map(|of| of.says.as_str())
+            .collect();
+        assert!(
+            shown.len() == 1 && shown[0].starts_with(says),
+            "{question}: {shown:?}"
+        );
+        assert_eq!(answer.status, Fits::Found, "{question}");
+    }
+}
+
 /// A finding has to be about what was asked, and one that fits much less than the best is only
 /// named.
 #[test]
@@ -599,16 +641,34 @@ fn a_finding_that_only_shares_some_words_is_not_shown() {
         about("barge", "Shipping a crate by barge", "Brass umbrellas sink, wet or dry."),
         about("stop", "Stop: with wet hands", "It slips."),
     ], "disagreements": [] });
-    let setup = Setup::new(&docs(&noise)).with(&findings);
+    let mut pages = noise.clone();
+    let umbrellas = page("Umbrellas", "Where brass umbrellas go when they sink.");
+    pages.push(("content/en-us/umbrellas.md".into(), umbrellas));
+    let setup = Setup::new(&docs(&pages)).with(&findings);
     let says = |question: &str| -> Vec<String> {
         let ours = setup.ask(question).our_findings.into_iter();
         ours.map(|of| of.says).collect()
     };
-    // The words are in it, but not in what it is about.
-    assert!(says("Where do brass umbrellas go?").is_empty());
     assert_eq!(says("Do brass umbrellas sink by barge?").len(), 1);
-    // It has the other words, but not the name that was asked about.
-    assert!(says("Do brass umbrellas sink by barge in Polish()?").is_empty());
+    // The words are in it, but not in what it is about. Or it has the other words, but not the
+    // name that was asked about. Either way it isn't shown, and the answer says that it is there.
+    for question in [
+        "Where do brass umbrellas go?",
+        "Do brass umbrellas sink by barge in Polish()?",
+    ] {
+        let answer = setup.ask(question);
+        assert!(answer.our_findings.is_empty(), "{question}");
+        assert!(!answer.passages.is_empty(), "{question}");
+        let left_out = answer.left_out.unwrap_or_default();
+        assert!(
+            left_out.contains("\"Shipping a crate by barge\""),
+            "{question}: {left_out}"
+        );
+    }
+    // With nothing else to show, it is shown, and not as something that fits.
+    let alone = Setup::new(&docs(&noise)).with(&findings);
+    let answer = alone.ask("Where do brass umbrellas go?");
+    assert_eq!((answer.our_findings.len(), answer.status), (1, Fits::Weak));
     // The types before a member needn't be in it.
     assert_eq!(says("Is Lathe.Gear:Stop() wet?"), ["It slips."]);
 }

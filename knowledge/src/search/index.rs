@@ -150,13 +150,18 @@ pub(crate) struct Passage {
 impl Passage {
     /// Whether it is about one of these names: its title has it, as it is written.
     fn is_about(&self, names: &[String]) -> bool {
-        let part_of_name = |c: char| c.is_alphanumeric() || c == '_';
-        let mut titles = self.title.iter();
-        titles.any(|title| {
-            let mut words = title.split(|c| !part_of_name(c));
-            words.any(|word| names.iter().any(|name| name == word))
-        })
+        self.title.iter().any(|title| has_any(title, names))
     }
+
+    /// Whether it has one of these names anywhere, as it is written.
+    fn names_any(&self, names: &[String]) -> bool {
+        self.is_about(names) || has_any(&self.text, names)
+    }
+}
+
+fn has_any(text: &str, names: &[String]) -> bool {
+    let mut words = text.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+    words.any(|word| names.iter().any(|name| name == word))
 }
 
 /// A passage that shares enough words with a question.
@@ -168,6 +173,8 @@ pub(crate) struct Hit {
     pub missing: Vec<String>,
     /// How much of the question it has: 1 for all of it.
     pub share: f64,
+    /// BetterStudio wrote it, and it shares enough words but seems to be about something else.
+    pub aside: bool,
 }
 
 /// What a question gave.
@@ -209,8 +216,8 @@ pub(crate) struct Named {
     /// Names of one function or tool, such as `run_all` and `PolishAll`. Whatever BetterStudio
     /// wrote about one of them is about the question.
     pub functions: Vec<String>,
-    /// Every API name without its type, in small letters. What BetterStudio wrote is only about
-    /// the question when it has one of them.
+    /// The words of every API name without its type, in small letters. What BetterStudio wrote is
+    /// only about the question when it has one of them.
     pub members: Vec<String>,
     /// The types in `Type.Member`, in small letters. What BetterStudio wrote about the member
     /// needn't have the type.
@@ -515,12 +522,15 @@ impl Index {
             let mut names = rows.iter().zip(&score.has).filter(|(row, _)| row.is_member);
             named.members.is_empty() || names.any(|(_, has)| *has)
         };
+        let is_about = |at: usize, score: &Score| {
+            let passage = &self.passages[at];
+            (about_it(at) && has_a_name(score)) || passage.names_any(&named.functions)
+        };
         let wanted = |at: usize, score: &Score| {
             let passage = &self.passages[at];
             let enough = self.share(at, &rows, score, odd) >= ENOUGH;
             if passage.spot.is_ours() {
-                (enough && telling(score) && about_it(at) && has_a_name(score))
-                    || passage.is_about(&named.functions)
+                (enough && telling(score)) || passage.is_about(&named.functions)
             } else {
                 enough || first_of_name.contains(&at)
             }
@@ -568,6 +578,7 @@ impl Index {
             found.hits.push(Hit {
                 at,
                 share: self.share(at, &rows, &scores[&at], 0),
+                aside: self.passages[at].spot.is_ours() && !is_about(at, &scores[&at]),
                 missing: has
                     .filter(|(has, _)| !**has)
                     .map(|(_, word)| word.clone())

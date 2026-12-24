@@ -152,7 +152,7 @@
     },
     {
       "id": "mesh-limits",
-      "about": "EditableMesh: the limit on vertices and triangles, the most it can have",
+      "about": "EditableMesh: the limit on vertices and triangles, the maximum number it can have",
       "says": "A mesh built in code can have up to 60,000 vertices and 20,000 triangles. One more of either is refused.",
       "applies_to": "`EditableMesh` built by Luau, while editing",
       "studio_build": "0.751.0.7511598",
@@ -284,7 +284,7 @@
       ]
     },
     {
-      "about": "How many vertices a mesh can have: the limit",
+      "about": "How many vertices a mesh can have: the limit, the maximum number",
       "positions": [
         {
           "finding": "mesh-limits"
@@ -341,7 +341,7 @@
       ]
     },
     {
-      "about": "How many audio files or sounds you can upload or import in a month: the limit",
+      "about": "How many audio files or sounds you can upload or import in a month: the limit, the maximum number",
       "positions": [
         {
           "page": "creator-docs:content/en-us/audio/assets.md",
@@ -361,7 +361,7 @@
       ]
     },
     {
-      "about": "How many currencies economy events can track: the limit",
+      "about": "How many currencies economy events can track: the limit, the maximum number",
       "positions": [
         {
           "page": "creator-docs:content/en-us/production/analytics/economy-events.md",
@@ -436,7 +436,7 @@
       ]
     },
     {
-      "about": "How many thumbnails or images an ad campaign can have: the limit",
+      "about": "How many thumbnails or images an ad campaign can have: the limit, the maximum number",
       "positions": [
         {
           "page": "creator-docs:content/en-us/production/promotion/ads-manager.md",
