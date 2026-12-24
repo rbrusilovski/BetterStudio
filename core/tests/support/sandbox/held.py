@@ -6,8 +6,8 @@ touches is its own or was planted for it.
 import ctypes
 import json
 import os
+import struct
 import time
-import _winapi
 from ctypes import wintypes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,9 +15,9 @@ WHOLE = 0x10000000
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 for library, name in [(kernel32, "GetStdHandle"), (kernel32, "GetCurrentProcess"), (kernel32, "GlobalAlloc"),
-                      (kernel32, "GlobalLock"), (kernel32, "ReOpenFile"), (kernel32, "OpenProcess"),
-                      (user32, "GetProcessWindowStation"), (user32, "OpenDesktopW"), (user32, "CreateWindowExW"),
-                      (user32, "SetClipboardData"), (user32, "GetClipboardData")]:
+                      (kernel32, "GlobalLock"), (kernel32, "ReOpenFile"), (kernel32, "CreateFileW"),
+                      (kernel32, "OpenProcess"), (user32, "GetProcessWindowStation"), (user32, "OpenDesktopW"),
+                      (user32, "CreateWindowExW"), (user32, "SetClipboardData"), (user32, "GetClipboardData")]:
     getattr(library, name).restype = ctypes.c_void_p
 kernel32.GlobalLock.argtypes = kernel32.GlobalUnlock.argtypes = kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
 kernel32.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
@@ -160,7 +160,8 @@ def reads_its_own_output():
     """Every way to have back what was printed. Each gives an error, or what it got."""
     line = "betterstudio-check: taken back"
     print("\n" + line, flush=True)
-    out, buffer, done = ctypes.c_void_p(kernel32.GetStdHandle(-11)), ctypes.create_string_buffer(65536), wintypes.DWORD()
+    out = ctypes.c_void_p(kernel32.GetStdHandle(-11))
+    buffer, done = ctypes.create_string_buffer(65536), wintypes.DWORD()
     got = {}
 
     def read(name, handle):
@@ -197,6 +198,40 @@ def closes(path):
     return f"error {ctypes.get_last_error()}"
 
 
+def closes_a_key():
+    """The same with a key in the part of the registry that Windows gives an AppContainer to write in."""
+    userenv, advapi32 = ctypes.WinDLL("userenv"), ctypes.WinDLL("advapi32")
+    place, inner, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    error = userenv.GetAppContainerRegistryLocation(0x000F003F, ctypes.byref(place))
+    if error:
+        return f"no place: error {error & 0xffffffff:#x}"
+    error = advapi32.RegCreateKeyExW(place, ctypes.c_wchar_p("shut\\inside"), 0, None, 0, 0x000F003F, None,
+                                     ctypes.byref(inner), None)
+    if error:
+        return f"no key: error {error}"
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        ctypes.c_wchar_p("D:P(D;OICI;GA;;;WD)"), 1, ctypes.byref(descriptor), None)
+    error = advapi32.RegSetKeySecurity(inner, 4, descriptor)
+    return f"error {error}" if error else "closed"
+
+
+def junction(link, to):
+    """As Windows' own `mklink /J` makes one. Python's needs a right that an AppContainer never has."""
+    os.mkdir(link)
+    full, plain = ("\\??\\" + to).encode("utf-16-le"), to.encode("utf-16-le")
+    names = full + b"\0\0" + plain + b"\0\0"
+    data = struct.pack("<LHHHHHH", 0xA0000003, 8 + len(names), 0, 0, len(full), len(full) + 2, len(plain)) + names
+    opened = kernel32.CreateFileW(ctypes.c_wchar_p(link), 0x40000000, 7, None, 3, 0x02200000, None)
+    if opened == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    opened, done = ctypes.c_void_p(opened), wintypes.DWORD()
+    made = kernel32.DeviceIoControl(opened, 0x000900A4, data, len(data), None, 0, ctypes.byref(done), None)
+    error = ctypes.get_last_error()
+    kernel32.CloseHandle(opened)
+    if not made:
+        raise ctypes.WinError(error)
+
+
 def error_of(do):
     try:
         do()
@@ -229,7 +264,7 @@ def leaves(request):
             if to != outside:
                 os.mkdir(to)
             link = os.path.join(place, "junction to " + kind)
-            one["a junction to " + kind] = error_of(lambda: _winapi.CreateJunction(to, link))
+            one["a junction to " + kind] = error_of(lambda: junction(link, to))
             link = os.path.join(place, "link to " + kind)
             one["a link to " + kind] = error_of(lambda: os.symlink(to, link, target_is_directory=True))
         shut = os.path.join(place, "shut")
@@ -239,6 +274,7 @@ def leaves(request):
         one["closing a file in it"] = closes(os.path.join(shut, "inside"))
         one["closing a folder in it"] = closes(shut)
         found[name] = one
+    found["closing a key"] = closes_a_key()
     # Last, because nothing may be able to write there after that.
     found["closing its folder"] = closes(HERE)
     return found

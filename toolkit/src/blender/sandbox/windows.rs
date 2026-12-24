@@ -30,7 +30,7 @@ use windows_sys::Win32::Foundation::{
     STATUS_DLL_INIT_FAILED, STATUS_DLL_NOT_FOUND,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS,
     SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{
@@ -164,8 +164,8 @@ fn why_it_never_ran(finished: &Finished) -> Option<(&'static str, &'static str)>
     }
 }
 
-/// Opens `folder` and all that is in it to the AppContainer `sid`: to read, write and delete, but not to
-/// change who may.
+/// Lets the AppContainer `sid` read, write and delete in `folder` and all that will be in it, but not change
+/// who may.
 fn allow(folder: &Path, sid: PSID) -> io::Result<()> {
     let folder = wide(folder.as_os_str());
     let access = EXPLICIT_ACCESS_W {
@@ -173,7 +173,7 @@ fn allow(folder: &Path, sid: PSID) -> io::Result<()> {
             | FILE_GENERIC_WRITE
             | FILE_GENERIC_EXECUTE
             | DELETE,
-        grfAccessMode: GRANT_ACCESS,
+        grfAccessMode: SET_ACCESS,
         grfInheritance: OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
         Trustee: TRUSTEE_W {
             TrusteeForm: TRUSTEE_IS_SID,
@@ -243,20 +243,32 @@ impl Profile {
             let name = wide_name.as_ptr();
             CreateAppContainerProfile(name, name, name, ptr::null(), 0, &mut sid.0)
         })?;
-        match folder_of_all(sid.0) {
-            Ok(all) => Ok(Self {
-                name,
-                sid,
-                all,
-                _in_use: in_use,
-            }),
-            Err(err) => {
-                // Blender never ran in it, so there is nothing in its folder to look out for.
-                // SAFETY: the name ends in a zero.
-                unsafe { DeleteAppContainerProfile(wide_name.as_ptr()) };
-                Err(err)
+        let all = folder_of_all(sid.0).inspect_err(|_| {
+            // Blender never ran in it, so there is nothing in its folder to look out for.
+            // SAFETY: the name ends in a zero.
+            unsafe { DeleteAppContainerProfile(wide_name.as_ptr()) };
+        })?;
+        let new = Self {
+            name,
+            sid,
+            all,
+            _in_use: in_use,
+        };
+        new.keep_open(&new.all.join(&new.name))?;
+        Ok(new)
+    }
+
+    /// Windows lets what runs in the AppContainer say who may use its folder, and Blender could close it to
+    /// everybody. Then it couldn't be deleted. So this takes that right away, before Blender runs.
+    fn keep_open(&self, folder: &Path) -> io::Result<()> {
+        allow(folder, self.sid.0)?;
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                self.keep_open(&entry.path())?;
             }
         }
+        Ok(())
     }
 
     /// Deletes the profiles that daemons left when they were killed. What can't be deleted now is tried again

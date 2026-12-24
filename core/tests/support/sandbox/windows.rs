@@ -382,7 +382,11 @@ fn real_held_blender_ends_at_its_limits() {
                     stop.ask("cancel_requested");
                 }
                 let result = running.join().unwrap().unwrap();
-                assert!(has_ended(&process, Duration::ZERO), "Blender still runs");
+                // Windows counts it as gone a moment before it says so to those who wait for it.
+                assert!(
+                    has_ended(&process, Duration::from_secs(2)),
+                    "Blender still runs"
+                );
                 ran = Some(result);
             });
         });
