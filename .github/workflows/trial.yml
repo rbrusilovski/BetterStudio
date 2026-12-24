@@ -79,9 +79,30 @@ jobs:
         run: |
           run() { cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 "$@" < /dev/null || true; }
           export BETTERSTUDIO_TEST_BLENDER='C:\Program Files\Blender Foundation\Blender 5.3\blender.exe'
-          mkdir /c/variants
-          for v in none job win32k token "token station" station; do
-            echo "=== $v"; echo "$v" > /c/variants/now; rm -f /c/variants/said.txt
-            run trial_windows_with_a_less 2>&1 | grep -v "^stopped\|^WORKED  own"
-            echo "--- said"; sort /c/variants/said.txt | uniq -c
-          done
+          cat > hold.py <<'END'
+          import ctypes, sys, time
+          from ctypes import wintypes
+          u, a = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("advapi32")
+          u.GetProcessWindowStation.restype = u.CreateWindowStationW.restype = ctypes.c_void_p
+          class SA(ctypes.Structure):
+              _fields_ = [("n", wintypes.DWORD), ("sd", ctypes.c_void_p), ("i", wintypes.BOOL)]
+          if sys.argv[1] == "persons":
+              what, sd, need = wintypes.DWORD(4), ctypes.create_string_buffer(4096), wintypes.DWORD()
+              print("read", u.GetUserObjectSecurity(ctypes.c_void_p(u.GetProcessWindowStation()), ctypes.byref(what), sd, 4096, ctypes.byref(need)))
+              text = ctypes.c_wchar_p()
+              a.ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 4, ctypes.byref(text), None)
+              print("the person's station", text.value)
+              sa = SA(24, ctypes.addressof(sd), 0)
+              made = u.CreateWindowStationW(None, 0, 0x80000000 | 8, ctypes.byref(sa))
+          elif sys.argv[1] == "default":
+              made = u.CreateWindowStationW(None, 0, 0x80000000 | 8, None)
+          name = ctypes.create_unicode_buffer(200)
+          u.GetUserObjectInformationW(ctypes.c_void_p(made), 2, name, 400, None)
+          print("held", made, ctypes.get_last_error(), name.value, flush=True)
+          time.sleep(float(sys.argv[2]))
+          END
+          one() { run trial_windows_with_a_less 2>&1 | grep -v "^stopped"; }
+          echo "=== usual"; one
+          echo "=== a station like Chrome's is there"; python hold.py persons 60 & sleep 3; one; wait
+          echo "=== one with the ordinary rights is there"; python hold.py default 60 & sleep 3; one; wait
+          echo "=== two at once"; one & one; wait

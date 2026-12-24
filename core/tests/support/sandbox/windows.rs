@@ -15,8 +15,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GENERIC_ALL, GetLastError, HANDLE, LocalFree, STILL_ACTIVE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    ConvertStringSidToSidW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
@@ -28,11 +27,16 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
-use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, HDESK};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW,
+    GetProcessWindowStation, GetUserObjectInformationW, HDESK, HWINSTA, SetProcessWindowStation,
+    UOI_NAME,
+};
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
     STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
@@ -62,6 +66,9 @@ const PLAIN: &str = "plain";
 const LESS_PRIVILEGED: &str = "less privileged";
 /// The command line to run there.
 const LINE: &str = "BETTERSTUDIO_TEST_LINE";
+/// To make a desktop in a window station, and to read the station's name: WINSTA_CREATEDESKTOP and
+/// WINSTA_READATTRIBUTES.
+const WINSTA_CREATE: u32 = 0x0008 | 0x0002;
 /// The AppContainer's name, another one for each run, so that no run may open another's folder.
 const NAME: &str = "BETTERSTUDIO_TEST_APPCONTAINER_NAME";
 
@@ -378,119 +385,93 @@ fn capability(name: &str) -> PSID {
     }
 }
 
-/// A new desktop that only this account and the AppContainer `sid` may use. On it, Blender finds none of the
-/// person's windows and no picture of the screen. It goes when its last handle is closed.
-fn token(which: i32) -> (HANDLE, Vec<u64>) {
-    use windows_sys::Win32::Security::GetTokenInformation;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+/// A desktop of its own for Blender, with the name to start it on. It goes when its last handle is closed.
+struct Desktop {
+    name: Vec<u16>,
+    station: HWINSTA,
+    desktop: HDESK,
+}
+
+/// Makes a desktop that only this account and the AppContainer `sid` may use, in a window station apart from
+/// the person's. A desktop in the person's station isn't enough: from there, a sandboxed program can open the
+/// person's desktop, read the titles of its windows and see the screen.
+fn own_desktop(sid: PSID) -> io::Result<Desktop> {
+    // Windows names the station after the sign-in, so all runs share one, and other programs may use it too.
+    // It holds nothing but desktops here, each open to one run only. The first group is every less privileged
+    // AppContainer.
+    let station = made_for("S-1-15-2-2", |security| {
+        // SAFETY: `security` is valid for this call.
+        unsafe { CreateWindowStationW(ptr::null(), 0, WINSTA_CREATE, security) }
+    })?;
+    let name = format!("BetterStudio.Trial.{}", uuid::Uuid::new_v4().simple());
+    // SAFETY: the station is open until the end of this function or, if all goes well, until the desktop
+    // is closed. This program does nothing with windows itself, and goes back to its own station at once.
     unsafe {
-        let mut token = ptr::null_mut();
-        assert_ne!(
-            OpenProcessToken(GetCurrentProcess(), 0xF01FF, &mut token),
-            0
+        let mut its_name = [0u16; 256];
+        let size = size_of_val(&its_name) as u32;
+        let named = GetUserObjectInformationW(
+            station,
+            UOI_NAME,
+            its_name.as_mut_ptr().cast(),
+            size,
+            ptr::null_mut(),
         );
-        let mut buffer = vec![0u64; 512];
-        let mut size = 0;
-        assert_ne!(
-            GetTokenInformation(token, which, buffer.as_mut_ptr().cast(), 4096, &mut size),
-            0
-        );
-        (token, buffer)
+        let before = GetProcessWindowStation();
+        let desktop = if named != 0 && SetProcessWindowStation(station) != 0 {
+            let wide_name = wide(&name);
+            made_for(&sid_text(sid), |security| {
+                let name = wide_name.as_ptr();
+                CreateDesktopW(name, ptr::null(), ptr::null(), 0, GENERIC_ALL, security)
+            })
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        SetProcessWindowStation(before);
+        match desktop {
+            Ok(desktop) => {
+                let length = its_name.iter().take_while(|unit| **unit != 0).count();
+                let its_name = String::from_utf16(&its_name[..length]).unwrap();
+                Ok(Desktop {
+                    name: wide(&format!(r"{its_name}\{name}")),
+                    station,
+                    desktop,
+                })
+            }
+            Err(err) => {
+                CloseWindowStation(station);
+                Err(err)
+            }
+        }
     }
 }
 
-fn said(what: &str) {
-    use std::io::Write;
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(r"C:\variants\said.txt")
-        .unwrap();
-    writeln!(file, "{what}").unwrap();
-}
-
-/// (its first word, what the file says)
-fn variant() -> String {
-    fs::read_to_string(r"C:\variants\now")
-        .unwrap_or_default()
-        .trim()
-        .to_string()
-}
-
-fn own_desktop(sid: PSID) -> io::Result<(Vec<u16>, HDESK)> {
-    let name = wide(&format!(
-        "BetterStudio.Trial.{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+/// Has `make` make something that this account and `sid` may use, and nobody else.
+fn made_for(
+    sid: &str,
+    make: impl FnOnce(*const SECURITY_ATTRIBUTES) -> HANDLE,
+) -> io::Result<HANDLE> {
     // The last part lets in a program with a low integrity level, as all in an AppContainer are.
-    let (_, user) = token(1);
-    let user = sid_text(user[0] as PSID);
-    let rights = format!(
-        "D:(A;;GA;;;{user})(A;;GA;;;{})S:(ML;;NW;;;LW)",
-        sid_text(sid)
-    );
+    let rights = wide(&format!("D:(A;;GA;;;OW)(A;;GA;;;{sid})S:(ML;;NW;;;LW)"));
     let mut security = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: ptr::null_mut(),
         bInheritHandle: 0,
     };
-    // SAFETY: both texts end in a zero. Windows makes the descriptor, which is freed once, after its last use.
+    // SAFETY: the text ends in a zero. Windows makes the descriptor, which is freed once, after its last use.
     unsafe {
-        let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide(&rights).as_ptr(),
+        let descriptor = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rights.as_ptr(),
             SDDL_REVISION_1,
             &mut security.lpSecurityDescriptor,
             ptr::null_mut(),
         );
-        if made == 0 {
+        if descriptor == 0 {
             return Err(io::Error::last_os_error());
         }
-        use windows_sys::Win32::System::StationsAndDesktops::*;
-        let old = GetProcessWindowStation();
-        let mut station_name = Vec::new();
-        if variant().contains("station") {
-            let station = CreateWindowStationW(ptr::null(), 0, 0x0002_037F, &security);
-            if station.is_null() {
-                said(&format!("no station: {}", io::Error::last_os_error()));
-            } else {
-                let mut buffer = [0u16; 200];
-                GetUserObjectInformationW(
-                    station,
-                    UOI_NAME,
-                    buffer.as_mut_ptr().cast(),
-                    400,
-                    ptr::null_mut(),
-                );
-                station_name = buffer
-                    .iter()
-                    .copied()
-                    .take_while(|c| *c != 0)
-                    .chain([92])
-                    .collect();
-                said(&format!(
-                    "station {} set {}",
-                    String::from_utf16_lossy(&station_name),
-                    SetProcessWindowStation(station)
-                ));
-            }
-        }
-        let desktop = CreateDesktopW(
-            name.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            0,
-            GENERIC_ALL,
-            &security,
-        );
+        let made = make(&security);
         let error = io::Error::last_os_error();
-        SetProcessWindowStation(old);
-        let name = [station_name, name].concat();
         LocalFree(security.lpSecurityDescriptor.cast());
-        if desktop.is_null() {
-            Err(error)
-        } else {
-            Ok((name, desktop))
-        }
+        if made.is_null() { Err(error) } else { Ok(made) }
     }
 }
 
@@ -525,8 +506,7 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
     unsafe {
         let handles: [HANDLE; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
             .map(|which| GetStdHandle(which));
-        let lockdown = variant().contains("win32k");
-        let count = if less_privileged { 4 } else { 2 } + u32::from(lockdown);
+        let count = if less_privileged { 4 } else { 2 };
         let mut size = 0;
         InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
         let mut buffer = vec![0u64; size.div_ceil(8)];
@@ -574,10 +554,6 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
                 size_of_val(&opt_out),
             )?;
         }
-        let policy = 1u64 << 28;
-        if lockdown {
-            set(0x20007, ptr::from_ref(&policy).cast(), 8)?;
-        }
         let mut start: STARTUPINFOEXW = std::mem::zeroed();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -587,82 +563,21 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
         start.lpAttributeList = list;
         let mut desktop = None;
         if less_privileged {
-            let (name, handle) = own_desktop(sid)?;
-            start.StartupInfo.lpDesktop = desktop.insert((name, handle)).0.as_mut_ptr();
+            start.StartupInfo.lpDesktop = desktop.insert(own_desktop(sid)?).name.as_mut_ptr();
         }
         let mut made: PROCESS_INFORMATION = std::mem::zeroed();
-        use windows_sys::Win32::Security::*;
-        use windows_sys::Win32::System::JobObjects::*;
-        use windows_sys::Win32::System::Threading::*;
-        let (token, logon) = token(28);
-        let mut used = token;
-        if variant().contains("token") {
-            let groups = &*logon.as_ptr().cast::<TOKEN_GROUPS>();
-            let mut admins = ptr::null_mut();
-            ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut admins);
-            let off = [
-                groups.Groups[0],
-                SID_AND_ATTRIBUTES {
-                    Sid: admins,
-                    Attributes: 0,
-                },
-            ]
-            .map(|one| SID_AND_ATTRIBUTES {
-                Sid: one.Sid,
-                Attributes: 0,
-            });
-            let made = CreateRestrictedToken(
-                token,
-                0,
-                2,
-                off.as_ptr(),
-                0,
-                ptr::null(),
-                0,
-                ptr::null(),
-                &mut used,
-            );
-            said(&format!(
-                "token {made} {} without {}",
-                io::Error::last_os_error(),
-                sid_text(off[0].Sid)
-            ));
-        }
-        let started = worked(CreateProcessAsUserW(
-            used,
+        let started = worked(CreateProcessW(
             ptr::null(),
             line.as_mut_ptr(),
             ptr::null(),
             ptr::null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+            EXTENDED_STARTUPINFO_PRESENT,
             ptr::null(),
             ptr::null(),
             ptr::from_ref(&start).cast(),
             &mut made,
         ));
-        if let Err(err) = &started {
-            said(&format!("not started: {err}"));
-        }
-        if started.is_ok() {
-            if variant().contains("job") {
-                let job = CreateJobObjectW(ptr::null(), ptr::null());
-                let limits = 0xFFu32;
-                let set = SetInformationJobObject(
-                    job,
-                    JobObjectBasicUIRestrictions,
-                    ptr::from_ref(&limits).cast(),
-                    4,
-                );
-                let e = io::Error::last_os_error();
-                let put = AssignProcessToJobObject(job, made.hProcess);
-                said(&format!(
-                    "job limits {set} {e}, assigned {put} {}",
-                    io::Error::last_os_error()
-                ));
-            }
-            ResumeThread(made.hThread);
-        }
         DeleteProcThreadAttributeList(list);
         started?;
         let mut code = STILL_ACTIVE as u32;
@@ -671,10 +586,10 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
         let error = GetLastError();
         CloseHandle(made.hThread);
         CloseHandle(made.hProcess);
-        if let Some((_, handle)) = desktop {
-            CloseDesktop(handle);
+        if let Some(own) = desktop {
+            CloseDesktop(own.desktop);
+            CloseWindowStation(own.station);
         }
-        said(&format!("ended with {code:#x}"));
         if read {
             Ok(code)
         } else {
