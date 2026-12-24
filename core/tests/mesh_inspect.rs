@@ -607,7 +607,8 @@ fn nothing_outside_is_read_or_deleted_because_of_what_blender_leaves() {
     let world = World::new(Some(&fake.program()));
     world.write("a.blend", file_named("a"));
     // A result that would be taken for one if it were read.
-    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    // On the disk of the run's own folder, because a second name can't be on another one.
+    let outside = tempfile::tempdir().unwrap();
     let private = outside.path().join("result.json");
     let text = fs::read_to_string(fake.0.path().join("result.json")).unwrap();
     let text = text.replace("\"Scene\"", "\"secret\"");

@@ -163,9 +163,10 @@ fn leave(folder: &Path, what: &str, outside: &Path) {
                 fs::hard_link(outside, result).unwrap();
             }
         }
+        // Windows wants to have the room for them.
         "huge files" => {
             for result in results {
-                fs::File::create(result).unwrap().set_len(1 << 40).unwrap();
+                fs::File::create(result).unwrap().set_len(1 << 30).unwrap();
             }
         }
         #[cfg(unix)]

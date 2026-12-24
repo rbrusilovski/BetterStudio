@@ -187,9 +187,9 @@ mod tests {
         assert_eq!(read(folder.path(), "a", 3).unwrap(), b"abc");
         let too_big = read(folder.path(), "a", 2).unwrap_err();
         assert_eq!(too_big.kind(), io::ErrorKind::FileTooLarge);
-        // Huge, though it takes no room on most disks. Its length is enough to refuse it.
+        // Huge, though it takes no room on most disks (Windows wants to have it). Its length is enough to refuse it.
         let huge = File::create(folder.path().join("huge")).unwrap();
-        huge.set_len(1 << 40).unwrap();
+        huge.set_len(1 << 30).unwrap();
         let too_big = read(folder.path(), "huge", 100).unwrap_err();
         assert_eq!(too_big.kind(), io::ErrorKind::FileTooLarge);
         fs::create_dir(folder.path().join("folder")).unwrap();
