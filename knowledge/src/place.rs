@@ -11,7 +11,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -101,20 +101,15 @@ impl Place {
         if !root.is_absolute() {
             return refuse("it isn't an absolute path".into());
         }
-        // Follow links in the part that exists, so a link can't lead into a repository.
-        let real = root
-            .ancestors()
-            .find_map(|folder| fs::canonicalize(folder).ok())
-            .unwrap_or_else(|| root.clone());
-        for folder in real.ancestors().chain(root.ancestors()) {
-            for mark in [".git", ".betterstudio"] {
-                if folder.join(mark).exists() {
-                    return refuse(format!(
-                        "{} holds a project or repository",
-                        folder.display()
-                    ));
-                }
-            }
+        let Some(real) = follow_links(&root) else {
+            return refuse("it goes back out of a folder that isn't there".into());
+        };
+        let home = std::env::home_dir().filter(|home| home.is_absolute());
+        if let Some(folder) = projects_above(&root, &real, home.as_deref()).first() {
+            return refuse(format!(
+                "{} holds a project or repository",
+                folder.display()
+            ));
         }
         Ok(Self { root })
     }
@@ -395,6 +390,47 @@ impl Change<'_> {
     }
 }
 
+/// `path` with the links in the part that exists followed, so a link can't lead into a repository
+/// unseen. `None` when the part that doesn't exist has `..` in it: once the missing folder is made,
+/// that could lead anywhere.
+fn follow_links(path: &Path) -> Option<PathBuf> {
+    let (there, real) = path
+        .ancestors()
+        .find_map(|folder| Some((folder, fs::canonicalize(folder).ok()?)))
+        .unwrap_or_else(|| (path, path.to_path_buf()));
+    let missing = path.strip_prefix(there).unwrap_or(path);
+    let goes_back = missing.components().any(|c| c == Component::ParentDir);
+    (!goes_back).then(|| real.join(missing))
+}
+
+/// Every folder at or above `root` that holds a repository or a project, nearest first. `real` is
+/// `root` with its links followed, and `home` the person's home folder.
+fn projects_above(root: &Path, real: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let home = home.and_then(|home| fs::canonicalize(home).ok());
+    real.ancestors()
+        .chain(root.ancestors())
+        .filter(|folder| folder.join(".git").exists() || holds_project(folder, home.as_deref()))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// Whether `folder` has a project's `.betterstudio`. The person's home folder (`home`, with its
+/// links resolved) has one too, for what they approved and chose on this computer. That one only
+/// counts with a `project.json` in it, without which no folder opens as a project (decision 0006
+/// rule 6). Anywhere else, `.betterstudio` alone is enough.
+fn holds_project(folder: &Path, home: Option<&Path>) -> bool {
+    let config = folder.join(".betterstudio");
+    if !config.exists() {
+        return false;
+    }
+    let is_home = home.is_some() && fs::canonicalize(folder).ok().as_deref() == home;
+    let no_project_file = || {
+        fs::symlink_metadata(config.join("project.json"))
+            .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+    };
+    !(is_home && no_project_file())
+}
+
 fn name_of(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
@@ -446,5 +482,87 @@ mod tests {
         drop(turn);
         place.change().unwrap();
         drop(copy);
+    }
+
+    /// A home folder with what BetterStudio keeps in it, inside a folder of the test's own.
+    fn home() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap().join("me");
+        fs::create_dir_all(home.join(".betterstudio/imports")).unwrap();
+        fs::write(home.join(".betterstudio/approved-skills.json"), "{}").unwrap();
+        (dir, home)
+    }
+
+    /// What [`Place::at`] would refuse `root` for if `home` were the home folder. Only what is in
+    /// `dir` counts: on Windows the folder for temporary files is in the person's real home folder,
+    /// which isn't the home folder here and may hold approvals too.
+    fn above(dir: &tempfile::TempDir, root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+        let real = follow_links(root).unwrap();
+        let mut found = projects_above(root, &real, home);
+        let ours = dir.path().canonicalize().unwrap();
+        found.retain(|folder| folder.starts_with(&ours));
+        found.dedup();
+        found
+    }
+
+    const NOTHING: [&Path; 0] = [];
+
+    #[test]
+    fn approvals_in_the_home_folder_dont_make_it_a_project() {
+        let (dir, home) = home();
+        let usual = home.join("data/BetterStudio/knowledge");
+        assert_eq!(above(&dir, &usual, Some(&home)), NOTHING);
+        // Also once the folder is there.
+        fs::create_dir_all(&usual).unwrap();
+        assert_eq!(above(&dir, &usual, Some(&home)), NOTHING);
+        #[cfg(unix)]
+        {
+            let link = home.with_file_name("link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            assert_eq!(above(&dir, &usual, Some(&link)), NOTHING);
+            assert_eq!(above(&dir, &link.join("knowledge"), Some(&home)), NOTHING);
+        }
+    }
+
+    #[test]
+    fn a_project_or_repository_is_refused_whatever_the_home_folder_is() {
+        let (dir, home) = home();
+        let usual = home.join("data/BetterStudio/knowledge");
+        let project = home.join("game");
+        fs::create_dir_all(project.join(".betterstudio")).unwrap();
+        let in_project = project.join("knowledge");
+        // A project in the home folder, even one that has lost its project file.
+        assert_eq!(above(&dir, &in_project, Some(&home)), [&*project]);
+        // The home folder's own when another folder is the home folder, or nobody knows which.
+        assert_eq!(above(&dir, &usual, Some(&project)), [&*home]);
+        assert_eq!(above(&dir, &usual, None), [&*home]);
+        // A project above the home folder.
+        let outer = home.parent().unwrap();
+        fs::create_dir(outer.join(".betterstudio")).unwrap();
+        assert_eq!(above(&dir, &usual, Some(&home)), [outer]);
+        fs::remove_dir(outer.join(".betterstudio")).unwrap();
+        // A home folder that is a repository.
+        fs::create_dir(home.join(".git")).unwrap();
+        assert_eq!(above(&dir, &usual, Some(&home)), [&*home]);
+    }
+
+    #[test]
+    fn a_project_given_as_the_home_folder_is_still_a_project() {
+        let (dir, home) = home();
+        let root = home.join("knowledge");
+        let file = home.join(".betterstudio/project.json");
+        fs::write(&file, "{}").unwrap();
+        assert_eq!(above(&dir, &root, Some(&home)), [&*home]);
+        // Also when the project file can't be read: here a link to nowhere, and a file in place of
+        // the folder.
+        #[cfg(unix)]
+        {
+            fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink("nowhere", &file).unwrap();
+            assert_eq!(above(&dir, &root, Some(&home)), [&*home]);
+            fs::remove_dir_all(home.join(".betterstudio")).unwrap();
+            fs::write(home.join(".betterstudio"), "").unwrap();
+            assert_eq!(above(&dir, &root, Some(&home)), [&*home]);
+        }
     }
 }
