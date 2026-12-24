@@ -689,19 +689,25 @@ fn the_scripts_in_blender_only_measure() {
         let words = code.split(|c: char| !c.is_alphanumeric() && c != '_');
         words.filter(|word| *word == name).count()
     };
-    assert_eq!(mentions(sandbox, "CHECK"), 2);
-    assert_eq!(mentions(sandbox, "CHECK_SCRIPT"), 2);
-    assert_eq!(mentions(starts, "CHECK_SCRIPT"), 1);
-    // All that has to do with Blender, the systems' own sandboxes too.
-    let blender = (rust.iter()).filter(|(path, _)| path.starts_with("toolkit/src/blender/"));
+    // All that has to do with Blender, the systems' own sandboxes too. Whoever writes another text to a
+    // script has to name it once more.
+    let blender: Vec<&str> = (rust.iter())
+        .filter(|(path, _)| path.starts_with("toolkit/src/blender/"))
+        .map(|(_, code)| code.as_str())
+        .collect();
+    for (name, times) in [("CHECK", 2), ("CHECK_SCRIPT", 3), ("SCRIPT", 5)] {
+        let found: usize = blender.iter().map(|code| mentions(code, name)).sum();
+        assert_eq!(found, times, "{name}: look at what is written there");
+    }
     let named: Vec<&str> = blender
-        .flat_map(|(_, code)| names_in_quotes(code))
+        .iter()
+        .flat_map(|code| names_in_quotes(code))
         .collect();
-    let python: BTreeSet<&str> = (named.iter().copied())
-        .filter(|text| text.ends_with(".py"))
-        .collect();
-    let known = ["check.py", "mesh_inspect.py", "script.py"];
-    assert_eq!(python, known.into(), "look at what a new one does");
+    let mut python = named.clone();
+    python.retain(|text| text.contains(".py"));
+    python.sort_unstable();
+    let known = ["check.py", "check.py", "mesh_inspect.py", "script.py"];
+    assert_eq!(python, known, "look at what a new one does");
     let told: BTreeSet<&str> = (named.into_iter())
         .filter(|text| text.starts_with("--"))
         .collect();

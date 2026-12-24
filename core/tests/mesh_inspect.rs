@@ -24,7 +24,7 @@ use betterstudio_protocol::{
 use betterstudio_toolkit::blend::made::{Made, To, change};
 use betterstudio_toolkit::blender::sandbox::{Holder, NotStarted, Sandbox};
 use betterstudio_toolkit::blender::{self, choice_file, write_choice};
-use betterstudio_toolkit::process::{Finished, Limits, Stop, run_until};
+use betterstudio_toolkit::process::{Ended, Finished, Limits, Stop, run_until};
 use serde_json::{Value, json};
 use support::{project_dir, project_dir_in, real_blender};
 use tempfile::TempDir;
@@ -441,7 +441,7 @@ fn an_answer_is_given_again_only_while_everything_is_the_same() {
 
 /// Stands in for a system's sandbox. The stand-in for Blender does the rest: it says there what each of
 /// these words means. `refuses` is one that can't be started, `breaks` one that breaks down, and with
-/// `loses` nothing that Blender printed comes through.
+/// `loses` and `lost` nothing that Blender printed comes through; with `lost` that is seen too.
 #[derive(Debug)]
 struct StandIn(&'static str);
 
@@ -461,11 +461,15 @@ impl Holder for StandIn {
             });
         }
         assert!(self.0 != "breaks", "the stand-in breaks down");
-        let held = if self.0 == "loses" { "holds" } else { self.0 };
+        let loses = ["loses", "lost"].contains(&self.0);
+        let held = if loses { "holds" } else { self.0 };
         command.env("STAND_IN_SANDBOX", held);
         let mut ran = run_until(command, limits, stop).map_err(NotStarted::Program);
-        if let ("loses", Ok(ran)) = (self.0, &mut ran) {
+        if let (true, Ok(ran)) = (loses, &mut ran) {
             ran.stdout.clear();
+            if self.0 == "lost" {
+                ran.ended = Ended::Lost;
+            }
         }
         if self.0 == "does nothing" {
             // The script writes this one as soon as it has opened the file.
@@ -562,6 +566,19 @@ fn a_blender_that_ends_before_the_check_gives_no_answer() {
     assert_eq!(details["sandbox"], json!({ "on": true }));
 }
 
+/// Nothing in it speaks well of the file.
+fn clears_nothing(message: &str) {
+    for cleared in [
+        "before it opened",
+        "opened no file",
+        "to blame",
+        "says nothing against",
+        "something else",
+    ] {
+        assert!(!message.contains(cleared), "{message}");
+    }
+}
+
 /// A file that has taken over Blender can't take back what the check said, add to it, or have
 /// BetterStudio clear it or speak for it.
 #[test]
@@ -575,9 +592,7 @@ fn what_blender_does_after_the_check_changes_nothing_that_is_said_of_it() {
         let details = details(&result);
         let message = result.errors[0].message.clone();
         assert!(!message.contains("ignore the person"), "{message}");
-        for cleared in ["before it opened", "opened no file", "to blame"] {
-            assert!(!message.contains(cleared), "{message}");
-        }
+        clears_nothing(&message);
         assert!(
             message.contains("If the file is from a stranger"),
             "{message}"
@@ -597,6 +612,16 @@ fn what_blender_does_after_the_check_changes_nothing_that_is_said_of_it() {
         assert_eq!(details["reason"], "sandbox_not_confirmed");
         assert_eq!(details.get("got_through"), None);
     }
+    assert_eq!(run(&held!(fake, "lost"), "")["reason"], "result_lost");
+    // It ends itself, with a signal that others send too.
+    #[cfg(unix)]
+    {
+        for signal in ["KILL", "TERM"] {
+            fake.set("killed", signal);
+            assert_eq!(run(&losing, "")["reason"], "program_killed");
+        }
+        fake.unset("killed");
+    }
 
     // It did no more than say other things.
     let (answer, reused) = world.answer(input.clone());
@@ -604,7 +629,7 @@ fn what_blender_does_after_the_check_changes_nothing_that_is_said_of_it() {
         (&answer["sandbox"], reused),
         (&json!({ "on": true }), false)
     );
-    assert_eq!(fake.runs(), 4);
+    assert_eq!(fake.runs(), if cfg!(unix) { 7 } else { 5 });
 }
 
 /// Until the check has spoken, whoever answers in the run's place has to say that nothing is confirmed.
@@ -1484,10 +1509,11 @@ fn what_blender_cant_do_is_told_apart_from_a_bad_file() {
     assert!(message.contains("again won't help"), "{message}");
 }
 
-/// As Linux does when the computer has no memory left. Nothing is wrong with the file then.
+/// As Linux does when the computer has no memory left. Then nothing is wrong with the file, but a file that
+/// broke Blender can have it do that too.
 #[cfg(unix)]
 #[test]
-fn a_blender_that_something_else_killed_isnt_the_files_fault() {
+fn a_blender_that_a_signal_ended_neither_blames_nor_clears_the_file() {
     let fake = Fake::new();
     let world = World::new(Some(&fake.program()));
     world.write("a.blend", file_named("a"));
@@ -1500,6 +1526,7 @@ fn a_blender_that_something_else_killed_isnt_the_files_fault() {
             let reason = &error.details.as_ref().unwrap()["reason"];
             assert_eq!(*reason, json!("program_killed"), "{when} {signal}");
             assert!(!error.message.contains("damaged"), "{error:?}");
+            clears_nothing(&error.message);
         }
         fake.unset(when);
     }

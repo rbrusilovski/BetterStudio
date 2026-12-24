@@ -61,8 +61,9 @@ pub struct SandboxLabel {
 pub enum NoSandbox {
     /// BetterStudio has none for this system.
     NotOnThisSystem,
-    /// It was started in one, but the check from inside got through it or never said anything. Only
-    /// ever in an error: such a run gives no answer.
+    /// It was started in one, but the check from inside got through it, or its word never came, or
+    /// something was written outside after it had found nothing. Only ever in an error: such a run gives
+    /// no answer.
     NotConfirmed,
 }
 

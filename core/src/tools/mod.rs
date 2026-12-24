@@ -387,8 +387,14 @@ impl ToolRun<'_> {
             return Err(err);
         }
         let mut details = match ended {
-            // Stopped, or ended by something else: that can be why the check said nothing.
-            Err(err) if ended_early(&err) || err.retriable => return Err(err),
+            // That can be why the check said nothing.
+            Err(err) if ended_early(&err) => return Err(err),
+            // So can this, but it can also be the file's doing.
+            Err(mut err) if err.retriable => {
+                err.message += ". Nothing shows that the sandbox around Blender held. If the file is from a \
+                                stranger, don't open it, and don't try again with it";
+                return Err(err);
+            }
             // Its message can hold Blender's own words.
             Err(err) => err.details.unwrap_or_default(),
             Ok(_) => json!({}),
@@ -443,7 +449,7 @@ impl ToolRun<'_> {
                 stdout: finished.stdout,
                 stderr: finished.stderr,
             }),
-            Ended::Exited(status) if let Some(how) = process::ended_from_outside(status) => {
+            Ended::Exited(status) if let Some(how) = process::ended_by_a_signal(status) => {
                 Err(OperationError {
                     retriable: true,
                     ..broke("program_killed", how.into())

@@ -135,7 +135,7 @@ fn told(finished: process::Finished) -> Result<Checked, Failed> {
                 )),
             }
         }
-        Ended::Exited(status) if let Some(how) = process::ended_from_outside(status) => {
+        Ended::Exited(status) if let Some(how) = process::ended_by_a_signal(status) => {
             Err(unfinished(
                 ErrorCode::Internal,
                 "program_killed",

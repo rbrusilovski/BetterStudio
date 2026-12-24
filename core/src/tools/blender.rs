@@ -179,7 +179,7 @@ fn in_project(run: &ToolRun<'_>, path: &Path) -> Result<bool, OperationError> {
 fn ask_version(run: &ToolRun<'_>, program: &Path) -> Result<Option<Version>, OperationError> {
     match run.program(blender::version(program)) {
         Ok(output) => Ok(blender::parse_version(&output.stdout)),
-        // Nor does it say anything about the program that something else ended it.
+        // Nor does a signal that ended it say anything about the program.
         Err(err) if ended_early(&err) || err.retriable => Err(err),
         Err(_) => {
             // It may have failed just as the run ended, and then it says nothing about the program.

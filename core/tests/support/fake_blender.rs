@@ -9,7 +9,7 @@
 //! - `wait_version`, `wait`: if there, it never ends by itself when it is asked its version, or when it
 //!   runs a script.
 //! - `crash`: if there, it breaks down instead of giving a result.
-//! - `killed`, `killed_version`: if there, something else ends it with this signal instead, or when it is
+//! - `killed`, `killed_version`: if there, it ends by this signal instead, or when it is
 //!   asked its version. Not on Windows.
 //! - `leaves`: if there, what it leaves in its folder in place of its results, as a Blender that a file
 //!   has taken over could. The first line says what, and the second names a file or folder outside.

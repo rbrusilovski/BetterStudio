@@ -70,7 +70,7 @@ Blender also starts with its factory settings and with scripts turned off. The o
 
 `details.limit_bytes` of `too_much_memory` says which limit it was, and the message what to leave out. Memory is looked at every 10 ms, so a program can go over its limit for a moment. On Windows the system also refuses it any more at a quarter above the limit, and the program can then break down instead.
 
-A reader that breaks down gives `reader_failed`, and one that can't be started `reader_not_started`. A program that something else ended, such as Linux when memory runs out, gives `program_killed`, `retriable`, also if it was only asked its version: that says nothing against the file. On Windows the two can't be told apart, so there it counts as the program's own failure.
+A reader that breaks down gives `reader_failed`, and one that can't be started `reader_not_started`. A program that ended by a signal to stop, such as Linux sends when memory runs out, gives `program_killed`, `retriable`, also if it was only asked its version. Nothing shows who sent it: a file that broke Blender can do that too. On Windows a signal can't be told from a failure, so there it counts as the program's own failure.
 
 A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,000 parts, or a part over 256 MB that has to be looked through. Blender's result may take 128 MB, twice the largest answer.
 
@@ -89,7 +89,7 @@ A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,
 An answer made without the sandbox is never given again for a run with it. What is ready for macOS and Windows, and tested with stand-ins:
 
 - **It can't be turned off.** Which sandbox a system has is decided in `src/blender/sandbox/`, with a file for each system. No input, project file, setting or environment variable has a say.
-- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). The script prints what it found, because Blender can't take that back once it has opened the file. If its word doesn't come through, that is `sandbox_not_confirmed`. That says nothing of the file: it may have broken Blender.
+- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). The script prints what it found, because Blender can't take that back once it has opened the file. If its word doesn't come through, that is `sandbox_not_confirmed`, or the error of how the run ended: its time limit, a cancel, `program_killed`, `result_lost` or `tools_use_too_much_memory`. None of them clears the file: it may have broken Blender. If something was written outside though the script had found nothing, that is `sandbox_open` too, and the message says that the file may have done it.
 - **If it can't start, Blender doesn't run** (`capability_unavailable`, `sandbox_not_started`). The message says why and what to do.
 
 **What Blender leaves in its folder is taken for a trap.** BetterStudio itself is in no sandbox, so it follows no link there, neither to read the result nor to delete the folder. It reads only an ordinary file with no second name, up to its limit, and never waits for a pipe. Even so, a broken Blender can give a false answer.

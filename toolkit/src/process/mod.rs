@@ -250,9 +250,11 @@ pub fn run_watched(
     })
 }
 
-/// What to say of a program that was ended from outside, if it was. BetterStudio's own kills don't end up
-/// as an exit, and a program that breaks down ends by other signals than these.
-pub fn ended_from_outside(status: ExitStatus) -> Option<&'static str> {
+/// What to say of a program that a signal ended, if one did that others send: the system when memory runs
+/// out, or a person. BetterStudio's own kills don't end up as an exit, and a program that breaks down ends
+/// by other signals than these. But a program can also send them to itself, so this says nothing of who did
+/// it, nor of what the program was given.
+pub fn ended_by_a_signal(status: ExitStatus) -> Option<&'static str> {
     #[cfg(unix)]
     {
         const SIGHUP: i32 = 1;
@@ -262,13 +264,12 @@ pub fn ended_from_outside(status: ExitStatus) -> Option<&'static str> {
         const SIGTERM: i32 = 15;
         match std::os::unix::process::ExitStatusExt::signal(&status)? {
             SIGKILL => Some(
-                "was killed by something else on this computer, most likely because its memory ran \
-                 out. Close other programs, or try again later",
+                "was killed, and nothing shows by what. This computer does that when its memory runs \
+                 out: if it may have, close other programs before trying again",
             ),
-            SIGHUP | SIGINT | SIGQUIT | SIGTERM => Some(
-                "was stopped by something else on this computer, which says nothing against what it \
-                 was given. Try again",
-            ),
+            SIGHUP | SIGINT | SIGQUIT | SIGTERM => {
+                Some("was told to stop by a signal, and nothing shows what sent it")
+            }
             _ => None,
         }
     }
