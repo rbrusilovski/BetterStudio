@@ -21,7 +21,7 @@ use betterstudio_model_file::{
 };
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_protocol::ids::escape_invisible;
-use betterstudio_protocol::time::rfc3339;
+use betterstudio_protocol::time::{has_rfc3339_shape, rfc3339};
 use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_skill_package::read_at_most;
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,10 @@ pub struct Import {
     pub known: Vec<String>,
     /// When the steps were first given.
     pub since: String,
+    /// When they were last given: every check before the import gives them again. None in a note from an
+    /// older version, which didn't keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_given: Option<String>,
     /// What was seen of it there. Only this import is noted, never another that looks like it.
     pub seen: Option<Seen>,
 }
@@ -125,14 +129,18 @@ impl Seen {
     }
 }
 
-/// What is known of one time that this file may have been imported.
+/// What is known of the import for one yes that got steps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Trace {
-    /// The steps were given then, and no import with its name was ever found.
-    Steps { given: String },
+    /// The steps were given, and no import with its name was ever found.
+    Steps { first: String, last: Option<String> },
     /// Something with its name was found, but never recognized as the whole file.
-    Name { given: String, seen: String },
+    Name {
+        first: String,
+        last: Option<String>,
+        seen: String,
+    },
     /// It was found whole.
     Whole { seen: String },
     /// What was noted before that yes couldn't be read.
@@ -141,14 +149,15 @@ enum Trace {
 
 impl Trace {
     fn of(import: &Import) -> Self {
-        let given = import.since.clone();
+        let first = import.since.clone();
+        let last = import.last_given.clone();
         match &import.seen {
-            None => Self::Steps { given },
+            None => Self::Steps { first, last },
             Some(Seen { at, whole, .. }) => {
                 let seen = at.clone();
                 match whole {
                     true => Self::Whole { seen },
-                    false => Self::Name { given, seen },
+                    false => Self::Name { first, last, seen },
                 }
             }
         }
@@ -157,37 +166,43 @@ impl Trace {
     /// For the person. It says what was seen and what isn't known, and never that nothing happened.
     fn told(&self) -> String {
         match self {
-            Self::Steps { given } => format!(
-                "Steps given at {given}: BetterStudio never recognized an import from them, so it \
-                 doesn't know whether the file was imported then."
+            Self::Steps { first, last } => format!(
+                "{}: BetterStudio never recognized an import from them, so it doesn't know whether the \
+                 file was imported at any time since the steps were first given.",
+                given(first, last.as_ref())
             ),
-            Self::Name { given, seen } => format!(
-                "Steps given at {given}: a model with the name for that import was in Studio at {seen}, \
-                 and BetterStudio didn't recognize it as the whole file. It may be that import or \
-                 another model, so BetterStudio doesn't know whether the file was imported then."
+            Self::Name { first, last, seen } => format!(
+                "{}: a model with the name for that import was first in Studio at {}, and BetterStudio \
+                 didn't recognize it as the whole file. It may be that import or another model, so \
+                 BetterStudio doesn't know whether the file was imported at any time since the steps \
+                 were first given.",
+                given(first, last.as_ref()),
+                shown_time(seen)
             ),
             // A note from an older version has the time of the first model with that name.
-            Self::Whole { seen } => {
-                format!("Imported: the whole file was seen in Studio, at {seen} or later.")
-            }
+            Self::Whole { seen } => format!(
+                "Imported: the whole file was seen in Studio, at {} or later.",
+                shown_time(seen)
+            ),
             Self::Unreadable { yes } => format!(
-                "Before the yes of {yes}: what was noted couldn't be read, so BetterStudio doesn't know \
-                 whether the file was imported before that."
+                "Before the yes of {}: what was noted couldn't be read, so BetterStudio doesn't know \
+                 whether the file was imported before that.",
+                shown_time(yes)
             ),
         }
     }
 }
 
 impl Yes {
-    /// Every time that this file may have been imported, the oldest first.
+    /// What is known of the import for each yes that got steps, the oldest first.
     fn traces(&self) -> Vec<Trace> {
         let mut all = self.earlier.clone();
         all.extend(self.import.as_ref().map(Trace::of));
         all
     }
 
-    /// What a person has to know before they say yes again, line by line: every time that this file may
-    /// have been imported, the latest first. Empty if there was none. It says that the file was imported
+    /// What a person has to know before they say yes again, line by line: every yes whose import may
+    /// have been done, the latest first. Empty if there was none. It says that the file was imported
     /// only if it was seen whole.
     pub fn may_be_imported(&self) -> Vec<String> {
         let traces = self.traces();
@@ -207,6 +222,24 @@ impl Yes {
         lines.extend(traces.iter().rev().map(Trace::told));
         lines
     }
+}
+
+/// When the steps were given, for the person.
+fn given(first: &str, last: Option<&String>) -> String {
+    let first = shown_time(first);
+    match last.map(|last| shown_time(last)) {
+        None => format!("Steps given at {first}, and maybe again later"),
+        Some(last) if last == first => format!("Steps given at {first}"),
+        Some(last) => format!("Steps first given at {first}, and last at {last}"),
+    }
+}
+
+/// A noted time as a person reads it, such as `2026-12-16 09:30 UTC`.
+pub fn shown_time(noted: &str) -> String {
+    if !has_rfc3339_shape(noted) || !noted.ends_with('Z') {
+        return "an unknown time".into();
+    }
+    format!("{} {} UTC", &noted[..10], &noted[11..16])
 }
 
 /// A model file as it was read, with its bytes.
@@ -597,6 +630,7 @@ mod tests {
                 mark: "m".into(),
                 known: vec![],
                 since: "now".into(),
+                last_given: None,
                 seen: None,
             }),
             ..yes.clone()
@@ -609,6 +643,51 @@ mod tests {
             all.map(|one| one.join().unwrap()).to_vec()
         });
         assert_eq!(won.iter().filter(|won| **won).count(), 1, "{won:?}");
+    }
+
+    /// A person compares these times with what they remember, so they must be told what they are.
+    #[test]
+    fn the_first_and_the_last_time_of_the_steps_are_told_in_utc() {
+        let first = "2026-01-05T09:30:01.250Z";
+        for (last, told) in [
+            (
+                None,
+                "Steps given at 2026-01-05 09:30 UTC, and maybe again later: ",
+            ),
+            (Some(first), "Steps given at 2026-01-05 09:30 UTC: "),
+            (
+                Some("2026-01-09T23:59:59.999Z"),
+                "Steps first given at 2026-01-05 09:30 UTC, and last at 2026-01-09 23:59 UTC: ",
+            ),
+        ] {
+            let (first, last) = (first.to_string(), last.map(String::from));
+            let steps = Trace::Steps {
+                first: first.clone(),
+                last: last.clone(),
+            };
+            let seen = "2026-01-06T00:00:00.000Z".to_string();
+            let name = Trace::Name { first, last, seen };
+            assert!(name.told().contains("Studio at 2026-01-06 00:00 UTC"));
+            for said in [steps.told(), name.told()] {
+                assert!(said.starts_with(told), "{said}");
+                assert!(
+                    said.contains("at any time since the steps were first given"),
+                    "{said}"
+                );
+            }
+        }
+        // A note that somebody wrote by hand puts nothing else in the terminal.
+        assert_eq!(shown_time("\u{1b}[2J"), "an unknown time");
+    }
+
+    /// A note from before the last time was kept.
+    #[test]
+    fn a_note_from_an_older_version_is_read() {
+        let old = r#"{"studio_id":"s","place":"p","mark":"m","known":[],
+            "since":"2026-01-05T09:30:01.250Z","seen":null}"#;
+        let import: Import = serde_json::from_str(old).unwrap();
+        assert_eq!(import.last_given, None);
+        assert!(!serde_json::to_string(&import).unwrap().contains("last"));
     }
 
     #[test]

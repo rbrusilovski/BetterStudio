@@ -12,7 +12,7 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use betterstudio_core::ops::by_hand::ImportByHand;
-use betterstudio_core::ops::by_hand::yes::{Model, Spot, Yeses};
+use betterstudio_core::ops::by_hand::yes::{Model, Spot, Yeses, shown_time};
 use betterstudio_core::registry::Registry;
 use betterstudio_model_file::ModelFile;
 use betterstudio_protocol::{ErrorCode, OperationResult, Status};
@@ -816,7 +816,7 @@ fn what_a_person_hears_before_another_yes_is_true() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("was imported already. "), "{said:?}");
     assert!(said[1].contains("the whole file was seen"), "{said:?}");
-    assert!(said[1].contains(&s.seen_at()), "{said:?}");
+    assert!(said[1].contains(&shown_time(&s.seen_at())), "{said:?}");
     s.delete(&name);
     assert_eq!(s.answer()["result"], "gone");
     assert_eq!(s.heard(), said);
@@ -830,17 +830,14 @@ fn what_a_person_hears_before_another_yes_is_true() {
 #[test]
 fn no_import_hides_another_one() {
     let s = Setup::new();
-    let given = || s.spot().find().unwrap().unwrap().import.unwrap().since;
     s.say_yes();
     s.answer();
     s.import("multi_material_prop", 100);
     assert_eq!(s.answer()["result"], "arrived");
-    let whole = s.seen_at();
     s.delete(&s.name());
 
     s.say_yes();
     s.answer();
-    let lookalike = given();
     let name = s.name();
     s.studio
         .person::<()>(&import(&name, &pieces(&model("lopsided_axes"), 200)));
@@ -850,7 +847,6 @@ fn no_import_hides_another_one() {
     // This one is real, and kept the name that Studio fills in.
     s.say_yes();
     s.answer();
-    let unnamed = given();
     let body = pieces(&model("multi_material_prop"), 300);
     s.studio.person::<()>(&import("Scene", &body));
     assert_eq!(s.answer()["result"], "cant_tell");
@@ -858,13 +854,45 @@ fn no_import_hides_another_one() {
     let said = s.heard();
     assert!(said[0].contains("maybe more often"), "{said:?}");
     assert_eq!(said.len(), 4, "{said:?}");
-    for (line, time) in said[1..].iter().zip([&unnamed, &lookalike, &whole]) {
-        assert!(line.contains(time), "{time}: {said:?}");
+    let kinds = ["never recognized", "or another model", "the whole file was"];
+    for (line, kind) in said[1..].iter().zip(kinds) {
+        assert!(line.contains(kind), "{kind}: {said:?}");
     }
     for _ in 0..2 {
         s.say_yes();
         assert_eq!(s.heard(), said);
     }
+}
+
+/// Every check before the import gives the steps again, and the person can press Import after any of them.
+#[test]
+fn the_last_time_that_steps_were_given_is_kept() {
+    let s = Setup::new();
+    let noted = || s.spot().find().unwrap().unwrap().import.unwrap();
+    s.say_yes();
+    s.answer();
+    let first = noted();
+    assert_eq!(first.last_given.as_ref(), Some(&first.since));
+    let mut before = first.clone();
+    let whole = pieces(&model("multi_material_prop"), 100);
+    for result in ["nothing_arrived", "cant_tell"] {
+        if result == "cant_tell" {
+            s.studio.person::<()>(&import("Scene", &whole));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let answer = s.answer();
+        assert_eq!(answer["result"], result);
+        assert!(!answer["steps"].as_array().unwrap().is_empty());
+        let now = noted();
+        assert_eq!(now.since, first.since);
+        assert!(now.last_given > before.last_given, "{result}");
+        before = now;
+    }
+    // No steps are given once it was seen.
+    s.studio
+        .person::<()>(&format!("workspace.Scene.Name = {:?}", s.name()));
+    assert_eq!(s.answer()["result"], "arrived");
+    assert_eq!(noted().last_given, before.last_given);
 }
 
 /// A whole import can look unlike the file. Then nobody is told that less was uploaded.

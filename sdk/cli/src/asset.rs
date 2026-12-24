@@ -3,12 +3,15 @@
 //! terminal, and has no option that answers for them. It uploads nothing. An agent with a terminal of
 //! its own can still answer it: `docs/upload-by-hand.md`.
 
+use std::time::SystemTime;
+
 use betterstudio_core::ops::asset::unreadable;
 use betterstudio_core::ops::by_hand::can_import;
 use betterstudio_core::ops::by_hand::steps::{ACCOUNT, GUIDE};
-use betterstudio_core::ops::by_hand::yes::{Model, Yeses};
+use betterstudio_core::ops::by_hand::yes::{Model, Yeses, shown_time};
 use betterstudio_core::project::Project;
 use betterstudio_protocol::ErrorCode;
+use betterstudio_protocol::time::rfc3339;
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, project_folder};
 
 use crate::args::ApproveUploadArgs;
@@ -77,9 +80,18 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     ));
     match &earlier {
         Ok(Some(yes)) => {
-            for (at, line) in yes.may_be_imported().iter().enumerate() {
+            let lines = yes.may_be_imported();
+            for (at, line) in lines.iter().enumerate() {
                 let start = if at == 0 { "# NOTE:" } else { "#   -" };
                 out.human(&format!("{start} {line}"));
+            }
+            if !lines.is_empty() {
+                out.human(&format!(
+                    "# Did you press Import at any time since the first of these times, also long after \
+                     you got the steps? Then this would be another upload. Times are in UTC, and it is \
+                     {} now.",
+                    shown_time(&rfc3339(SystemTime::now()))
+                ));
             }
         }
         Ok(None) => {}

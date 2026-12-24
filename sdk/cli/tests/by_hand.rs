@@ -228,8 +228,9 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
 
     // Asked again for the same file, the person hears that it may be there already.
     use betterstudio_core::ops::by_hand::yes::{Import, Seen};
-    let steps_at = "2026-01-02T03:04:05.000Z";
-    let seen_at = "2026-01-02T04:05:06.000Z";
+    let (steps_at, steps_shown) = ("2026-01-02T03:04:05.000Z", "2026-01-02 03:04 UTC");
+    let (again_at, again_shown) = ("2026-01-05T06:07:08.000Z", "2026-01-05 06:07 UTC");
+    let (seen_at, seen_shown) = ("2026-01-06T04:05:06.000Z", "2026-01-06 04:05 UTC");
     let mut was = yes;
     for (whole, first, then) in [
         (None, "may have been imported already", "never recognized"),
@@ -251,6 +252,7 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
             mark: "m".into(),
             known: vec![],
             since: steps_at.into(),
+            last_given: Some(again_at.into()),
             seen: whole.map(|whole| Seen {
                 at: seen_at.into(),
                 whole,
@@ -262,12 +264,19 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         let note = said
             .lines()
             .skip_while(|line| !line.starts_with("# NOTE: "));
-        let note: Vec<&str> = note.take(2).collect();
-        let at = if whole.is_some() { seen_at } else { steps_at };
+        let note: Vec<&str> = note.take(3).collect();
         assert!(note[0].contains(first), "{said}");
         assert!(note[0].contains("another upload"), "{said}");
         assert!(note[1].starts_with("#   - "), "{said}");
-        assert!(note[1].contains(then) && note[1].contains(at), "{said}");
+        assert!(note[1].contains(then), "{said}");
+        let times: &[&str] = match whole {
+            None => &[steps_shown, again_shown],
+            Some(false) => &[steps_shown, again_shown, seen_shown],
+            Some(true) => &[seen_shown],
+        };
+        assert!(times.iter().all(|time| note[1].contains(time)), "{said}");
+        assert!(note[2].contains("press Import at any time since"), "{said}");
+        assert!(note[2].contains("in UTC, and it is 20"), "{said}");
         assert_eq!(
             world.spot().find().unwrap().as_ref(),
             Some(&used),

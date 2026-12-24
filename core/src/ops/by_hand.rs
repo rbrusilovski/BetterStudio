@@ -206,12 +206,14 @@ impl Tool for ImportByHand {
             None => {
                 let mark = uuid::Uuid::new_v4().to_string();
                 let before = until_cancelled(ctx, NAME, adapter.before_import(sid, &mark))?;
+                let now = rfc3339(SystemTime::now());
                 let import = Import {
                     studio_id: sid.clone(),
                     place: before.place,
                     mark,
                     known: before.ids,
-                    since: rfc3339(SystemTime::now()),
+                    since: now.clone(),
+                    last_given: Some(now),
                     seen: None,
                 };
                 note(&spot, &yes, &import)?;
@@ -237,9 +239,13 @@ impl Tool for ImportByHand {
                         meshes: Vec::new(),
                     });
                     seen.remember(&found);
-                    if yes.import.as_ref() != Some(&import) {
-                        note(&spot, &yes, &import)?;
-                    }
+                }
+                if import.seen.is_none() {
+                    // The answer gives the steps again.
+                    import.last_given = Some(rfc3339(SystemTime::now()));
+                }
+                if yes.import.as_ref() != Some(&import) {
+                    note(&spot, &yes, &import)?;
                 }
                 asked.found(&import, found)
             }
