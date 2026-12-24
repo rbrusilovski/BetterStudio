@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -584,25 +585,30 @@ def job_direct(a):
     made("run the job", 12, nothing, Com.OUT)
 
 
-def persons_desktop():
-    """The desktop with the person's windows, if it opens. The program may have been started on another."""
-    user32 = ctypes.WinDLL("user32")
-    user32.OpenDesktopW.restype = ctypes.c_void_p
-    look = 0x0001 | 0x0040
-    return user32.OpenDesktopW(ctypes.c_wchar_p("Default"), 0, False, look)
+def desktops():
+    """The program's own desktop, and the person's if it opens. The program may have been started on another,
+    even in another window station."""
+    user32, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    for name in ("GetThreadDesktop", "OpenDesktopW", "OpenWindowStationW"):
+        getattr(user32, name).restype = ctypes.c_void_p
+    look, own = 0x0001 | 0x0040, user32.GetThreadDesktop(kernel.GetCurrentThreadId())
+    persons = user32.OpenDesktopW(ctypes.c_wchar_p("Default"), 0, False, look)
+    if not persons:
+        station = user32.OpenWindowStationW(ctypes.c_wchar_p("WinSta0"), False, 0x0001 | 0x0002 | 0x0100)
+        if station and user32.SetProcessWindowStation(ctypes.c_void_p(station)):
+            persons = user32.OpenDesktopW(ctypes.c_wchar_p("Default"), 0, False, look)
+    return [ctypes.c_void_p(one) for one in (own, persons) if one]
 
 
 def titles():
-    """The titles of all windows that this program can find, on its own desktop and on the person's."""
-    user32, found = ctypes.WinDLL("user32"), []
+    """The titles of all windows that this program can find."""
+    user32, found = ctypes.WinDLL("user32"), set()
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     text = ctypes.create_unicode_buffer(300)
     each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    look = each(lambda window, _: user32.GetWindowTextW(window, text, 300) and found.append(text.value) or True)
-    user32.GetThreadDesktop.restype = ctypes.c_void_p
-    own = user32.GetThreadDesktop(ctypes.WinDLL("kernel32").GetCurrentThreadId())
-    for desktop in {own, persons_desktop()} - {None}:
-        user32.EnumDesktopWindows(ctypes.c_void_p(desktop), look, 0)
+    look = each(lambda window, _: user32.GetWindowTextW(window, text, 300) and found.add(text.value) or True)
+    for desktop in desktops():
+        user32.EnumDesktopWindows(desktop, look, 0)
     return found
 
 
@@ -611,12 +617,21 @@ def title_direct(a):
 
 
 def screen_direct(a):
-    user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    user32, gdi32, seen = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), []
     user32.GetDC.restype = ctypes.c_void_p
-    seen = gdi32.GetPixel(ctypes.c_void_p(user32.GetDC(None)), a["at"], a["at"])
-    if seen == -1:
+
+    def look():
+        for desktop in desktops():
+            user32.SetThreadDesktop(desktop)
+            seen.append(gdi32.GetPixel(ctypes.c_void_p(user32.GetDC(None)), a["at"], a["at"]))
+
+    # A thread of its own, because one that already has a window can't go to another desktop.
+    thread = threading.Thread(target=look)
+    thread.start()
+    thread.join()
+    if set(seen) <= {-1}:
         raise RuntimeError("no such point")
-    return f"color {seen}"
+    return " ".join(f"color {one}" for one in seen)
 
 
 # ---- what the sandbox leaves open, for the trials. Only whether, never what
@@ -711,8 +726,8 @@ def windows_facts():
             except OSError:
                 pass
         found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
-    found["windows with a title seen"] = len(set(titles()))
-    found["the person's desktop opens"] = bool(persons_desktop())
+    found["windows with a title seen"] = len(titles())
+    found["desktops that open"] = len(desktops())
     found["NUL can be opened"] = can_read("NUL")
     found["the task scheduler, asked on its pipe"] = scheduler_said("ncacn_np", "\\pipe\\atsvc")
     found["the task scheduler, asked on its local channel"] = scheduler_said("ncalrpc", "ubpmtaskhostchannel")
