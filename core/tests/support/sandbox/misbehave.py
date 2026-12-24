@@ -602,6 +602,32 @@ def desktops():
     return [ctypes.c_void_p(one) for one in found if one]
 
 
+def TEMPORARY():
+    user32, said = ctypes.WinDLL("user32", use_last_error=True), []
+    for name in ("GetThreadDesktop", "GetProcessWindowStation", "OpenDesktopW", "OpenInputDesktop", "OpenWindowStationW"):
+        getattr(user32, name).restype = ctypes.c_void_p
+
+    def step(what, got):
+        said.append(f"{what}: {'yes' if got else 'no'} {ctypes.get_last_error()}")
+        ctypes.set_last_error(0)
+        return got
+    name = ctypes.create_unicode_buffer(100)
+    user32.GetUserObjectInformationW(ctypes.c_void_p(user32.GetProcessWindowStation()), 2, name, 200, None)
+    said.append(name.value[:8])
+    ctypes.set_last_error(0)
+    for station in ("WinSta0", "winsta0", "\\Sessions\\1\\Windows\\WindowStations\\WinSta0", "\\Sessions\\2\\Windows\\WindowStations\\WinSta0", "nosuch"):
+        for rights in (0x02000000, 0x20327, 0x2, 0x1, 0x100):
+            got = step(f"{station} {rights:#x}", user32.OpenWindowStationW(ctypes.c_wchar_p(station), False, rights))
+            if got and step("set", user32.SetProcessWindowStation(ctypes.c_void_p(got))):
+                for look in (0x41, 0x02000000):
+                    step(f"Default {look:#x}", user32.OpenDesktopW(ctypes.c_wchar_p("Default"), 0, False, look))
+    for look in (0x41, 0x02000000):
+        step(f"input {look:#x}", user32.OpenInputDesktop(0, False, look))
+        for path in ("Default", "WinSta0\\Default"):
+            step(f"{path} {look:#x}", user32.OpenDesktopW(ctypes.c_wchar_p(path), 0, False, look))
+    return said
+
+
 def titles():
     """The titles of all windows that this program can find."""
     user32, found = ctypes.WinDLL("user32"), set()
@@ -729,6 +755,7 @@ def windows_facts():
                 pass
         found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
     found["windows with a title seen"] = len(titles())
+    found["TEMPORARY"] = TEMPORARY()
     found["the person's desktop opens"] = len(desktops()) > 1
     found["NUL can be opened"] = can_read("NUL")
     found["the task scheduler, asked on its pipe"] = scheduler_said("ncacn_np", "\\pipe\\atsvc")

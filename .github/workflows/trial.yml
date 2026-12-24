@@ -101,8 +101,22 @@ jobs:
           print("held", made, ctypes.get_last_error(), name.value, flush=True)
           time.sleep(float(sys.argv[2]))
           END
-          one() { run trial_windows_with_a_less 2>&1 | grep -v "^stopped"; }
-          echo "=== usual"; one
-          echo "=== a station like Chrome's is there"; python hold.py persons 60 & sleep 3; one; wait
-          echo "=== one with the ordinary rights is there"; python hold.py default 60 & sleep 3; one; wait
-          echo "=== two at once"; one & one; wait
+          cat > control.py <<'END'
+          import ctypes, os
+          code = open("core/tests/support/sandbox/misbehave.py").read()
+          code = code[:code.rindex("main()")]
+          __file__ = os.path.abspath("control.py")
+          exec(compile(code, "misbehave.py", "exec"))
+          u = ctypes.WinDLL("user32")
+          u.CreateWindowStationW.restype = u.CreateDesktopW.restype = ctypes.c_void_p
+          s = ctypes.c_void_p(u.CreateWindowStationW(None, 0, 0x37F, None))
+          print("set", u.SetProcessWindowStation(s))
+          d = ctypes.c_void_p(u.CreateDesktopW(ctypes.c_wchar_p("own"), None, None, 0, 0x10000000, None))
+          print("thread", d.value, u.SetThreadDesktop(d))
+          print("titles", len(titles()), "desktops", len(desktops()))
+          u.SetProcessWindowStation(s)
+          for line in TEMPORARY():
+              print("control", line)
+          END
+          python control.py
+          run trial_windows_with_a_less 2>&1 | grep -v "^stopped"
