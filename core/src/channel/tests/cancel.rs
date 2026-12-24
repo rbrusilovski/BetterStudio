@@ -10,6 +10,7 @@ use betterstudio_protocol::{DurationClass, OperationError};
 
 use super::super::MOST_WAITING;
 use super::*;
+use crate::session::ClientInfo;
 use crate::tools::{STOP_SECONDS, Tool, ToolInfo, ToolRun};
 
 /// How the tool takes a cancel.
@@ -278,6 +279,9 @@ async fn a_daemon_told_to_stop_cancels_every_run() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+/// The time limit of [`Changes`]: more than a slow machine needs to get to its gate.
+const CHANGES_SECONDS: u32 = 60;
+
 /// A tool that changes something, and is deaf to a cancel until its gate opens: once its change is
 /// sent, or before that. It notes whether it could send it.
 struct Changes {
@@ -299,7 +303,7 @@ impl Handler for Changes {
             duration: DurationClass::Seconds,
             cost: "None.",
             needs_editor: false,
-            deadline_seconds: Some(1),
+            deadline_seconds: Some(CHANGES_SECONDS),
         }
     }
 
@@ -322,14 +326,19 @@ impl Handler for Changes {
     }
 }
 
-/// Once its change is sent, only its own answer says what became of it, so nobody answers in its
-/// place: not when it is cancelled, and not when it is late. Before that it is given up as any tool
-/// is, and then its change is never sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
-    for (sends_first, cancels) in [(true, true), (false, true), (false, false)] {
+/// A client whose `test.changes` is at its gate.
+struct AtItsGate {
+    client: Client,
+    gate: Arc<Gate>,
+    sent: Arc<Mutex<Vec<bool>>>,
+    server: TestServer,
+    project: TempDir,
+    _release: ReleaseOnDrop,
+}
+
+impl AtItsGate {
+    async fn start(sends_first: bool) -> Self {
         let gate = Arc::new(Gate::default());
-        let _release = ReleaseOnDrop(Arc::clone(&gate));
         let sent = Arc::new(Mutex::new(Vec::new()));
         let mut registry = Registry::builtin();
         registry.add(Changes {
@@ -343,36 +352,136 @@ async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
             .await
             .unwrap();
         let request = client.request("test.changes", 1, json!({}));
-        let request = serde_json::to_value(request).unwrap();
-        let frames = [request, cancel()];
-        send(&mut client, &frames[..1 + usize::from(cancels)]).await;
+        send(&mut client, &[serde_json::to_value(request).unwrap()]).await;
         gate.wait_entered().await;
-        let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
-        let early = client.connection().read_result();
-        let early = tokio::time::timeout(most, early).await;
-        if sends_first {
-            assert!(early.is_err(), "it is still at work");
-            gate.release();
-            succeeded(&answer(&mut client).await);
-            assert_eq!(*sent.lock().unwrap(), [true]);
-            continue;
+        Self {
+            client,
+            _release: ReleaseOnDrop(Arc::clone(&gate)),
+            gate,
+            sent,
+            server,
+            project,
         }
-        let result = early.expect("an answer in time").unwrap();
-        let code = if cancels {
-            ErrorCode::Cancelled
-        } else {
-            ErrorCode::Timeout
-        };
+    }
+
+    /// Asserts that the run's own answer is the one that comes, once its gate opens.
+    async fn answers_for_itself(mut self) {
+        self.gate.release();
+        succeeded(&answer(&mut self.client).await);
+        assert_eq!(*self.sent.lock().unwrap(), [true]);
+    }
+
+    /// Asserts that the run is given up for `code` while its gate is shut, and that its change isn't
+    /// sent once it opens.
+    async fn gives_up(mut self, code: ErrorCode) {
+        let result = self.client.connection().read_frame_within(TIMEOUT).await;
+        let result = String::from_utf8(result.expect("an answer")).unwrap();
+        let result = OperationResult::from_json(&result).unwrap();
         assert_eq!(first_error(&result), code, "{result:?}");
         assert!(result.errors[0].message.contains("changed nothing"));
-        gate.release();
+        self.gate.release();
         let started = Instant::now();
-        while sent.lock().unwrap().is_empty() {
-            assert!(started.elapsed() < Duration::from_secs(5), "it never ended");
+        while self.sent.lock().unwrap().is_empty() {
+            assert!(started.elapsed() < TIMEOUT, "it never ended");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(*sent.lock().unwrap(), [false], "it must not change it now");
+        assert_eq!(*self.sent.lock().unwrap(), [false], "not any more");
     }
+}
+
+/// Once its change is sent, only its own answer says what became of it, so nobody answers in its
+/// place when it is cancelled. Before that it is given up as any tool is, and then its change is
+/// never sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_tool_is_given_up_only_before_it_sends_its_change() {
+    // The cancel comes once the tool is at its gate. Sent with the request, it could end the run
+    // before a slow machine got there.
+    let mut run = AtItsGate::start(true).await;
+    send(&mut run.client, &[cancel()]).await;
+    let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
+    let early = run.client.connection().read_result();
+    let early = tokio::time::timeout(most, early).await;
+    assert!(early.is_err(), "it is still at work");
+    run.answers_for_itself().await;
+
+    let mut run = AtItsGate::start(false).await;
+    send(&mut run.client, &[cancel()]).await;
+    run.gives_up(ErrorCode::Cancelled).await;
+}
+
+/// Stops tokio's clock and moves it to when `test.changes`, which is at `gate`, is late. The clock
+/// stands still until the gate opens. In the end it does by itself, so that no test hangs.
+async fn make_late(gate: &Arc<Gate>) {
+    let gate = Arc::clone(gate);
+    std::thread::spawn(move || {
+        std::thread::sleep(TIMEOUT);
+        gate.release();
+    });
+    tokio::time::pause();
+    // A little more, because the clock counts in whole milliseconds.
+    let limit = Duration::from_secs(CHANGES_SECONDS.into());
+    tokio::time::advance(limit + Duration::from_millis(100)).await;
+}
+
+/// The same at its time limit, and no later than that. The test moves the clock itself, so it
+/// doesn't matter how slow the machine is.
+#[tokio::test]
+async fn a_late_tool_is_given_up_only_before_it_sends_its_change() {
+    let run = AtItsGate::start(true).await;
+    let hello = hello(&run.project, AccessLevel::ReadOnly);
+    let mut other = connect(&run.server, &hello).await.unwrap();
+    make_late(&run.gate).await;
+    // By the time another client has its answer, the daemon has seen that the run is late.
+    let info = other.request("project.info", 1, json!({}));
+    other.call(&info).await.unwrap();
+    tokio::time::resume();
+    run.answers_for_itself().await;
+
+    let run = AtItsGate::start(false).await;
+    // If it isn't given up, its own answer comes in the end, and fails the test.
+    make_late(&run.gate).await;
+    run.gives_up(ErrorCode::Timeout).await;
+}
+
+/// The dispatcher doesn't answer in its place either, however long it really took.
+#[test]
+fn a_tool_that_sent_its_change_and_ran_past_its_limit_answers_for_itself() {
+    let gate = Arc::new(Gate::default());
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::builtin();
+    registry.add(Changes {
+        gate: Arc::clone(&gate),
+        sends_first: true,
+        sent: Arc::clone(&sent),
+    });
+    let sessions = Arc::new(SessionTable::new());
+    let folder = project_dir(AccessLevel::ReadWrite);
+    let project = Arc::new(Project::open(folder.path()).unwrap());
+    let client = ClientInfo {
+        name: "channel-test".into(),
+        version: "0.0.0".into(),
+    };
+    let session = sessions
+        .open(project, AccessLevel::ReadWrite, vec![], client)
+        .unwrap();
+    let dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP)
+        .with_deadline("test.changes", Duration::ZERO);
+    let request = json!({
+        "envelope_version": 1,
+        "project": session.project_id(),
+        "session": session.id(),
+        "operation": { "name": "test.changes", "version": 1 },
+    });
+    std::thread::spawn(move || {
+        while gate.state.lock().unwrap().0 == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // More than the 0.5 s that no run is called late for.
+        std::thread::sleep(Duration::from_millis(600));
+        gate.release();
+    });
+    succeeded(&dispatcher.handle(&session, request.to_string().as_bytes()));
+    assert_eq!(*sent.lock().unwrap(), [true]);
 }
 
 /// Whatever a client sends while its tool runs, little of it is kept, and it can't keep the tool

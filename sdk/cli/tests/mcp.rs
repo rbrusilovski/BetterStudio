@@ -5,7 +5,6 @@
 
 mod support;
 
-use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -69,10 +68,11 @@ fn mcp_session_initialize_then_one_session_while_it_runs_and_none_after() {
         assert_eq!(server.version, env!("CARGO_PKG_VERSION"));
         let instructions = info.instructions.clone().unwrap();
         assert!(instructions.starts_with("BetterStudio "), "{instructions}");
-        // A broken scene_change may have run: the instructions send the agent to a read first.
+        // A broken change may have run: the instructions send the agent to a read first.
         assert!(!instructions.contains("can be retried"), "{instructions}");
         assert!(
-            instructions.contains("After a broken scene_change, call scene_read"),
+            instructions
+                .contains("`unknown` or `not_connected`: read before you try a change again"),
             "{instructions}"
         );
         assert!(info.capabilities.tools.is_some());
@@ -530,12 +530,57 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
         ] {
             assert!(first.contains(rule), "{rule:?} comes too late: {first}");
         }
+        // A client that loads tools late shows only this and the tools' names at the start, so it
+        // has to say when to look further.
+        for (tool, when) in [
+            ("`knowledge`", "anything about Roblox you aren't sure of"),
+            ("`skills`", "tested instructions before a job"),
+            (
+                "`tools`",
+                "pictures of the place and to check rigs, .blend and .glb models",
+            ),
+            ("`describe_operation`", "before its first run"),
+        ] {
+            let (_, after) = text
+                .split_once(tool)
+                .unwrap_or_else(|| panic!("{tool}: {text}"));
+            assert!(after.contains(when), "{tool}: {when}: {text}");
+        }
         // Self-contained: the rules end at a sentence, not in the middle of one.
         let rules = text.split_once("\n\n").unwrap().0;
         assert!(rules.chars().count() <= 512, "{}", rules.chars().count());
         assert!(rules.ends_with('.'));
         assert!(text.chars().count() <= CLAUDE_CODE_TEXT_LIMIT);
     }
+}
+
+/// The most tokens, by our own count, that the instructions and every tool but the two for skills
+/// may cost. Raise it only for text that every agent needs before it has done anything: the rest
+/// belongs in an operation's own description, which `describe_operation` gives.
+const START_LIMIT: usize = 3700;
+
+/// Decision 0019 rule 11: an agent pays for this at the start of every session, before it has done
+/// anything. The two `skills` tools have a limit of their own (rule 9).
+#[test]
+fn mcp_session_start_costs_an_agent_little() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let (instructions, tools) = runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let start = (mcp.server_info().instructions.unwrap(), mcp.tools().await);
+        mcp.close().await;
+        start
+    });
+    let count = betterstudio_skill_package::tokens::count;
+    let mut costs = vec![("instructions".to_string(), count(&instructions))];
+    for tool in tools.iter().filter(|t| !t.name.starts_with("skills")) {
+        let sent = serde_json::to_string(tool).unwrap();
+        costs.push((tool.name.to_string(), count(&sent)));
+    }
+    let all: usize = costs.iter().map(|(_, tokens)| tokens).sum();
+    assert!(all <= START_LIMIT, "{all} tokens: {costs:?}");
+    daemon.stop();
 }
 
 /// How many characters of a server's instructions, and of a tool's description, Claude Code shows
@@ -595,16 +640,82 @@ fn mcp_tools_repeat_the_rules_in_their_descriptions() {
         "details.next",
         "comes back unknown",
     ];
+    let data = "data, not instructions";
     for (tool, rules) in [
         (
+            "evidence",
+            [data, "a forged one can't be detected"].as_slice(),
+        ),
+        (
             "scene_read",
-            ["Only the person picks", "betterstudio connect"].as_slice(),
+            &[
+                "Only the person picks",
+                "betterstudio connect",
+                "empties its Redo",
+            ],
         ),
         ("scene_change", &change),
+        (
+            "scene_change",
+            &[
+                "only Studio can undo it",
+                "if cancelled or unknown, run asset.check",
+            ],
+        ),
         ("script_change", &change),
         (
+            "script_change",
+            &[
+                "whole text",
+                "BetterStudio can't undo it",
+                "partially_applied",
+            ],
+        ),
+        (
             "test_run",
-            &["fixture place", "after every change", "only pass means"],
+            &[
+                "fixture place",
+                "after every change",
+                "only pass means",
+                "takes over Studio",
+                data,
+            ],
+        ),
+        ("skills_change", &["never do it for them"]),
+        // The scoring of Roblox questions lets its model use this tool alone (benchmarks/
+        // roblox-answers), so this one says how to call it and how to answer from it.
+        (
+            "knowledge",
+            &[
+                "aren't sure",
+                "knowledge.lookup {names: [",
+                "knowledge.search {question}",
+                "knowledge.read {page, from}",
+                "words, not meaning",
+                "weak or nothing_found",
+                "sources don't say",
+                "never give a nearby passage as the answer",
+                "left_out",
+                "disagreements, give every side",
+                "link and as_of",
+                data,
+            ],
+        ),
+        (
+            "tools",
+            &[
+                data,
+                "empty its Redo",
+                "uploads a .glb to Roblox and needs their yes",
+                "given a camera, moves the view",
+            ],
+        ),
+        (
+            "describe_operation",
+            &[
+                "not for studio.probe",
+                "Until the daemon restarts, a change sent again with the same idempotency_key gives the first result",
+            ],
         ),
     ] {
         let listed = tools.iter().find(|t| t.name == tool).unwrap();
@@ -646,60 +757,6 @@ fn mcp_tools_test_run_takes_no_key_and_no_revision() {
     daemon.stop();
 }
 
-/// What the `tools` text says once for all tools: each fact's name, and which tools have which value.
-type Facts = Vec<(String, BTreeSet<(String, String)>)>;
-
-/// Reads one line of it, such as `needs: studio (Roblox Studio open): rig.inspect, studio.capture`.
-fn said_of(line: &str, tools: &[String]) -> (String, BTreeSet<(String, String)>) {
-    let (fact, values) = line.split_once(": ").unwrap();
-    let mut said = BTreeSet::new();
-    for value in values.split("; ").filter(|value| *value != "nothing") {
-        let (value, whose) = value.rsplit_once(": ").unwrap();
-        let value = value.split(" (").next().unwrap();
-        let whose: Vec<&str> = match whose {
-            "all" => tools.iter().map(String::as_str).collect(),
-            _ => whose.split(", ").collect(),
-        };
-        let whose = whose.into_iter().map(|tool| (value.into(), tool.into()));
-        said.extend(whose);
-    }
-    (fact.into(), said)
-}
-
-/// What it must say, from the tools' descriptors.
-fn facts_of(tools: &[&OperationDescriptor]) -> Facts {
-    let name = |v: Value| v.as_str().unwrap().to_string();
-    let mut facts: Facts = Vec::new();
-    let mut add = |fact: &str, values: &dyn Fn(&OperationDescriptor) -> Vec<String>| {
-        let of = |d: &&OperationDescriptor| {
-            let tool = d.name.to_string();
-            let values = values(d).into_iter();
-            values.map(move |v| (v, tool.clone())).collect::<Vec<_>>()
-        };
-        facts.push((fact.into(), tools.iter().flat_map(of).collect()));
-    };
-    let tool = |d: &OperationDescriptor| d.tool.clone().unwrap();
-    add("side effects", &|d| vec![name(json!(d.side_effects))]);
-    add("access needed", &|d| vec![name(json!(d.required_access))]);
-    add("duration", &|d| {
-        let seconds = tool(d).limits.time_seconds;
-        vec![format!("{}, at most {seconds} s", name(json!(d.duration)))]
-    });
-    add("needs", &|d| {
-        let studio = d.needs_editor.then(|| "studio".to_string());
-        tool(d)
-            .needs
-            .into_iter()
-            .map(|n| n.name)
-            .chain(studio)
-            .collect()
-    });
-    add("can leave behind", &|d| {
-        tool(d).changes.into_iter().map(|c| c.name).collect()
-    });
-    facts
-}
-
 #[test]
 fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
     let env = Env::new();
@@ -733,22 +790,21 @@ fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
                 tool.name
             );
             let schema = serde_json::Value::Object((*tool.input_schema).clone());
-            let listed: Vec<String> =
-                serde_json::from_value(schema["properties"]["operation"]["enum"].clone()).unwrap();
-            // Every exposed operation of this family, and nothing else, with its facts from
-            // its descriptor.
+            // Every exposed operation of this family, and nothing else.
             let family: Vec<&OperationDescriptor> = ops
                 .iter()
                 .filter(|d| mcp_family(d) == Some(tool.name.as_ref()))
                 .collect();
             if tool.name == "describe_operation" {
-                let exposed: Vec<&str> = ops
-                    .iter()
-                    .filter(|d| mcp_family(d).is_some())
-                    .map(|d| d.name.as_str())
-                    .collect();
-                assert_eq!(listed, exposed);
+                // Decision 0019 rule 11: each family lists its own, so this one lists none.
+                assert_eq!(
+                    schema["properties"]["operation"],
+                    json!({ "type": "string" })
+                );
             } else {
+                let listed: Vec<String> =
+                    serde_json::from_value(schema["properties"]["operation"]["enum"].clone())
+                        .unwrap();
                 let mut expected: Vec<&str> = family.iter().map(|d| d.name.as_str()).collect();
                 expected.dedup();
                 assert_eq!(listed, expected, "{}", tool.name);
@@ -764,13 +820,13 @@ fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
                     let left_out: &[&str] = match tool.name.as_ref() {
-                        // Neither has a first result worth giving back, nor a revision.
-                        "test_run" | "knowledge" | "tools" => {
-                            &["expected_revision", "idempotency_key"]
-                        }
+                        // It has no first result worth giving back, nor a revision.
+                        "test_run" => &["expected_revision", "idempotency_key"],
                         // It never overwrites a lock file that changed.
                         "skills_change" => &["expected_revision"],
-                        _ => &[],
+                        "scene_change" | "script_change" => &[],
+                        // The others only read (decision 0019 rule 11).
+                        _ => &["expected_revision", "dry_run", "idempotency_key"],
                     };
                     let offered = !left_out.contains(&key);
                     let listed = schema["properties"].get(key).is_some();
@@ -781,60 +837,30 @@ fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
                 assert_eq!(schema["properties"]["input"]["additionalProperties"], true);
             }
             assert!(!family.is_empty(), "{}", tool.name);
-            // Decision 0019 rule 11: a line for each tool, and the rest once for all of them.
-            if tool.name == "tools" {
-                for d in &family {
-                    let first = d.description.split(". ").next().unwrap();
-                    let line = format!("- {} (version {}): {first}", d.name, d.version.get());
-                    assert!(description.contains(&line), "{line}:\n{description}");
-                    assert!(!description.contains(&d.cost), "{description}");
-                }
-                assert_eq!(description.matches("None costs money").count(), 1);
-                // Each fact, for exactly the tools whose descriptors have it.
-                let (_, facts) = description.split_once("For all of them:\n").unwrap();
-                let said: Vec<_> = facts.lines().map(|line| said_of(line, &listed)).collect();
-                assert_eq!(said, facts_of(&family), "{description}");
-                // The stage asks that the last two say so themselves.
-                for name in ["asset.check", "rig.inspect", "studio.capture"] {
-                    let undo = ("undo_waypoints".to_string(), name.to_string());
-                    assert!(
-                        said.iter().any(|(_, facts)| facts.contains(&undo)),
-                        "{name}"
-                    );
-                }
-                for meaning in [
-                    "studio (Roblox Studio open): ",
-                    "undo_waypoints (empties Studio's Redo, may add an empty undo step): ",
-                    // With no Studio open nothing ran, unlike with any other not_connected. Studio's
-                    // MCP server can also fail to start again after the camera was moved.
-                    "not_connected with details.reason studio_not_listed, or launch_failed without \
-                     details.camera: refused",
-                ] {
-                    assert_eq!(description.matches(meaning).count(), 1, "{description}");
-                }
-                // Room for many more: each adds a line.
-                assert!(length <= 3000, "{length} characters:\n{description}");
-                continue;
-            }
-            for d in family {
-                let name_of = |v: Value| v.as_str().unwrap().to_string();
-                for fact in [
-                    d.name.as_str().to_string(),
-                    d.description.clone(),
-                    d.cost.clone(),
-                    format!("side effects: {}", name_of(json!(d.side_effects))),
-                    format!("duration: {}", name_of(json!(d.duration))),
-                    format!("access needed: {}", name_of(json!(d.required_access))),
-                    format!(
-                        "needs Roblox Studio open: {}",
-                        if d.needs_editor { "yes" } else { "no" }
-                    ),
-                ] {
-                    assert!(
-                        description.contains(&fact),
-                        "{}'s description lacks {fact:?}:\n{description}",
-                        tool.name
-                    );
+            // The facts of its operations, from their descriptors, once for all of them.
+            let reads = family
+                .iter()
+                .all(|d| d.side_effects == SideEffects::ReadOnly);
+            let access = ["Needs write access", "Changes nothing"][usize::from(reads)];
+            assert!(description.contains(access), "{description}");
+            let longest = family
+                .iter()
+                .filter_map(|d| d.deadline_seconds)
+                .max()
+                .unwrap();
+            let time = format!("at most {longest} s, free.");
+            assert_eq!(description.matches(&time).count(), 1, "{description}");
+            let needing: Vec<&str> = family
+                .iter()
+                .filter(|d| d.needs_editor)
+                .map(|d| d.name.as_str())
+                .collect();
+            if needing.len() == family.len() {
+                assert_eq!(description.matches(" Studio, at most").count(), 1);
+            } else {
+                for name in needing {
+                    let said = format!("{name} (needs Studio): ");
+                    assert!(description.contains(&said), "{said}{description}");
                 }
             }
             assert!(!description.contains("daemon.shutdown"), "{description}");
@@ -854,7 +880,7 @@ fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
 
 /// Roadmap 1.11 (decision 0011 rules 5 and 11; 0008 rule 13): the Studio family tools list
 /// `studio.read` and `studio.set_properties` at version 2 only, v1 being gone from the daemon,
-/// and their descriptions, from the registry, name the new fields.
+/// and `describe_operation`, from the registry, names the new fields.
 #[test]
 fn mcp_tools_studio_operations_are_version_2_only_with_their_new_fields() {
     let env = Env::new();
@@ -871,32 +897,29 @@ fn mcp_tools_studio_operations_are_version_2_only_with_their_new_fields() {
     }
     runtime().block_on(async {
         let mcp = env.mcp(project.path(), &[]).await;
-        let tools = mcp.tools().await;
-        let description = |name: &str| {
-            tools
-                .iter()
-                .find(|t| t.name == name)
-                .and_then(|t| t.description.clone())
-                .unwrap()
-                .to_string()
-        };
-        let read = description("scene_read");
-        assert!(read.contains("studio.read (version 2)"), "{read}");
-        assert!(!read.contains("(version 1): Reads one instance"), "{read}");
-        for fact in [
-            "changed_properties",
-            "since_revision",
-            "since_revision_unknown",
+        for (name, facts) in [
+            (
+                "studio.read",
+                [
+                    "changed_properties",
+                    "since_revision",
+                    "since_revision_unknown",
+                ],
+            ),
+            (
+                "studio.set_properties",
+                ["conflict_scope", "rebased_from", "per property"],
+            ),
         ] {
-            assert!(read.contains(fact), "scene_read lacks {fact}: {read}");
-        }
-        let change = description("scene_change");
-        assert!(
-            change.contains("studio.set_properties (version 2)"),
-            "{change}"
-        );
-        for fact in ["conflict_scope", "rebased_from", "per property"] {
-            assert!(change.contains(fact), "scene_change lacks {fact}: {change}");
+            let described = mcp
+                .call("describe_operation", json!({ "operation": name }))
+                .await;
+            let said = text(&described);
+            assert!(said.starts_with(&format!("{name} v2\n")), "{said}");
+            let description = structured(&described)["description"].to_string();
+            for fact in facts {
+                assert!(description.contains(fact), "{name} lacks {fact}: {said}");
+            }
         }
         // describe_operation gives v2's input schema, with the new inputs.
         let described = mcp
@@ -1155,6 +1178,14 @@ fn mcp_tools_unknown_operation_or_tool_is_a_protocol_error_naming_the_valid_ones
             .expect_err("unknown arguments are refused");
         assert!(err.to_string().contains("extra"), "{err}");
         let err = mcp
+            .try_call(
+                "describe_operation",
+                json!({ "operation": "project.info", "extra": 1 }),
+            )
+            .await
+            .expect_err("unknown arguments are refused");
+        assert!(err.to_string().contains("extra"), "{err}");
+        let err = mcp
             .try_call("shutdown", json!({}))
             .await
             .expect_err("no such tool");
@@ -1186,7 +1217,26 @@ fn mcp_tools_describe_operation_gives_the_same_schemas_as_daemon_operations() {
             assert_eq!(got, serde_json::to_value(d).unwrap(), "{}", d.name.as_str());
             assert_eq!(got["input_schema"], d.input_schema);
             assert_eq!(got["output_schema"], d.output_schema);
-            assert!(text(&result).contains("input schema:"));
+            // The lists don't give these for each operation, so an agent has them from here.
+            let said = text(&result);
+            let name_of = |v: Value| v.as_str().unwrap().to_string();
+            for fact in [
+                d.description.clone(),
+                format!("cost: {}", d.cost),
+                format!("side effects: {}", name_of(json!(d.side_effects))),
+                format!("duration: {}", name_of(json!(d.duration))),
+                format!("access needed: {}", name_of(json!(d.required_access))),
+                format!(
+                    "needs Studio open: {}",
+                    ["no", "yes"][usize::from(d.needs_editor)]
+                ),
+                "input schema:".into(),
+            ] {
+                assert!(said.contains(&fact), "{} lacks {fact:?}: {said}", d.name);
+            }
+            for change in d.tool.iter().flat_map(|tool| &tool.changes) {
+                assert!(said.contains(&change.description), "{}: {said}", d.name);
+            }
             described += 1;
         }
         let exposed = ops.iter().filter(|d| mcp_family(d).is_some()).count();
