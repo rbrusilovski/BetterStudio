@@ -363,7 +363,8 @@ pub(crate) const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio 
 
 /// `readiness` of an operation that needs Studio, for the Studio it would go to: the remembered one,
 /// when it is listed. The probe names none, so it speaks for whichever Studio could do it, and only
-/// for `studio.*`.
+/// for `studio.*`. It doesn't say which Studio has a fixture copy open, so a `studio.run_tests` that
+/// is ready, playing or not known may still be so because of another one (decision 0008 rule 9).
 fn in_the_chosen_studio(
     mut readiness: OperationReadiness,
     probe: &ProbeView,

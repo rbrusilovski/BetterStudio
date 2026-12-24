@@ -236,7 +236,7 @@ fn doctor_with_a_studio_that_doesnt_answer_calls_nothing_there_ready() {
     }
 }
 
-/// Of two Studios, only the one the project chose matters: every call goes there.
+/// Every call goes to the Studio the project chose, so that is the one that must answer.
 #[test]
 fn doctor_with_two_studios_speaks_for_the_chosen_one() {
     let (first, second) = (STUDIO, "<studio-id-2>");
@@ -309,9 +309,41 @@ fn doctor_with_two_studios_speaks_for_the_chosen_one() {
         if code == 0 {
             assert!(!run.stdout.contains("frozen"), "{case}");
         }
+        let listed = check(&report, "studio_instances")["reason"]
+            .as_str()
+            .unwrap();
+        let silent = listed.contains("1 of them not answering");
+        assert_eq!(silent, scenario.contains("other_silent"), "{case}");
         every_problem_names_a_next_step(&report);
         daemon.stop();
     }
+}
+
+/// With no Studio chosen, or one that isn't open any more, the only one there is still doesn't answer.
+/// An operation whose tool is missing is off for that reason, which waiting doesn't change.
+#[test]
+fn doctor_without_a_usable_choice_still_calls_nothing_in_a_silent_studio_ready() {
+    let env = Env::with_scenario("tool_missing,playtest=frozen");
+    let daemon = Foreground::start(&env);
+    for remembered in [None, Some("<studio-id-9>"), Some(STUDIO)] {
+        let project = project(AccessLevel::ReadWrite);
+        if let Some(id) = remembered {
+            remember(project.path(), id);
+        }
+        let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+        assert_eq!(run.code, 8, "{run:?}");
+        let report = run.json();
+        for (name, reason) in [
+            ("studio.read", "busy"),
+            ("sync.check", "busy"),
+            ("studio.set_properties", "contract"),
+        ] {
+            let found = operation(&report, name);
+            assert_eq!(found["status"], "unavailable", "{remembered:?}: {found}");
+            assert_eq!(found["reason"], reason, "{remembered:?}: {found}");
+        }
+    }
+    daemon.stop();
 }
 
 /// Studio leaves out whether the place is on Roblox: shown, and nothing a person could do about.

@@ -409,6 +409,14 @@ fn connect_to_a_studio_that_doesnt_answer_keeps_the_choice_and_says_so() {
     let after = studio_json(project.path());
     assert_eq!(after["studio_id"], STUDIO);
     assert_eq!(after["place_name"], "fixture-run-a.rbxlx");
+    // Another Studio's place isn't this one's.
+    before["studio_id"] = "<studio-id-9>".into();
+    std::fs::write(&file, before.to_string()).unwrap();
+    let run = env.cli(&args);
+    assert_eq!(run.code, 0, "{run:?}");
+    let after = studio_json(project.path());
+    assert_eq!(after["studio_id"], STUDIO);
+    assert!(after.get("place_name").is_none(), "{after}");
     assert_eq!(env.fake.count("tools/call execute_luau"), 0);
     env.stop_and_check();
 }
