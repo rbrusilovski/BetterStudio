@@ -1,13 +1,13 @@
 //! `betterstudio knowledge`, on a snapshot of made-up sources: no network, no daemon and no real
 //! source text (roadmap 2D, checks 3 and 4).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use betterstudio_knowledge::fetch::allow_engine_data;
 use betterstudio_knowledge::place::Place;
-use betterstudio_knowledge::testing::{self, PAGE, World};
-use serde_json::{Value, json};
+use betterstudio_knowledge::testing::{PAGE, World};
+use serde_json::Value;
 
 /// A knowledge folder and a repository, both thrown away afterwards.
 struct Setup {
@@ -272,7 +272,7 @@ fn a_check_without_a_folder_for_temporary_files_says_so() {
 #[cfg(unix)]
 struct Endless {
     running: std::process::Child,
-    temp: PathBuf,
+    temp: std::path::PathBuf,
 }
 
 #[cfg(unix)]
@@ -281,7 +281,11 @@ impl Endless {
         World::new().fetch(&setup.place()).unwrap();
         let temp = setup.dir.path().join("temp");
         std::fs::create_dir(&temp).unwrap();
-        std::fs::write(setup.repo().join("script.luau"), testing::NEVER_ENDS).unwrap();
+        std::fs::write(
+            setup.repo().join("script.luau"),
+            betterstudio_knowledge::testing::NEVER_ENDS,
+        )
+        .unwrap();
         let mut command = setup.command(&["check", "script.luau", "--json"]);
         let running = command
             .env("TMPDIR", &temp)
@@ -335,11 +339,8 @@ fn ctrl_c_ends_a_check() {
     let sent = Command::new("kill").args(["-INT", &pid]).status();
     assert!(sent.unwrap().success());
     let (exit, said) = endless.end();
-    assert_eq!(
-        (exit, &said["error"]["code"]),
-        (1, &json!("cancelled")),
-        "{said}"
-    );
+    assert_eq!(said["error"]["code"], "cancelled", "{said}");
+    assert_eq!(exit, 1);
     let left = std::fs::read_dir(temp).unwrap().count();
     assert_eq!(left, 0, "the other program and its folder are gone");
 }
