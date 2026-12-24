@@ -108,6 +108,7 @@ dependencies = [
  "betterstudio-skill-store",
  "betterstudio-toolkit",
  "clap",
+ "mlua",
  "rmcp",
  "serde",
  "serde_json",

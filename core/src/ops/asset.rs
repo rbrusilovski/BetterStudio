@@ -237,7 +237,7 @@ impl Handler for AssetImport {
         ctx: &Context<'_>,
         input: ImportRequest,
     ) -> Result<Outcome<ModelAnswer>, OperationError> {
-        let ends = Instant::now() + Duration::from_secs(IMPORT.time_seconds.into());
+        let ends = tools::ends_after(IMPORT.time_seconds);
         let project_id = ctx.project_session()?.project_id();
         let _place = self.runs.take(project_id, ends, ctx.stop)?;
         crate::deadline::within(ends, || import(ctx, &input))

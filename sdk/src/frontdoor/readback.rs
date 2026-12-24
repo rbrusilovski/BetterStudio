@@ -11,6 +11,8 @@
 use betterstudio_protocol::{ErrorCode, OperationResult};
 use serde_json::{Map, Value, json};
 
+use super::asked_for;
+
 /// Whether `operation` is a test run: the one changing operation that changes nothing in the
 /// place, so a lost answer to it leaves another question (decision 0013 rule 5).
 pub fn is_test_run(operation: &str) -> bool {
@@ -34,8 +36,10 @@ pub fn what_may_be(operation: &str) -> &'static str {
 /// `studio_id`, which lists that Studio's `mode` (decision 0013); named, it waits for Studio to
 /// attach to a daemon that has just started. After `asset.import` it is `asset.check` with the same
 /// input, which also settles it (decision 0018 rule 4). `skills.list` for a change to the project's
-/// skills. `None` for any other operation, or a write without a `path`.
+/// skills. After a tool that ran for a skill, what it is after the tool itself. `None` for any other
+/// operation, or a write without a `path`.
 pub fn settling_read(operation: &str, input: &Value) -> Option<(&'static str, Value)> {
+    let (operation, input) = asked_for(operation, input);
     let studio_id = input.get("studio_id").and_then(Value::as_str);
     if is_test_run(operation) {
         let probe = studio_id.map_or_else(|| json!({}), |id| json!({ "studio_id": id }));
@@ -235,6 +239,9 @@ mod tests {
             unknown_outcome_hint("asset.import", &input),
             format!("run `betterstudio op run asset.check --input '{input}'`")
         );
+        // The same when it ran for a skill.
+        let for_a_skill = json!({ "use": "u", "tool": "asset.import", "input": input });
+        assert_eq!(settling_read("skills.run_change", &for_a_skill), read);
     }
 
     #[test]

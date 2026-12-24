@@ -413,8 +413,8 @@ pub(crate) struct ToolCall {
     limit_seconds: u32,
     /// Whether it changes something.
     changes: bool,
-    /// Passed once its change is on its way: then its own answer is waited for, because only that
-    /// says what became of the change.
+    /// Passed once only its own answer will do, such as when its change is on its way. It also says
+    /// which tool the run started for a skill.
     pub(crate) gate: ChangeGate,
     operation: Operation,
     dry_run: bool,
@@ -423,11 +423,19 @@ pub(crate) struct ToolCall {
 impl ToolCall {
     /// The result to give once nobody waits for the tool's own any longer.
     fn given_up(self, stop: &Stop) -> OperationResult {
-        let mut late = tools::given_up(&self.operation.name, self.limit_seconds, stop.asked());
+        // Who waits for a skill's tool hears of the tool, not of the operation that ran it.
+        let (name, limit_seconds, output) = match self.gate.started() {
+            Some(tool) => (&tool.name, tool.limit_seconds, Some(tool.output.clone())),
+            None => (&self.operation.name, self.limit_seconds, None),
+        };
+        let mut late = tools::given_up(name, limit_seconds, stop.asked());
         if self.changes {
             late.message += "; it had changed nothing yet, and won't";
         }
-        let mut result = failure(self.operation, self.dry_run, late);
+        let mut result = OperationResult {
+            output,
+            ..failure(self.operation, self.dry_run, late)
+        };
         self.gate.label_errors(&mut result);
         result
     }

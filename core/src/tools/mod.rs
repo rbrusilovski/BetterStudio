@@ -63,6 +63,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 pub use answer::{SavedFile, ToolOutput};
 pub(crate) use answer::{fit, fits, save};
@@ -199,6 +200,13 @@ pub trait Tool: Send + Sync + 'static {
     /// Does the work. An error with code `timeout` says it ran out of time; the other endings are
     /// in `toolkit/README.md`.
     fn run(&self, run: &ToolRun<'_>, input: Self::Input) -> Result<Self::Output, OperationError>;
+}
+
+/// When a tool that may work for `seconds` has to end: earlier if it is run for a skill, whose
+/// command has less time left.
+pub(crate) fn ends_after(seconds: u32) -> Instant {
+    let ends = Instant::now() + Duration::from_secs(seconds.into());
+    crate::deadline::current().map_or(ends, |most| most.min(ends))
 }
 
 /// A file a tool may read: inside the project and the session's scope, and not over the tool's
@@ -756,10 +764,30 @@ pub(crate) fn check_file(
 /// say what is there, or that nobody can, so the channel waits for it.
 ///
 /// It also holds what the run's errors say of Blender's sandbox, whoever gives them.
+///
+/// A run for a skill passes it too, once the tool has ended: its answer is there, and nothing may
+/// take its place. It also says here which tool it runs, whose limit and name the channel then uses.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ChangeGate {
-    side: Arc<OnceLock<GateSide>>,
-    sandbox: Arc<Mutex<Option<SandboxLabel>>>,
+pub(crate) struct ChangeGate(Arc<Gated>);
+
+#[derive(Debug, Default)]
+struct Gated {
+    side: OnceLock<GateSide>,
+    tool: OnceLock<StartedTool>,
+    started: Notify,
+    sandbox: Mutex<Option<SandboxLabel>>,
+}
+
+/// A tool that another operation runs as its own work.
+#[derive(Debug, Clone)]
+pub(crate) struct StartedTool {
+    pub(crate) name: OperationName,
+    /// Until when its result is waited for. Set as it starts, so it doesn't matter how late the
+    /// channel hears of it.
+    pub(crate) give_up_at: tokio::time::Instant,
+    pub(crate) limit_seconds: u32,
+    /// The `output` of an answer that is given in its place.
+    pub(crate) output: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -771,21 +799,29 @@ enum GateSide {
 impl ChangeGate {
     /// Whether the change may be sent: not once the run was given up.
     pub(crate) fn send(&self) -> bool {
-        *self.side.get_or_init(|| GateSide::Sent) == GateSide::Sent
+        *self.0.side.get_or_init(|| GateSide::Sent) == GateSide::Sent
     }
 
     /// Whether the run may be given up: not once its change was sent.
     pub(crate) fn give_up(&self) -> bool {
-        *self.side.get_or_init(|| GateSide::GivenUp) == GateSide::GivenUp
+        *self.0.side.get_or_init(|| GateSide::GivenUp) == GateSide::GivenUp
     }
 
     /// Notes what is true of the Blender this run started on a file, or `None` if it didn't start.
     pub(crate) fn label(&self, sandbox: Option<SandboxLabel>) {
-        *self.sandbox.lock().unwrap_or_else(PoisonError::into_inner) = sandbox;
+        *self
+            .0
+            .sandbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = sandbox;
     }
 
     fn sandbox(&self) -> Option<SandboxLabel> {
-        *self.sandbox.lock().unwrap_or_else(PoisonError::into_inner)
+        *self
+            .0
+            .sandbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Adds `details.sandbox` to the errors of a run in which Blender was started on a file.
@@ -800,6 +836,23 @@ impl ChangeGate {
                 details.insert("sandbox".into(), json!(sandbox));
             }
         }
+    }
+
+    /// Says that a tool starts now. A run starts one at most.
+    pub(crate) fn starts(&self, tool: StartedTool) {
+        if self.0.tool.set(tool).is_ok() {
+            self.0.started.notify_one();
+        }
+    }
+
+    /// The tool that the run started, if it did.
+    pub(crate) fn started(&self) -> Option<&StartedTool> {
+        self.0.tool.get()
+    }
+
+    /// Waits until the run starts a tool. Never ends for one that doesn't.
+    pub(crate) async fn until_started(&self) {
+        self.0.started.notified().await;
     }
 }
 
@@ -978,7 +1031,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
         ctx: &Context<'_>,
         input: T::Input,
     ) -> Result<Outcome<ToolOutput<T::Output>>, OperationError> {
-        let ends = Instant::now() + Duration::from_secs(self.info.time_seconds.into());
+        let ends = ends_after(self.info.time_seconds);
         let project = ctx.project_session()?.project();
         refuse_what_no_tool_takes(ctx)?;
         self.tool.check(&input)?;

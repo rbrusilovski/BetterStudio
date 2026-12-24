@@ -38,13 +38,15 @@ impl std::fmt::Display for Progress {
 
 /// Sends `request`, for the tool `descriptor` describes, and waits for its result. Once `cancel`
 /// is done, the daemon is asked to stop the run, and the result says how it ended (decision 0017).
-/// Until then, `tell` hears every [`PROGRESS_EVERY`] that it still runs.
+/// Until then, `tell` hears every [`PROGRESS_EVERY`] that `tool` still runs: the same one, or the
+/// one that the operation runs for a skill.
 ///
 /// Only for a tool: a daemon that has tools knows `cancel`, and nothing else can be cancelled.
 pub async fn call_tool<Told: Future<Output = ()>>(
     client: &mut Client,
     request: &Request,
     descriptor: &OperationDescriptor,
+    tool: &OperationDescriptor,
     cancel: impl Future<Output = ()>,
     tell: impl Fn(Progress) -> Told,
 ) -> Result<RawResult, ClientError> {
@@ -53,7 +55,7 @@ pub async fn call_tool<Told: Future<Output = ()>>(
         cancel.await;
         cancelled.store(true, Ordering::Relaxed);
     };
-    let limits = descriptor.tool.as_ref().map(|tool| tool.limits);
+    let limits = tool.tool.as_ref().map(|facts| facts.limits);
     let telling = async {
         let mut seconds = 0;
         loop {
@@ -63,7 +65,7 @@ pub async fn call_tool<Told: Future<Output = ()>>(
                 && !cancelled.load(Ordering::Relaxed)
             {
                 tell(Progress {
-                    tool: request.operation.name.to_string(),
+                    tool: tool.name.to_string(),
                     seconds,
                     limit_seconds: limits.time_seconds,
                 })
