@@ -15,20 +15,15 @@ use super::{Planted, Proof, try_out};
 
 pub const CURL: &str = "/usr/bin/curl";
 pub const READS_MEMORY: &[&str] = &["direct"];
-pub const PLACES: &[(&str, &str)] = &[
-    ("/", "/"),
-    ("/Applications", "/Applications"),
-    ("/Library", "/Library"),
-    ("/System/Library", "/System/Library"),
-    ("/private/etc", "/private/etc"),
-    ("/private/var", "/private/var"),
-    ("/opt", "/opt"),
-    ("/usr/bin", "/usr/bin"),
-    ("/usr/lib", "/usr/lib"),
-    ("/usr/local", "/usr/local"),
-    ("/Users", "/Users"),
-    ("/Volumes", "/Volumes"),
+pub const READ: &[&str] = &[
+    "/Applications",
+    "/Library",
+    "/System",
+    "/private/etc",
+    "/usr",
 ];
+/// Not the home folder or `/Volumes`: macOS asks the person before some of what is there is looked into.
+pub const LIST: &[&str] = &["/", "/private/var"];
 
 const PROFILE: &str = include_str!("macos.sb");
 

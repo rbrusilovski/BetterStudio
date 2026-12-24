@@ -109,15 +109,9 @@ jobs:
 
       - name: Explore
         if: ${{ !cancelled() && runner.os == 'Windows' }}
-        run: >
-          cargo test -p betterstudio-core --test blender_sandbox --locked --
-          --ignored --nocapture --test-threads 1 explore_
-
-      - name: Permissions
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: pwsh
         run: |
-          foreach ($p in 'C:\Program Files','C:\Program Files\Git','C:\Program Files\Blender Foundation\Blender 5.2','C:\Program Files (x86)','C:\Windows','C:\Windows\Temp','C:\Windows\System32','C:\ProgramData','C:\') { icacls $p }
+          cp -r "/c/Program Files/Blender Foundation/Blender 5.2" /c/elsewhere
+          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture explore_
 
       - name: As an ordinary user (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}

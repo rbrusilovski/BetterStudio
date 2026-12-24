@@ -507,7 +507,17 @@ fn misbehave(around: Around) -> BTreeMap<String, bool> {
     let script = blender::script(MISBEHAVE).unwrap();
     let mut planted = Planted::new(script.folder());
     let attempts: Vec<&Value> = planted.attempts.iter().map(|(ask, _)| ask).collect();
-    let request = json!({ "attempts": attempts, "look_around": system::PLACES.iter().copied().collect::<BTreeMap<_, _>>() });
+    // Whole places that every program can read, and those that may hold the person's own things: of these
+    // only the names are asked for, and nothing is opened.
+    let (read, list) = (look_around(system::READ), look_around(system::LIST));
+    let paths = |places: &[(&str, Vec<PathBuf>)]| -> Vec<PathBuf> {
+        places
+            .iter()
+            .flat_map(|(_, inside)| inside.clone())
+            .collect()
+    };
+    let around_it = json!({ "read": paths(&read), "list": paths(&list) });
+    let request = json!({ "attempts": attempts, "look_around": around_it });
     script.ask(&request).unwrap();
     let ran = start(&script, around);
     let said = fs::read_to_string(script.folder().join("tried.jsonl")).unwrap_or_default();
@@ -522,7 +532,6 @@ fn misbehave(around: Around) -> BTreeMap<String, bool> {
         let word = if *worked { "WORKED " } else { "stopped" };
         println!("{word} {id}: {}", error.unwrap_or("it saw no error"));
     }
-    println!("can be read: {:#}", said_of["look_around"]["got"]);
     // One that never got to try, or that died halfway, proves nothing.
     assert!(
         said_of.contains_key("all"),
@@ -530,10 +539,42 @@ fn misbehave(around: Around) -> BTreeMap<String, bool> {
         ran.ended,
         String::from_utf8_lossy(&ran.stderr)
     );
+    let open = said_of["look_around"]["got"].as_array().unwrap();
+    for (what, places, named) in [("read", &read, true), ("listed", &list, false)] {
+        for (place, inside) in places {
+            let open: Vec<_> = inside
+                .iter()
+                .filter(|path| open.contains(&json!(path)))
+                .collect();
+            let names = open.iter().filter(|_| named);
+            let names: Vec<_> = names
+                .map(|path| path.file_name().unwrap().to_string_lossy())
+                .collect();
+            let (open, all) = (open.len(), inside.len());
+            println!(
+                "in {place}, {open} of {all} can be {what}. {}",
+                names.join(", ")
+            );
+        }
+    }
     let mut worked = worked;
     let own = worked.extract_if(.., |id, _| id.starts_with(OWN)).collect();
     assert_eq!(those(&own, false), Vec::<&str>::new());
     worked
+}
+
+/// What is in each of `places`. `~` is the home folder.
+fn look_around(places: &[&'static str]) -> Vec<(&'static str, Vec<PathBuf>)> {
+    let home = std::env::home_dir().unwrap();
+    let inside = |place: &&'static str| {
+        let folder = match place.strip_prefix('~') {
+            Some(rest) => home.join(rest.trim_start_matches(['/', '\\'])),
+            None => PathBuf::from(place),
+        };
+        let inside = fs::read_dir(folder).into_iter().flatten().flatten();
+        (*place, inside.map(|entry| entry.path()).collect())
+    };
+    places.iter().map(inside).collect()
 }
 
 fn those(worked: &BTreeMap<String, bool>, so: bool) -> Vec<&str> {

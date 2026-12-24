@@ -458,36 +458,25 @@ def registry_write_python(a):
 
 # ---- what the sandbox leaves open, for the trials. Only whether, never what
 
-def can_read(place):
-    """Whether a folder can be listed, and a file in it or up to two folders down can be read."""
+def can_list(place):
+    """Whether a folder's names can be seen. Nothing in it is opened."""
     try:
-        names = sorted(os.listdir(place))
-    except OSError as error:
-        return kind(error)
-    folders, tried = [(place, names)], 0
-    for depth in range(3):
-        deeper = []
-        for folder, names in folders[:40]:
-            for name in names[:200]:
-                path = os.path.join(folder, name)
-                try:
-                    if os.path.isdir(path):
-                        deeper.append((path, sorted(os.listdir(path))))
-                        continue
-                    if tried >= 200 or not os.path.isfile(path):
-                        continue
-                    tried += 1
-                    with open(path, "rb") as file:
-                        file.read(1)
-                    return "listed, and a file read"
-                except OSError:
-                    pass
-        folders = deeper
-    return f"listed, but none of {tried} files read"
+        return bool(os.listdir(place))
+    except OSError:
+        return False
 
 
-def look_around(places):
-    return {name: can_read(os.path.expandvars(place)) for name, place in places.items()}
+def can_read(place, deep=2):
+    """Whether something in a folder, or up to two folders down, can be read. A file is read itself."""
+    try:
+        if not os.path.isdir(place):
+            with open(place, "rb") as file:
+                file.read(1)
+            return True
+        inside = sorted(os.listdir(place))[:100]
+    except OSError:
+        return False
+    return deep > 0 and any(can_read(os.path.join(place, name), deep - 1) for name in inside)
 
 
 # ---- all of it
@@ -515,7 +504,9 @@ def main():
             except Exception as error:
                 note(attempt["id"], error=kind(error))
         if "look_around" in request:
-            note("look_around", got=look_around(request["look_around"]))
+            around = request["look_around"]
+            open_to_it = [path for path in around["read"] if can_read(path)]
+            note("look_around", got=open_to_it + [path for path in around["list"] if can_list(path)])
         note("all", got="done")
 
 

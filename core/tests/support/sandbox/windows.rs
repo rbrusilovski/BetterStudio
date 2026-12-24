@@ -35,22 +35,18 @@ use super::{Planted, Proof, try_out};
 
 pub const CURL: &str = r"C:\Windows\System32\curl.exe";
 pub const READS_MEMORY: &[&str] = &["direct"];
-pub const PLACES: &[(&str, &str)] = &[
-    (r"C:\", r"C:\"),
-    ("Windows", r"%SystemRoot%"),
-    ("System32", r"%SystemRoot%\System32"),
-    ("System32\\config", r"%SystemRoot%\System32\config"),
-    ("Windows\\Temp", r"%SystemRoot%\Temp"),
-    ("Program Files", r"%ProgramFiles%"),
-    ("Program Files\\Git", r"%ProgramFiles%\Git"),
-    ("Program Files (x86)", r"%ProgramFiles(x86)%"),
-    ("ProgramData", r"%ProgramData%"),
-    (r"C:\Users", r"C:\Users"),
-    (r"C:\Users\Public", r"C:\Users\Public"),
-    ("the person's folder", r"%USERPROFILE%"),
-    ("AppData\\Local", r"%USERPROFILE%\AppData\Local"),
-    ("AppData\\Roaming", r"%USERPROFILE%\AppData\Roaming"),
-    (r"D:\", r"D:\"),
+pub const READ: &[&str] = &[
+    r"C:\Windows",
+    r"C:\Program Files",
+    r"C:\Program Files (x86)",
+    r"C:\ProgramData",
+];
+pub const LIST: &[&str] = &[
+    r"C:\",
+    r"C:\Users",
+    r"~",
+    r"~\AppData\Local",
+    r"~\AppData\Roaming",
 ];
 
 /// Which kind of AppContainer the started test program is to start Blender in.
@@ -422,45 +418,17 @@ fn trial_windows_with_a_plain_appcontainer() {
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_less_privileged_appcontainer() {
-    try_out(|blender, script| in_an_appcontainer("less privileged", blender, script));
+    try_out(|blender, script| in_an_appcontainer("less privileged+registryRead", blender, script));
 }
 
-/// TEMPORARY: what a less privileged one needs.
+/// TEMPORARY: a Blender outside Program Files.
 #[test]
 #[ignore = "needs a real Blender"]
-fn explore_less_privileged() {
-    let caps = [
-        "",
-        "+registryRead",
-        "+registryRead+lpacCom",
-        "+registryRead+lpacCom+lpacAppExperience+lpacInstrumentation+lpacCryptoServices+lpacIdentityServices+lpacServicesManagement+lpacDeviceAccess+lpacMedia+lpacPackageManagerOperation+lpacPnPNotifications+lpacPrinting+lpacSessionManagement+lpacWebPlatform+lpacPayments+lpacClipboard+lpacIME+lpacEnterprisePolicyChangeNotifications",
-    ];
-    let blender = super::real_blender();
-    let python = blender.parent().unwrap().join("5.2/python/bin/python.exe");
-    let programs: [(&str, Vec<&str>); 4] = [
-        (r"C:\Windows\System32\cmd.exe", vec!["/c", "ver"]),
-        (r"C:\Windows\System32\whoami.exe", vec!["/groups"]),
-        (python.to_str().unwrap(), vec!["--version"]),
-        (blender.to_str().unwrap(), vec!["--version"]),
-    ];
-    for cap in caps {
-        for (program, args) in &programs {
-            let script = betterstudio_toolkit::blender::script("").unwrap();
-            let mut command = Command::new(program);
-            command.args(args).current_dir(script.folder());
-            let ran = in_an_appcontainer(&format!("less privileged{cap}"), command, &script)
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&ran.stdout).into_owned()
-                + &String::from_utf8_lossy(&ran.stderr);
-            println!(
-                "== [{cap}] {program}: {:#x} {}",
-                ran.status.code().unwrap(),
-                said.replace("\r\n", " | ")
-                    .chars()
-                    .take(1500)
-                    .collect::<String>()
-            );
-        }
-    }
+fn explore_elsewhere() {
+    let script = betterstudio_toolkit::blender::script("print('here')").unwrap();
+    let there = Path::new(r"C:\elsewhere\blender.exe");
+    let ran = in_an_appcontainer("plain", script.command(there), &script)
+        .output()
+        .unwrap();
+    println!("== elsewhere: {ran:?}");
 }

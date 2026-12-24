@@ -9,7 +9,8 @@ use super::Planted;
 
 pub const CURL: &str = "/usr/bin/curl";
 pub const READS_MEMORY: &[&str] = super::BOTH;
-pub const PLACES: &[(&str, &str)] = &[("system settings", "/etc")];
+pub const READ: &[&str] = &["/etc"];
+pub const LIST: &[&str] = &["/"];
 
 pub fn copy(from: &Path, to: &Path) -> Vec<String> {
     let words = ["/bin/cp", from.to_str().unwrap(), to.to_str().unwrap()];
