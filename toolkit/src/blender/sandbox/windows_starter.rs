@@ -25,10 +25,11 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, EqualSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES,
-    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS,
-    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities,
-    TokenIsAppContainer, TokenIsLessPrivilegedAppContainer,
+    AccessCheck, DeriveCapabilitySidsFromName, DuplicateToken, EqualSid, GENERIC_MAPPING,
+    GetTokenInformation, PRIVILEGE_SET, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+    SID_AND_ATTRIBUTES, SecurityIdentification, TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE,
+    TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities,
+    TokenIsAppContainer,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -38,7 +39,7 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     UOI_NAME,
 };
 use windows_sys::Win32::System::SystemServices::{
-    PROCESS_MITIGATION_CHILD_PROCESS_POLICY, SE_GROUP_ENABLED,
+    MAXIMUM_ALLOWED, PROCESS_MITIGATION_CHILD_PROCESS_POLICY, SE_GROUP_ENABLED,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
@@ -240,20 +241,24 @@ impl Started {
     fn is_held(&self) -> io::Result<()> {
         let mut token = ptr::null_mut();
         // SAFETY: the process is there, and `token` is a place for the result.
-        unless_zero(unsafe { OpenProcessToken(self.process, TOKEN_QUERY, &mut token) })
-            .map_err(because("Windows doesn't say how it holds Blender"))?;
+        unless_zero(unsafe {
+            OpenProcessToken(self.process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token)
+        })
+        .map_err(because("Windows doesn't show how it holds Blender"))?;
         let ask = |what| {
             token_says(token, what).map_err(because("Windows doesn't say how it holds Blender"))
         };
-        for (what, which) in [
-            (TokenIsAppContainer, "an AppContainer"),
-            (TokenIsLessPrivilegedAppContainer, "a less privileged one"),
-        ] {
-            if ask(what)?[0] as u32 == 0 {
-                return Err(io::Error::other(format!(
-                    "Windows didn't put Blender in {which}"
-                )));
-            }
+        if ask(TokenIsAppContainer)?[0] as u32 == 0 {
+            return Err(io::Error::other(
+                "Windows didn't put Blender in an AppContainer",
+            ));
+        }
+        let gets = rights_among_appcontainers(token)
+            .map_err(because("Windows doesn't say what it lets Blender do"))?;
+        if gets != FOR_LESS_PRIVILEGED {
+            return Err(io::Error::other(
+                "Windows didn't put Blender in a less privileged AppContainer",
+            ));
         }
         let (container, groups) = (ask(TokenAppContainerSid)?, ask(TokenCapabilities)?);
         let mut policy = PROCESS_MITIGATION_CHILD_PROCESS_POLICY::default();
@@ -272,7 +277,8 @@ impl Started {
                 ProcessChildProcessPolicy,
                 ptr::from_mut(&mut policy).cast(),
                 size_of_val(&policy),
-            ))?;
+            ))
+            .map_err(because("Windows doesn't say what Blender may start"))?;
             (
                 EqualSid(container.TokenAppContainer, self.container) != 0,
                 groups.iter().all(|group| is_one(group.Sid)),
@@ -313,6 +319,52 @@ fn token_says(token: HANDLE, what: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u6
         GetTokenInformation(token, what, said.as_mut_ptr().cast(), size, &mut length)
     })?;
     Ok(said)
+}
+
+/// A right that only plain AppContainers get in [`rights_among_appcontainers`], and one that all get.
+const FOR_PLAIN: u32 = 1;
+const FOR_LESS_PRIVILEGED: u32 = 2;
+
+/// Which of these two rights a program with this token gets. Windows knows a question for this
+/// (`TokenIsLessPrivilegedAppContainer`), but answers it with an error.
+fn rights_among_appcontainers(token: HANDLE) -> io::Result<u32> {
+    // Everyone may do both, but an AppContainer also needs a right of its own: AC is every plain one.
+    let rights = wide(format!(
+        "O:SYG:SYD:(A;;0x3;;;WD)(A;;{FOR_PLAIN:#x};;;AC)(A;;{FOR_LESS_PRIVILEGED:#x};;;{ALL_OF_THEM})\
+         S:(ML;;NW;;;LW)"
+    ));
+    let mapping = GENERIC_MAPPING {
+        GenericRead: FOR_PLAIN | FOR_LESS_PRIVILEGED,
+        GenericWrite: 0,
+        GenericExecute: 0,
+        GenericAll: FOR_PLAIN | FOR_LESS_PRIVILEGED,
+    };
+    let (mut security, mut asks) = (ptr::null_mut(), ptr::null_mut());
+    let mut privileges = PRIVILEGE_SET::default();
+    let mut size = size_of_val(&privileges) as u32;
+    let (mut gets, mut any) = (0, 0);
+    // SAFETY: the token is open and may be copied. The text ends in a zero, and the rest are places for the
+    // results, with their size where Windows asks for it.
+    unsafe {
+        unless_zero(DuplicateToken(token, SecurityIdentification, &mut asks))?;
+        unless_zero(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rights.as_ptr(),
+            SDDL_REVISION_1,
+            &mut security,
+            ptr::null_mut(),
+        ))?;
+        unless_zero(AccessCheck(
+            security,
+            asks,
+            MAXIMUM_ALLOWED,
+            &mapping,
+            &mut privileges,
+            &mut size,
+            &mut gets,
+            &mut any,
+        ))?;
+    }
+    Ok(if any == 0 { 0 } else { gets })
 }
 
 /// The SID that stands for the capability `name`.
