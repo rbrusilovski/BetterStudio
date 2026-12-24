@@ -11,14 +11,14 @@ use betterstudio_adapter_studio::test_support::call;
 use betterstudio_adapter_studio::{Connection, StudioTool};
 use serde_json::{Map, Value, json};
 
-use crate::support::{LogDir, STUDIO, world_config};
+use crate::support::{LogDir, STUDIO, cut_off_config};
 
 const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
 const NO_STUDIO: &str = "No Roblox Studio instances are connected.";
 
 fn connection(scenario: &str, log: &LogDir) -> Connection {
-    Connection::new(world_config(scenario, log, Duration::from_secs(2)))
+    Connection::new(cut_off_config(scenario, log))
 }
 
 fn args(pairs: &[(&str, Value)]) -> Map<String, Value> {

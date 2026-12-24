@@ -1,8 +1,11 @@
 //! `asset.import` and `asset.check` in the adapter (roadmap 2E, decision 0018): the real templates
 //! run in a real Luau against a stand-in for Studio's objects (`support/mock_studio.rs`).
 
+use std::cell::Cell;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::connection::deadline;
@@ -18,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::glb;
 use crate::mock_studio::{MockStudio, Ran, Then};
-use crate::support::{LogDir, STUDIO, world_config};
+use crate::support::{LogDir, PATIENT, STUDIO, patient_config, world_config};
 
 fn fixture(name: &str) -> ModelFile {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/glb");
@@ -46,19 +49,28 @@ struct Setup {
     options: ImportOptions,
 }
 
+/// How long a call that never gets an answer lasts in these tests.
+const CUT_OFF: Duration = Duration::from_secs(5);
+
 impl Setup {
     fn new(fixture_name: &str) -> Self {
-        Self::with(fixture_name, "")
+        Self::with(fixture_name, "", PATIENT)
     }
 
-    /// With more options for the fake server.
-    fn with(fixture_name: &str, more: &str) -> Self {
+    /// For a test in which an answer never comes: each call is cut off after [`CUT_OFF`].
+    fn cut_off(fixture_name: &str) -> Self {
+        Self::with(fixture_name, "", CUT_OFF)
+    }
+
+    /// With more options for the fake server, and this cap on each call.
+    fn with(fixture_name: &str, more: &str, call_timeout: Duration) -> Self {
         let studio = MockStudio::open();
         let log = LogDir::new();
         let scenario = studio.scenario() + more;
-        let mut config = world_config(&scenario, &log, Duration::from_secs(1));
+        let mut config = world_config(&scenario, &log, call_timeout);
         config.settle_after = Duration::from_millis(600);
-        config.recovery_budget = Duration::from_secs(6);
+        // Time for a look that is cut off, and for another one.
+        config.recovery_budget = CUT_OFF * 2 + Duration::from_secs(2);
         Self {
             adapter: StudioAdapter::new(config),
             studio,
@@ -110,6 +122,15 @@ impl Setup {
         self.studio.person(&format!(
             "local n = 0 for _, c in workspace:GetChildren() do if c.Name == {name:?} then n += 1 end end return n"
         ))
+    }
+}
+
+/// Waits until `done` says so, and fails the test if that takes longer than [`PATIENT`].
+async fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < PATIENT, "never happened: {what}");
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
 }
 
@@ -479,7 +500,7 @@ async fn a_second_copy_needs_a_name_of_its_own() {
 
 #[tokio::test]
 async fn something_that_looked_like_the_model_before_isnt_taken_for_it() {
-    let s = Setup::new("nested_parents");
+    let s = Setup::cut_off("nested_parents");
     assert_done(&s.import("Prop").await);
     s.studio.then("import_add", 2, Then::Never);
     let out = s.import("Other").await;
@@ -731,7 +752,7 @@ async fn what_a_person_does_before_the_read_back_is_reported_and_left_alone() {
 #[tokio::test]
 async fn an_add_whose_answer_is_lost_is_found_and_never_sent_again() {
     for then in [Then::Silence, Then::Exit] {
-        let s = Setup::new("nested_parents");
+        let s = Setup::cut_off("nested_parents");
         s.studio.then("import_add", 1, then);
         let out = s.import("Prop").await;
         assert_done(&out);
@@ -777,7 +798,7 @@ async fn a_model_that_is_there_is_never_called_missing() {
 /// The mark the add leaves says that it ran, also when its model is gone before anybody looked.
 #[tokio::test]
 async fn an_added_model_that_was_undone_at_once_was_still_added() {
-    let s = Setup::new("nested_parents");
+    let s = Setup::cut_off("nested_parents");
     s.studio.then("import_add", 1, Then::Silence);
     s.studio.before("import_read", 1, "undo()");
     let out = s.import("Prop").await;
@@ -869,14 +890,14 @@ async fn it_asks_right_before_the_add() {
 
 #[tokio::test]
 async fn an_add_that_never_reached_studio_is_said_not_to_have_landed() {
-    let s = Setup::new("nested_parents");
+    let s = Setup::cut_off("nested_parents");
     s.studio.then("import_add", 1, Then::Never);
     let started = std::time::Instant::now();
     let out = s.import("Prop").await;
     let said = assert_refused(&out, ErrorCode::Timeout, "");
     assert!(said.contains("was not added"), "{said}");
-    // 1 s for the call, and the 0.6 s this test gives Studio to get to it.
-    assert!(started.elapsed() > Duration::from_millis(1600));
+    // The call, and the 0.6 s this test gives Studio to get to it.
+    assert!(started.elapsed() > CUT_OFF + Duration::from_millis(600));
     assert_eq!((s.there("Prop"), s.adapter.imports_in_doubt(None)), (0, 0));
     assert_done(&s.import("Prop").await);
     assert_eq!(s.there("Prop"), 1);
@@ -885,7 +906,7 @@ async fn an_add_that_never_reached_studio_is_said_not_to_have_landed() {
 #[tokio::test]
 async fn an_add_nobody_can_settle_stays_unknown_until_studio_shows_it() {
     // Studio is stuck: it gets to the add, and to every look at it, only when the test says.
-    let s = Setup::new("nested_parents");
+    let s = Setup::cut_off("nested_parents");
     s.studio.then("import_add", 1, Then::Later);
     for nth in 1..=20 {
         s.studio.then("import_read", nth, Then::Never);
@@ -924,7 +945,7 @@ async fn an_add_nobody_can_settle_stays_unknown_until_studio_shows_it() {
 
 #[tokio::test]
 async fn a_place_closed_while_the_add_was_out_is_on_the_lost_list() {
-    let s = Setup::new("nested_parents");
+    let s = Setup::cut_off("nested_parents");
     s.studio.then("import_add", 1, Then::Never);
     s.studio.before("import_read", 1, "reopen()");
     let out = s.import("Prop").await;
@@ -951,7 +972,7 @@ async fn a_place_closed_while_preparing_adds_nothing() {
 #[tokio::test]
 async fn a_prepare_call_that_fails_means_no_add() {
     for then in [Then::Silence, Then::Exit, Then::Never] {
-        let s = Setup::new("multi_material_prop");
+        let s = Setup::cut_off("multi_material_prop");
         s.studio.then("import_prepare", 3, then);
         let out = s.import("Prop").await;
         assert_eq!(out.change, None, "{out:#?}");
@@ -1027,16 +1048,72 @@ async fn a_cancelled_import_leaves_nothing_or_the_whole_model() {
 }
 
 /// Studio can be busy with a prepare call for longer than whoever cancels has to wait (decision
-/// 0017 rule 6).
+/// 0017 rule 6: 5 s). The import's last look is given 2.5 s of that, and gets no answer here. A
+/// late answer is only tried again if the machine was seen to stand still meanwhile.
 #[tokio::test]
 async fn a_cancel_doesnt_wait_for_a_busy_studio() {
+    for _ in 0..3 {
+        let watch = PauseWatch::start();
+        let took = cancel_while_studio_is_busy().await;
+        let paused = watch.longest_pause();
+        if took < Duration::from_secs(4) {
+            return;
+        }
+        assert!(
+            paused > Duration::from_millis(500),
+            "the cancel was answered after {took:?}, and the machine didn't stand still"
+        );
+    }
+    panic!("the machine stood still in each of the three tries");
+}
+
+/// Notices when the whole machine stands still. It has a thread of its own, because a product that
+/// blocks the test's runtime isn't a machine that stands still.
+struct PauseWatch {
+    done: Arc<AtomicBool>,
+    thread: JoinHandle<Duration>,
+}
+
+impl PauseWatch {
+    fn start() -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let ended = done.clone();
+        let thread = std::thread::spawn(move || {
+            let mut longest = Duration::ZERO;
+            while !ended.load(Ordering::Relaxed) {
+                let asleep = Instant::now();
+                std::thread::sleep(Duration::from_millis(20));
+                longest = longest.max(asleep.elapsed());
+            }
+            longest
+        });
+        Self { done, thread }
+    }
+
+    /// The longest that a sleep of 20 ms took since the start.
+    fn longest_pause(self) -> Duration {
+        self.done.store(true, Ordering::Relaxed);
+        self.thread.join().unwrap()
+    }
+}
+
+/// Checks everything about such a cancel but how long its answer took, and gives that.
+async fn cancel_while_studio_is_busy() -> Duration {
     let s = Setup::new("multi_material_prop");
     s.studio.then("import_prepare", 2, Then::Later);
     s.studio.then("import_read", 1, Then::Never);
-    let begun = || s.studio.times_asked("import_prepare") == 2;
-    let started = Instant::now();
-    let out = s.import_until("Prop", begun).await;
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // Seen by the test itself: the import may be late to ask whether it was cancelled.
+    let cancelled = Cell::new(None);
+    let cancel = async {
+        let busy = || s.studio.times_asked("import_prepare") == 2;
+        wait_until("the second prepare call", busy).await;
+        cancelled.set(Some(Instant::now()));
+    };
+    let import = async {
+        let out = s.import_until("Prop", || cancelled.get().is_some()).await;
+        (out, cancelled.get().expect("it ended by itself").elapsed())
+    };
+    let ((out, took), ()) = tokio::join!(import, cancel);
     assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
     assert_eq!(
         out.report.result,
@@ -1047,6 +1124,7 @@ async fn a_cancel_doesnt_wait_for_a_busy_studio() {
     assert_done(&s.import("Prop").await);
     s.studio.do_the_rest();
     assert_eq!((s.there("Prop"), s.studio.count("import_add")), (1, 1));
+    took
 }
 
 #[tokio::test]
@@ -1080,9 +1158,8 @@ async fn a_cancelled_import_names_the_server_it_was_the_last_to_use() {
     linger(c, Duration::from_secs(5));
     let given_up = AtomicBool::new(false);
     let other = async {
-        while s.studio.times_asked("import_prepare") < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let busy = || s.studio.times_asked("import_prepare") >= 2;
+        wait_until("the second prepare call", busy).await;
         let ends = Instant::now() + Duration::from_secs(3);
         let ask = call(c, StudioTool::InspectInstance, serde_json::Map::new());
         deadline::within(ends, ask).await.unwrap_err();
@@ -1106,7 +1183,7 @@ async fn a_cancelled_import_names_the_server_it_was_the_last_to_use() {
 /// Once the add is out, only what Studio shows can say how the import ended.
 #[tokio::test]
 async fn a_cancel_during_the_add_waits_for_the_truth() {
-    let s = Setup::new("nested_parents");
+    let s = Setup::cut_off("nested_parents");
     s.studio.then("import_add", 1, Then::Silence);
     let adding = || s.studio.count("import_add") == 1;
     let out = s.import_until("Prop", adding).await;
@@ -1138,7 +1215,7 @@ async fn only_a_fixture_copy_in_edit_is_built_in() {
             "not_edit",
         ),
     ] {
-        let s = Setup::with("nested_parents", more);
+        let s = Setup::with("nested_parents", more, PATIENT);
         let out = s.import("Prop").await;
         assert_refused(&out, code, reason);
         assert_eq!(s.studio.count("import_prepare"), 0, "{more}");
@@ -1187,7 +1264,7 @@ async fn only_a_fixture_copy_in_edit_is_built_in() {
 
 #[tokio::test]
 async fn it_builds_in_the_studio_that_was_named() {
-    let s = Setup::with("nested_parents", ",two_studios");
+    let s = Setup::with("nested_parents", ",two_studios", PATIENT);
     assert_done(&s.import("Prop").await);
     assert!(s.studio.ran().iter().all(|r| r.studio_id == STUDIO));
 }
@@ -1255,19 +1332,18 @@ async fn a_new_daemon_waits_for_what_the_last_one_sent() {
     s.studio.then("import_add", 1, Then::Later);
     let file = s.file.clone();
     let plan = plan_with(&file, "Prop", s.options);
-    let mut config = world_config(&s.studio.scenario(), &s.log, Duration::from_secs(1));
-    config.settle_after = Duration::from_secs(3);
+    let mut config = patient_config(&s.studio.scenario(), &s.log);
+    // The whole of it goes by, so no longer than a slow machine needs to get to the first look.
+    config.settle_after = Duration::from_secs(10);
     let adding = || s.studio.times_asked("import_add") == 1;
     let last = s.import_until("Prop", || false);
     tokio::select! {
         _ = last => panic!("it ended"),
-        () = async { while !adding() { tokio::time::sleep(Duration::from_millis(2)).await } } => {}
+        () = wait_until("the add", adding) => {}
     }
     let next = StudioAdapter::new(config);
     let late = async {
-        while s.studio.count("import_read") == 0 {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        wait_until("the first look", || s.studio.count("import_read") > 0).await;
         s.studio.do_the_rest();
     };
     let (report, ()) = tokio::join!(next.check_model(&plan, STUDIO, source(&file)), late);
