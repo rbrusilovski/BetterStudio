@@ -1,25 +1,28 @@
 //! `betterstudio skills` (decision 0019): the project's skills, and the checker for whoever writes
-//! one. Using a skill is a later step of roadmap 2B.
+//! one.
 //!
-//! `list`, `inspect`, `rollback`, `remove`, `install <id>` and `update <id>` run the daemon's
+//! `list`, `inspect`, `use`, `read`, `report`, `rollback`, `remove`, `install <id>` and `update <id>` run the daemon's
 //! operations, as an agent would. `install --folder` and `update --folder` are for a person only, so
 //! they are no operation: they run here, ask on the terminal, and have no option that answers for
-//! them.
+//! them. `index` runs here too: it is about a file that agents without the daemon read.
 
 use std::path::Path;
 
-use betterstudio_core::ops::skills::{computer, lock_file_refused};
+use betterstudio_core::ops::skills::{computer, index_warning, lock_file_refused};
 use betterstudio_core::project::Project;
-use betterstudio_protocol::{ErrorCode, OperationError};
-use betterstudio_sdk::frontdoor::reports::{SkillCheckReport, SkillNote, SkillPartReport};
+use betterstudio_protocol::{AccessLevel, ErrorCode, OperationError};
+use betterstudio_sdk::frontdoor::reports::{
+    SkillCheckReport, SkillNote, SkillPartReport, SkillsIndexReport, SkillsIndexResult,
+};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, project_folder};
 use betterstudio_skill_package::{Finding, LOCK_FILE, Package, Reason, Refused, tokens};
-use betterstudio_skill_store::{Approvals, Done, Shelf, Store};
-use serde_json::json;
+use betterstudio_skill_store::{AGENTS_FILE, Approvals, Done, Shelf, Store};
+use serde_json::{Value, json};
 
 use crate::args::{
-    ProjectArgs, SkillsCheckArgs, SkillsInspectArgs, SkillsInstallArgs, SkillsListArgs,
-    SkillsRemoveArgs, SkillsRollbackArgs, SkillsUpdateArgs,
+    ProjectArgs, SkillsCheckArgs, SkillsIndexArgs, SkillsInspectArgs, SkillsInstallArgs,
+    SkillsListArgs, SkillsReadArgs, SkillsRemoveArgs, SkillsReportArgs, SkillsRollbackArgs,
+    SkillsUpdateArgs, SkillsUseArgs,
 };
 use crate::connect::{person_is_here, types_the_number};
 use crate::output::Output;
@@ -36,6 +39,36 @@ pub async fn inspect(out: Output, args: SkillsInspectArgs) -> u8 {
     let project = args.project.project.as_deref();
     let input = json!({ "id": args.id });
     evidence::call(out, project, "skills.inspect", input, skill_text::inspect).await
+}
+
+/// `betterstudio skills use`.
+pub async fn start_use(out: Output, args: SkillsUseArgs) -> u8 {
+    let project = args.project.project.as_deref();
+    let input = json!({ "id": args.id });
+    evidence::call(out, project, "skills.use", input, page).await
+}
+
+/// `betterstudio skills read`.
+pub async fn read(out: Output, args: SkillsReadArgs) -> u8 {
+    let project = args.project.project.as_deref();
+    let mut input = json!({ "use": args.use_id, "path": args.path });
+    if let Some(skill) = args.skill {
+        input["skill"] = json!(skill);
+    }
+    evidence::call(out, project, "skills.read", input, page).await
+}
+
+/// A page exactly as it was counted. A package and a project's changes can't hold characters that a
+/// terminal would act on.
+fn page(output: &Value) -> String {
+    output["text"].as_str().unwrap_or_default().into()
+}
+
+/// `betterstudio skills report`.
+pub async fn report_use(out: Output, args: SkillsReportArgs) -> u8 {
+    let project = args.project.project.as_deref();
+    let input = json!({ "use": args.use_id });
+    evidence::call(out, project, "skills.report", input, skill_text::report).await
 }
 
 /// `betterstudio skills remove`.
@@ -151,10 +184,7 @@ fn ask_and_run(
             details: None,
         });
     }
-    let project = Project::open(&project_folder(project)?);
-    let project = project.map_err(|err| failure(err.to_operation_error()))?;
-    let lock_file = project.roots().resolve(LOCK_FILE);
-    lock_file.map_err(|err| failure(lock_file_refused(err.to_operation_error())))?;
+    let project = open_project(project)?;
     let package = Package::read_folder(folder).map_err(|refused| error(&refused))?;
     let computer = computer(&betterstudio_core::daemon::registry());
     let store = Store::new(
@@ -180,6 +210,89 @@ fn ask_and_run(
     // The very package that was shown: the folder isn't read again.
     let done = by.run(&store, package, Some(&plan)).map_err(failure)?;
     out.human(&skill_text::installed(&done, &plan));
+    if done.before != done.after {
+        let agents_file = project.roots().resolve(AGENTS_FILE);
+        let index = agents_file
+            .map_err(|err| err.to_operation_error())
+            .and_then(|_| store.refresh_index(None));
+        match index {
+            Ok(Some(index)) if index.before.as_ref() != Some(&index.after) => {
+                out.human(&format!(
+                    "The list of skills in {AGENTS_FILE} is up to date."
+                ));
+            }
+            Ok(_) => {}
+            Err(err) => out.human(&index_warning(&err)),
+        }
+    }
+    Ok(())
+}
+
+/// The project, if its lock file is one that may be used.
+fn open_project(folder: Option<&Path>) -> Result<Project, FrontDoorError> {
+    let project = Project::open(&project_folder(folder)?);
+    let project = project.map_err(|err| failure(err.to_operation_error()))?;
+    let lock_file = project.roots().resolve(LOCK_FILE);
+    lock_file.map_err(|err| failure(lock_file_refused(err.to_operation_error())))?;
+    Ok(project)
+}
+
+/// `betterstudio skills index`.
+pub fn index(out: Output, args: &SkillsIndexArgs) -> u8 {
+    match show_or_write_index(out, args) {
+        Ok(()) => exit::SUCCESS,
+        Err(err) => out.fail(&err),
+    }
+}
+
+fn show_or_write_index(out: Output, args: &SkillsIndexArgs) -> Result<(), FrontDoorError> {
+    let project = open_project(args.project.project.as_deref())?;
+    let computer = computer(&betterstudio_core::daemon::registry());
+    let approvals = Approvals::in_home();
+    let store = Store::new(project.folder(), Shelf::released(), approvals, &computer);
+    let mut result = SkillsIndexResult::Shown;
+    if args.write {
+        if project.max_access() == AccessLevel::ReadOnly {
+            return Err(FrontDoorError {
+                code: ErrorCode::PermissionDenied,
+                message: "`max_access` in .betterstudio/project.json is read_only, so nothing may \
+                          change this project's files. A person may change that"
+                    .into(),
+                exit: exit::REFUSED,
+                details: None,
+            });
+        }
+        let agents_file = project.roots().resolve(AGENTS_FILE);
+        agents_file.map_err(|err| failure(err.to_operation_error()))?;
+        let index = store.write_index().map_err(failure)?;
+        result = match index.before.as_ref() == Some(&index.after) {
+            true => SkillsIndexResult::Nothing,
+            false => SkillsIndexResult::Written,
+        };
+    }
+    let block = store.index().map_err(failure)?;
+    let tokens = tokens::count(&block);
+    if out.json {
+        out.json(&SkillsIndexReport {
+            file: AGENTS_FILE.into(),
+            result,
+            block,
+            tokens,
+        });
+        return Ok(());
+    }
+    match result {
+        SkillsIndexResult::Shown => out.human(&block),
+        SkillsIndexResult::Written => out.human(&format!(
+            "{AGENTS_FILE} has the list of this project's skills now, about {tokens} tokens. Changes \
+             to the skills keep it up to date. Add the file to Git.\nIt is for agents without \
+             BetterStudio's MCP server. An agent that has both reads the skills twice, up to about \
+             2,000 tokens at the start of each session."
+        )),
+        SkillsIndexResult::Nothing => {
+            out.human(&format!("The list of skills in {AGENTS_FILE} was up to date."));
+        }
+    }
     Ok(())
 }
 

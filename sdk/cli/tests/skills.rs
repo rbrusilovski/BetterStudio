@@ -299,9 +299,16 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
         assert!(!world.lock().exists());
     }
 
+    let agents = world.project.path().join("AGENTS.md");
+    assert_eq!(world.cli(&["skills", "index", "--write"]).code, 0);
     let (code, said) = answer("yes");
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("Installed `stranger` 0.1.0"), "{said}");
+    // The list names it, and has none of its words.
+    assert!(said.contains("AGENTS.md is up to date"), "{said}");
+    let list = fs::read_to_string(&agents).unwrap();
+    let line = "- `stranger`: ask `betterstudio skills list` when to use it.\n";
+    assert!(list.contains(line) && !list.contains("Zqx"), "{list}");
     let run = world.cli(&["skills", "inspect", "stranger"]);
     assert!(run.stdout.contains("stranger 0.1.0: READY"), "{run:?}");
     assert!(run.stdout.contains("| Use when: Zqx in"), "{run:?}");
@@ -469,6 +476,155 @@ fn a_skill_is_updated_and_rolled_back_and_keeps_the_projects_changes() {
     let named = "betterstudio.overrides/full-fixture.toml";
     assert!(run.stdout.contains(named), "{run:?}");
     assert_eq!(fs::read(world.lock()).unwrap(), old);
+    daemon.stop();
+}
+
+/// The list for agents without MCP: a person puts it there once, and every change keeps it right.
+#[test]
+fn the_list_in_agents_md_is_written_once_and_kept_up_to_date() {
+    let world = World::new();
+    let daemon = Foreground::start(&world.env);
+    let agents = world.project.path().join("AGENTS.md");
+    let text = || fs::read_to_string(&agents).unwrap();
+    let ours = "# Our rules\n";
+    fs::write(&agents, ours).unwrap();
+    let install = ["skills", "install", "small-fixture", "--version", "0.1.0"];
+    let run = world.cli(&install);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(text(), ours);
+
+    let line = "- `small-fixture`: Only in BetterStudio's own tests.\n";
+    let run = world.cli(&["skills", "index"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains(line), "{run:?}");
+    assert_eq!(text(), ours);
+    let run = world.cli(&["skills", "index", "--write"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("up to about 2,000 tokens"), "{run:?}");
+    let listed = text();
+    assert!(listed.starts_with(ours) && listed.contains(line));
+    let run = world.cli(&["skills", "index", "--write", "--json"]);
+    let report = run.json();
+    assert_eq!(report["result"], "nothing", "{report}");
+    assert_eq!(
+        listed,
+        format!("{ours}\n{}", report["block"].as_str().unwrap())
+    );
+
+    // A change of the skills says that it changed this file too, and has a record of it.
+    let run = world.cli(&["skills", "remove", "small-fixture", "--dry-run"]);
+    assert!(run.stdout.contains("file AGENTS.md: planned"), "{run:?}");
+    assert_eq!(text(), listed);
+    let run = world.cli(&["skills", "remove", "small-fixture"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("file AGENTS.md: verified"), "{run:?}");
+    assert!(!text().contains(line));
+    let run = world.cli(&["evidence", "list", "--file", "AGENTS.md", "--json"]);
+    let entries = &run.json()["output"]["entries"];
+    assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
+    assert_eq!(entries[0]["record"]["result"], "pass", "{entries}");
+
+    // A list that can't be refreshed doesn't stop the change.
+    let broken = text().replace("skills:end", "skills:gone");
+    fs::write(&agents, &broken).unwrap();
+    let run = world.cli(&install);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("out of date now"), "{run:?}");
+    assert!(!run.stdout.contains("file AGENTS.md"), "{run:?}");
+    assert_eq!(text(), broken);
+    let run = world.cli(&["skills", "index", "--write"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert_eq!(text(), broken);
+
+    // Nor does a project that allows no changes get one.
+    let settings = world.project.path().join(".betterstudio/project.json");
+    let allowed = fs::read_to_string(&settings).unwrap();
+    fs::write(&settings, allowed.replace("read_write", "read_only")).unwrap();
+    fs::write(&agents, ours).unwrap();
+    let run = world.cli(&["skills", "index", "--write"]);
+    assert_eq!(run.code, 5, "{run:?}");
+    assert!(run.stderr.contains("`max_access`"), "{run:?}");
+    assert_eq!(text(), ours);
+    daemon.stop();
+}
+
+/// What an agent with a terminal does with a skill, while someone else updates it.
+#[test]
+fn a_skill_is_used_and_an_update_meanwhile_changes_nothing() {
+    let mut env = Env::new();
+    let dir = skills_of_our_own(&mut env);
+    let folder = dir.path().join("skills/small-fixture");
+    let add = |file: &str, text: &str| {
+        let path = folder.join(file);
+        let before = fs::read_to_string(&path).unwrap();
+        fs::write(&path, before + text).unwrap();
+    };
+    add(
+        "skill.toml",
+        "\n[[parts]]\npath = \"facts.md\"\nkind = \"knowledge\"\nsummary = \"Facts.\"\n\
+         sources = []\n",
+    );
+    add("SKILL.md", "\nRead `facts.md`.\n");
+    fs::write(folder.join("facts.md"), "Rocks are old.\n").unwrap();
+    a_later_version(&dir, "small-fixture", "0.1.0", "0.2.0");
+    fs::write(
+        dir.path().join("skills/small-fixture-0.2.0/facts.md"),
+        "Rocks are new.\n",
+    )
+    .unwrap();
+    let world = World {
+        env,
+        project: project(AccessLevel::ReadOnly),
+        dir,
+    };
+    // Using one changes nothing of the project's, so read-only access will do.
+    let settings = world.project.path().join(".betterstudio/project.json");
+    let read_only = fs::read_to_string(&settings).unwrap();
+    let daemon = Foreground::start(&world.env);
+    let allow = |text: &str| fs::write(&settings, text).unwrap();
+    let change = |args: &[&str]| {
+        allow(&read_only.replace("read_only", "read_write"));
+        let run = world.cli(args);
+        assert_eq!(run.code, 0, "{run:?}");
+        allow(&read_only);
+    };
+    change(&["skills", "install", "small-fixture", "--version", "0.1.0"]);
+
+    let run = world.cli(&["skills", "use", "small-fixture"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let first = run.stdout.lines().next().unwrap();
+    let its_use = first.strip_prefix("BetterStudio skill `small-fixture` 0.1.0, use ");
+    let its_use = its_use.unwrap().trim_end_matches('.');
+    assert!(run.stdout.contains("## Steps"), "{run:?}");
+    let entry = betterstudio_skill_package::tokens::count(&run.stdout);
+
+    change(&["skills", "update", "small-fixture@0.2.0"]);
+    let run = world.cli(&["skills", "read", its_use, "facts.md"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.ends_with("\n\nRocks are old.\n"), "{run:?}");
+    let facts = betterstudio_skill_package::tokens::count(&run.stdout);
+
+    let run = world.cli(&["skills", "report", its_use]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let said = format!(
+        "small-fixture 0.1.0\nPages it sent, in order:\n  small-fixture SKILL.md (entry): about \
+         {entry} tokens\n  small-fixture facts.md (knowledge): about {facts} tokens\n\
+         Instructions: about {entry} of 4000 tokens\nOther parts: about {facts} of 6000 tokens\n"
+    );
+    assert_eq!(run.stdout, said);
+    for (args, said) in [
+        (&["read", its_use, "skill.toml"][..], "no part"),
+        (&["read", "no-use", "facts.md"], "skills use <skill>"),
+        (
+            &["read", its_use, "facts.md", "--skill", "other"],
+            "no skill `other`",
+        ),
+        (&["use", "other"], "no skill `other`"),
+    ] {
+        let run = world.cli(&[&["skills"], args].concat());
+        assert_eq!(run.code, 2, "{run:?}");
+        assert!(run.stdout.contains(said), "{said}: {run:?}");
+    }
     daemon.stop();
 }
 

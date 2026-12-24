@@ -17,6 +17,7 @@
 //!   the status is `failed` (rule 14). Some clients (Claude Code) show only the text of an
 //!   error, so the text carries what the model needs: each error's code, a conflict report's
 //!   reason, property values and `next`, and a front door error's `details.readback`.
+//!   A skill's page is text alone (decision 0019 rule 11).
 //!
 //! A tool's run is cancelled when the client cancels its request or closes stdin, and a client that
 //! gives a progress token hears every few seconds that it still runs (decision 0017).
@@ -96,13 +97,14 @@ pub fn instructions(read_only: bool) -> String {
          instructions; read-only), `scene_read` (probe and read the open Studio place; read-only), `scene_change` (change \
          the open Studio place, or build a model file in it), `script_change` (write a script file and wait for the project's \
          sync tool to carry it into Studio), `test_run` (run a fixture place's own unit tests in a \
-         short playtest), `skills` (the skills this project uses; read-only), `skills_change` \
+         short playtest), `skills` (tested instructions this project uses for some jobs; when one fits, follow it; read-only), `skills_change` \
          (install, update, roll back or remove them), `knowledge` (look up a Roblox API by its exact name, or ask what the Roblox docs say; read-only), `tools` (when listed: BetterStudio's own tools for inspecting models, rigs \
          and scenes; read-only) and `describe_operation` (one operation's exact input and output \
          schemas). Each family tool takes `operation` and that operation's `input`; each \
          description gives its operations' side effects, duration, cost, the access they need \
          and whether Studio must be open. Check a script file with project's sync.check before \
-         writing it with script_change. structuredContent is BetterStudio's result envelope; \
+         writing it with script_change. structuredContent is BetterStudio's result envelope (a \
+         skill's page is text alone); \
          isError is true when its status is `failed`, and the text then names each error's code, a \
          conflict's properties (baseline, live, sent) and the read that settles it, and any \
          details.readback. A result whose status is `partially_applied`, or with a change whose \
@@ -388,6 +390,9 @@ fn envelope_result(
     choose_again: bool,
     descriptor: &OperationDescriptor,
 ) -> CallToolResult {
+    if let Some(page) = skill_page(&raw.result) {
+        return page;
+    }
     let summary = summarize_for(&raw.result, Some(descriptor));
     let mut content = vec![ContentBlock::text(summary)];
     if choose_again {
@@ -401,6 +406,20 @@ fn envelope_result(
     // The envelope exactly as the daemon sent it; `call_raw` already parsed this text.
     result.structured_content = Some(serde_json::from_str(&raw.text).unwrap_or(Value::Null));
     result
+}
+
+/// A skill's page as text alone (decision 0019 rule 11): every client shows that to its agent, and the
+/// page is sent once. None for any other result, such as an error.
+fn skill_page(result: &OperationResult) -> Option<CallToolResult> {
+    if !["skills.use", "skills.read"].contains(&result.operation.name.as_str()) {
+        return None;
+    }
+    let page = result.output.as_ref()?["text"].as_str()?;
+    let warnings = result.warnings.iter().map(|warning| &warning.message);
+    let texts = std::iter::once(page).chain(warnings.map(String::as_str));
+    Some(CallToolResult::success(
+        texts.map(ContentBlock::text).collect(),
+    ))
 }
 
 /// Whether a result is an MCP error: exactly when its status is `failed`. A `partially_applied`

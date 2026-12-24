@@ -195,6 +195,21 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - **They need no yes,** because they come with the project (see below). `skills.inspect` gives which parts they replace and whether they add notes, not their text.
 - **Copies are never removed yet.** A project that updates often keeps every version's copy in `.betterstudio/skills/`, which isn't in Git.
 
+**Using a skill, and the list in `AGENTS.md`** (pull request 5a). `skills.run` comes with 5b. The formats below stay as they were.
+
+- **What an agent gets** is one text, the same bytes from the command line and over MCP: a few lines of ours, the page, and after the entry page the project's notes. The first line names the skill, its version and the use. Over MCP the text is sent alone, with no `structuredContent`. `skills.use` and `skills.read` give `{use, skill: {id, version}, path, tokens, text}` with `--json`.
+- **Every token of that text counts,** our lines too, and so does each reading of the same page. An error costs nothing. A page that would pass a limit isn't sent, and `details` has `limit`, `used` and `needed`. A new use counts from zero: the limits keep one job small, and don't stop an agent that wants more.
+- **What is said around the entry page** has room for 250 tokens. Needed skills and what the skill lacks are named as far as they fit. Otherwise the text says how many there are and that `skills.report` or `skills.inspect` names them.
+- **A use fixes the skill and every skill it requires.** An optional one isn't fixed. An agent starts it with its own `skills.use`.
+- **All packages of a use are checked at each command,** not only the one that is read. If one changed, or lost its approval, the use can't go on and says why. A package that BetterStudio comes with is good without its copy.
+- **The file of a use** has its own `format_version`, 1, and is at most 4 MB. `skills` in it has the form of the lock file. `last_command` is in seconds since 1970. A file that was changed so that it doesn't fit is refused, and nothing says what was in it. Someone who may edit it can lower what was counted. Starting a use removes the files of uses that have ended.
+- **A connection that breaks** while a page is sent makes the MCP server ask once more, so that page may count twice.
+- **A read-only session can use skills.** What is written is only ours, in `.betterstudio/skill-uses/`, which isn't in Git.
+- **`skills index`** runs in the command line itself, without the daemon. Without `--write` it prints the block. If there is no block, `--write` puts it at the end of the file, or makes the file. It is refused where `max_access` is `read_only`.
+- **At most 1,000 tokens:** if the lines don't fit, the block has only the IDs, and if those don't fit either, only how many skills there are. With no skill it says so.
+- **`skills.install`, `skills.update`, `skills.rollback` and `skills.remove`** refresh a block that is there, and so do `skills install --folder` and `skills update --folder`. They report `AGENTS.md` as a second change, with a record, and its state in `agents_file`. A dry run gives `planned`. If the block can't be refreshed, the change of the skills stands, and a warning says why and what to run.
+- **Nothing is written to `AGENTS.md`** when a marker line is missing, there twice, changed, not on a line of its own or from a newer BetterStudio, or when the file is a link, isn't UTF-8 or is over 1 MB. The file keeps its line ends, and its permissions on macOS and Linux. A change of someone else's at the same moment is kept as for the lock file.
+
 **`skills check <folder>`** exits 0 for a good package and 2 for a refused one, one with a newer format included. It exits 1 when the computer couldn't read a file or folder, which says nothing about the package. It needs no daemon and no project, and with `--json` prints [`skill-check-report`](../../../sdk/schemas/skill-check-report.schema.json) or the usual error with the findings in `details`.
 
 ## `betterstudio.lock.json`

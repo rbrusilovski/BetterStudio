@@ -5,7 +5,11 @@ A project's skills: installs, updates, rolls back and removes them, says how eac
 | For | Call | What you can rely on |
 |---|---|---|
 | Every skill of the project | `Store::look` | Its state, why it can't be used, what it does without. Changes nothing |
-| A skill to use | `Store::open` | The bytes that were just checked, of the skill and of every skill it requires, or a refusal. It is the only way to a skill's text |
+| A skill to use | `Store::open` | The bytes that were just checked, of the skill and of every skill it requires, or a refusal. Every use starts with it |
+| Starting a use | `Store::start_use` | The entry page as an agent gets it, and the use's ID. The use keeps its exact versions |
+| Another page of a use | `Store::read_page` | The same checks again. Nothing is sent past the use's token limits |
+| What a use cost | `Store::report_use` | Each page that was sent, with its tokens |
+| The list in `AGENTS.md` | `Store::index`, `Store::write_index`, `Store::refresh_index` | Only what is between the two marker lines is ever changed. The same lock file gives the same list on every computer |
 | Installing one that comes with BetterStudio | `Store::install` | Safe to give an agent: it takes an ID, never a folder |
 | Installing one from a folder | `Store::install_approved` | **Only after a person saw what the package may do and said yes.** Never call it from an operation or an MCP tool |
 | Updating skills that come with BetterStudio | `Store::update` | One or more in one step. The version before stays in the lock file as `previous` |
@@ -19,6 +23,8 @@ A project's skills: installs, updates, rolls back and removes them, says how eac
 |---|---|
 | `betterstudio.lock.json` | In the project, for Git: each skill's exact version and checksum |
 | `.betterstudio/skills/<id>/<checksum>/` | In the project, not in Git: the copy. Beside it `<checksum>.sha256`, the list that names a changed file |
+| `.betterstudio/skill-uses/<use ID>.json` | In the project, not in Git: a use, with its versions and what was sent |
+| `AGENTS.md` | In the project, for Git: the list of skills, between two marker lines, once a person put it there |
 | `betterstudio.overrides/<id>.toml` | In the project, for Git: the project's own changes to a skill. Only read here, never written |
 | `~/.betterstudio/approved-skills.json` | What a person approved on this computer, by checksum |
 
@@ -31,6 +37,8 @@ All three, each time it is read: the lock file names its checksum, its files giv
 **The project's own changes** are read by `skill-package` and checked against the version in `fit.rs`, for every look, use and change. `Store::open` gives them in `Opened.changes`: apply them there, never to the copy. If they don't fit, the skill stops, and an update or a rollback to that version is refused.
 
 **What a person is asked about** is a dry run of `Store::install_approved`. Its `Done` has everything that is wrong: `flaws` a new version would be refused for, `stops`, `gaps` and `notes`. Show all of them. Never print the author's words next to ours without `sdk/cli/src/skill_text.rs`, which keeps them apart.
+
+**A use** goes on with its own versions when the project changes. That only works while no old copy is removed, so whoever adds a clean-up must keep the copies that uses of the last 7 days name.
 
 **A copy that changed is never repaired silently.** The skill stops and names the files. Installing it again puts the good files back and keeps the changed ones in `.betterstudio/skills/<id>/changed-<uuid>/`. If someone changes a copy and its list so that they agree, the skill still stops. The message can then name the file only if BetterStudio carries the package.
 

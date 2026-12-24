@@ -303,6 +303,29 @@ impl Drop for Unfinished {
     }
 }
 
+/// How the name of something half made starts.
+const NEW: &str = ".new-";
+
+/// A name in `folder` for something half made, which nothing reads.
+pub(crate) fn new_name(folder: &Path) -> PathBuf {
+    folder.join(format!("{NEW}{}", uuid::Uuid::new_v4()))
+}
+
+/// Starts a change in `folder`, which is in a folder of ours: makes both, waits for its turn and
+/// removes what a stopped change left. `what` names the folder in a message.
+pub(crate) fn start(folder: &Path, what: &str) -> Result<Turn, OperationError> {
+    let made = folder.parent().map_or(Ok(()), make_folder);
+    made.and_then(|()| make_folder(folder))
+        .map_err(|err| failed(&format!("{what} can't be used"), &err))?;
+    let turn = turn(&folder.join(".lock"), WAIT)?;
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(NEW) {
+            remove(&entry.path());
+        }
+    }
+    Ok(turn)
+}
+
 /// Removes a file or a folder with all in it, as far as it can. A link is removed, not followed.
 pub(crate) fn remove(path: &Path) {
     let _ = match fs::symlink_metadata(path) {
@@ -318,6 +341,18 @@ pub(crate) fn replace(temp: PathBuf, target: &Path, bytes: &[u8]) -> io::Result<
     let temp = Unfinished::new(temp);
     write_new(temp.path(), bytes)?;
     temp.finish(target)
+}
+
+/// Lets the same people use `new` as the file `old`, if that is there. Windows has that from the
+/// folder.
+pub(crate) fn copy_mode(old: &Path, new: &Path) -> io::Result<()> {
+    if cfg!(unix) && is_there(old)? {
+        let meta = fs::symlink_metadata(old)?;
+        if meta.is_file() {
+            fs::set_permissions(new, meta.permissions())?;
+        }
+    }
+    Ok(())
 }
 
 /// How long a change waits for another one.

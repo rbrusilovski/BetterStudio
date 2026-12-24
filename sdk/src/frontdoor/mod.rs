@@ -529,6 +529,7 @@ mod tests {
             ("studio.publish", Irreversible, None),
             ("assets.upload", External, None),
             ("skills.list", ReadOnly, Some("skills")),
+            ("skills.use", ReadOnly, Some("skills")),
             ("skills.install", ChangesProject, Some("skills_change")),
             ("skills.update", ChangesProject, Some("skills_change")),
             ("skills.rollback", ChangesProject, Some("skills_change")),
