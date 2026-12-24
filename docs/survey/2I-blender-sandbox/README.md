@@ -66,19 +66,24 @@ The class names of a real Mac's graphics processor in the profile are a guess un
 
 ## Windows
 
-Two kinds of AppContainer were tried. The **less privileged** one is proposed. In the trial it has two capabilities, may start no program and gets a desktop of its own.
+Two kinds of AppContainer were tried. The **less privileged** one is proposed. In the trial it has two capabilities, may start no program and gets a window station of its own, which is what holds desktops.
 
 | | Plain | Less privileged, as proposed |
 |---|---|---|
 | Another drive without permissions (exFAT) | **everything works:** read, list, create, change, rename, delete | stopped |
-| Titles of other windows, and the screen | **both seen** | stopped, by the desktop of its own |
+| Titles of other windows, and the screen | **both seen** | stopped, by the window station of its own |
 | Start a program | **works,** but the same sandbox holds it | stopped, by a rule for this |
 | All other attempts | stopped | stopped |
 | Longer than without | up to 0.4 seconds | up to 0.5 seconds |
 
 - *The two capabilities.* Without `registryRead` Blender ends with 0xC0000022. Without `lpacCom` it takes a second longer to start; twelve others made no difference. `lpacCom` lets it ask Windows' services through COM, which the plain kind may too.
 - *Windows' services.* Two of them could start a program outside the sandbox, and both refused: "access denied", in both kinds. The **management service** said it as soon as Blender tried to connect (0x80070005). The **task scheduler** said it on its pipe and on its local channel (error 5), where all we asked was its version. Without a sandbox it answers on both. The scheduler's own library, which a program would normally use, stops before it asks (0x800703f0 in the proposed kind).
-- *The person's desktop.* Blender starts on another one, and Windows didn't let it open the person's.
+- *The person's desktop.* Until the last version, Blender got only a desktop of its own, and the test looked for windows from there. When it also tried to open the person's desktop, **it could**, and read the titles and saw the screen ([run 51563277017](https://github.com/rbrusilovski/BetterStudio/actions/runs/51563277017), a FAIL, and [run 51565580073](https://github.com/rbrusilovski/BetterStudio/actions/runs/51565580073)). Four things were tried against that:
+  - *a window station of its own:* stopped. Windows refuses to open the person's station by name (error 5), whatever rights are asked for. Outside a sandbox the same steps, also begun from another station, open it;
+  - *limits on a job (all eight for windows and the like):* the titles were stopped, the screen wasn't;
+  - *no calls to Windows' window system at all:* Blender doesn't start (0xC0000142);
+  - *an account token without the sign-in's own group:* the same, unless it also gets the station, and then it adds nothing here.
+- *One station for all.* Windows names it after the sign-in, so all runs and some other programs share it. Two runs at once worked, and so did a run beside a station with the same rights as the person's own. Beside one with narrower rights Blender didn't start (0xC0000142), so it would be refused, not run unprotected.
 - *The network* was refused at once, for the computer's own addresses and for github.com. The same held with all three firewall profiles off, on GitHub's throwaway computer only.
 
 **Still open to a broken Blender, in either kind.** Of the entries in each place, those that open:
@@ -113,6 +118,7 @@ A killed daemon, eight runs at once, limits on time and memory in the sandbox, a
 - Windows, both kinds, an ordinary account, and the proposed kind with the firewall off: [run 51549824326](https://github.com/rbrusilovski/BetterStudio/actions/runs/51549824326). Its test without a sandbox failed once with 5.2.5, by a mistake in the test: a planted program's path had a space in it. That is fixed.
 - Windows, the plain kind with the firewall off, and what it lets out: [run 51544247993](https://github.com/rbrusilovski/BetterStudio/actions/runs/51544247993), which also has a macOS pass.
 - Windows, a Blender elsewhere: [run 51558273243](https://github.com/rbrusilovski/BetterStudio/actions/runs/51558273243). No profile, and the task scheduler's two channels with and without a sandbox: [run 51562210203](https://github.com/rbrusilovski/BetterStudio/actions/runs/51562210203). Both with 5.3.0.
+- Windows, the person's desktop, with 5.3.0: the four ways [run 51565580073](https://github.com/rbrusilovski/BetterStudio/actions/runs/51565580073), beside other stations and two at once [run 51566330616](https://github.com/rbrusilovski/BetterStudio/actions/runs/51566330616), and each way to open it, in the sandbox and outside, [run 51567295146](https://github.com/rbrusilovski/BetterStudio/actions/runs/51567295146).
 - What each capability does to the time: [run 51547296972](https://github.com/rbrusilovski/BetterStudio/actions/runs/51547296972).
 - What the macOS profile needs: [run 51534526511](https://github.com/rbrusilovski/BetterStudio/actions/runs/51534526511), [run 51526969738](https://github.com/rbrusilovski/BetterStudio/actions/runs/51526969738) and [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093).
 - Which entries Windows leaves open, by name: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991).

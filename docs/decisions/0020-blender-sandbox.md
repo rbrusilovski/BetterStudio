@@ -19,7 +19,8 @@ A sandbox has to come with the system, need no install and no administrator, ask
 3. **macOS: `/usr/bin/sandbox-exec` with a profile of our own** ([the trial's](../../core/tests/support/sandbox/macos.sb)). It replaces itself with Blender, so the process that is watched and stopped stays the same one. `(deny default)` leaves four kinds of question open, so the profile names them. *Waits for question B.*
 4. **Windows: a less privileged AppContainer** ([the trial's](../../core/tests/support/sandbox/windows.rs)). *Waits for question A.*
    - **Two capabilities:** `registryRead`, or Blender doesn't start, and `lpacCom`, or it takes a second longer.
-   - **It may start no program,** and gets a desktop of its own. From there it found no window of the person's and no picture of the screen, and Windows didn't let it open the person's desktop.
+   - **It may start no program.**
+   - **It gets a window station of its own,** which is what holds desktops. A desktop of its own wasn't enough: from there Blender could open the person's, read the titles of its windows and see the screen. From its own station, Windows refused it the person's.
    - **Each run has its own,** with a random name, and its folder is opened to that name only. That should keep two runs apart, but no run in a sandbox has tried to open another's folder yet.
    - **It needs a profile,** a folder in the person's AppData and a few registry keys. Blender's own temporary folder is in it. BetterStudio deletes it after the run, from outside, and the next run clears what a killed daemon left.
    - **Rust's `Command` can't start it.** BetterStudio starts Blender with `CreateProcessW` and names the three handles it gets, so Blender inherits no other.
@@ -57,7 +58,7 @@ This list isn't complete either. For example, nothing in the trial looked for ot
 - **A plain AppContainer.** It lets Blender read, change and delete files on a drive whose files carry no permissions (exFAT, as most USB sticks), read the titles of the person's windows and see the screen.
 - **Windows Sandbox, or a virtual machine:** not on Windows 10 Home, or an install.
 - **A second account for Blender:** takes an administrator to make.
-- **macOS's ready-made named profiles:** too wide, and macOS stops programs built with its version 27 tools that use them.
+- **macOS's ready-made named profiles:** too wide. Apple's manual, as [quoted here](https://lists.mindrot.org/pipermail/openssh-unix-dev/2026-August/042690.html), says that programs built with the version 27 tools are killed if they use them.
 - **A permission on Blender's folder for a Blender elsewhere:** it would change a program the person installed, and stay behind if the daemon is killed.
 
 ## What it costs
