@@ -339,7 +339,7 @@ impl<'a> Fit<'a> {
             let why = member.package.as_ref().err()?;
             (new != Some(id)).then(|| unread(id, why))
         });
-        let mut planner = Planner::new(&view, waiting, shelf, &computer.operations, closed);
+        let mut planner = Planner::new(&view, waiting, shelf, &computer.operations, new, closed);
         let mut own = BTreeMap::new();
         let mut planned = BTreeSet::new();
         for (&id, here) in &view {
@@ -562,7 +562,7 @@ impl<'a> Fit<'a> {
         // It counts as one that isn't there, so its changes wait too.
         let mut waiting = self.waiting.clone();
         waiting.insert(id.clone(), self.set[id].changes.clone());
-        let mut planner = Planner::new(&others, &waiting, self.shelf, self.operations, None);
+        let mut planner = Planner::new(&others, &waiting, self.shelf, self.operations, None, None);
         match planner.plan(other, false, &[need]) {
             Ok(plan) => match &plan[..] {
                 [package] => format!(". Install this one instead: {}", command(package)),
