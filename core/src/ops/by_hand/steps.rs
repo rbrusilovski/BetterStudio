@@ -1,6 +1,7 @@
-//! What a person has to click to import a file, as Roblox describes Studio's importer
-//! (<https://create.roblox.com/docs/studio/importer>, read as updated on 2026-12-18). It wasn't seen on
-//! a screen: the first real import checks these words (`adapters/studio/tests/LIVE.md`).
+//! What a person has to click to import a file. The names are those of Studio 0.751.0.7511598 on macOS,
+//! where the steps before "Press Import" were done on 2026-12-23
+//! (`docs/survey/2E-local-build/import-window.md`). Nobody has done the later ones in real Studio, nor
+//! any of them on Windows (`adapters/studio/tests/LIVE.md`).
 
 use std::borrow::Cow;
 
@@ -49,22 +50,27 @@ pub fn settings(model: &str) -> Vec<Setting> {
 
 const NAME: &str = "Name";
 
-const SETTINGS: [Setting; 21] = [
+const SETTINGS: [Setting; 22] = [
     setting("Top of the window", "Preset", "Studio Default", ""),
     setting(
         FILE,
         NAME,
         "",
-        "It should be that already. The check afterwards knows the model by it.",
+        "Studio fills in another name, such as Scene. Clear it with the delete key, then put this one in, exactly. The check afterwards knows the model only by it.",
     ),
-    setting(FILE, "Import Only As Model", "On", ""),
+    setting(FILE, "Import Only as a Model", "On", ""),
     setting(
         FILE,
         "Upload to Roblox",
         "Off",
-        "The meshes and pictures are uploaded all the same. This only keeps the whole model from being added to your inventory too.",
+        "It starts on. Off, the meshes and pictures are uploaded all the same. This only keeps the whole model from being added to your inventory too.",
     ),
-    setting(FILE, "Import as Package", "Off", ""),
+    setting(
+        FILE,
+        "Import as Package",
+        "Off",
+        "It goes away once Upload to Roblox is off, and everything below it moves up. So look again before the next click.",
+    ),
     setting(
         FILE,
         "Creator",
@@ -79,17 +85,23 @@ const SETTINGS: [Setting; 21] = [
         FILE,
         "Anchored",
         "On",
-        "So that it doesn't fall in a playtest.",
+        "It starts off, and then the prop falls in a playtest.",
     ),
-    setting(FILE, "Uses Cage", "Off", ""),
+    setting(FILE, "Uses Cages", "Off", ""),
     setting("Rig General", "Rig Type", "No Rig", ""),
     setting("File Transform", "World Forward", "Front", ""),
     setting("File Transform", "World Up", "Top", ""),
     setting(
         "File Geometry",
         "Scale Unit",
-        "Studs",
+        "Stud",
         "With another unit every size is wrong.",
+    ),
+    setting(
+        "File Geometry",
+        "Scale Factor",
+        "1",
+        "With another number every size is wrong.",
     ),
     setting(
         "File Geometry",
@@ -99,7 +111,7 @@ const SETTINGS: [Setting; 21] = [
     ),
     setting("File Geometry", "Invert Negative Faces", "Off", ""),
     setting(OBJECT, "Use Imported Pivot", "On", ""),
-    setting(SHAPE, "Make Double Sided", "Off", ""),
+    setting(SHAPE, "Make Double-Sided", "Off", ""),
     setting(SHAPE, "Ignore Vertex Colors", "Off", ""),
 ];
 
@@ -128,10 +140,10 @@ pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
         "Look at the top right of Studio: is that the account the model is to belong to? If not, stop here.".into(),
         "Open the File menu and choose Import.".into(),
         open,
-        "If Studio shows a list of files, click this file's name in it to see its settings. The list must hold no other file.".into(),
-        "Set everything in `settings`, top to bottom. If a setting isn't shown, skip it. If one is shown that isn't in the list, leave it as it is.".into(),
-        "Look at Creator once more, and at warnings in the window. If anything looks wrong, close the window: nothing is uploaded yet.".into(),
-        "Press Import, once. This uploads, and can't be undone.".into(),
+        "Studio shows a window with the settings, and a panel named Import Queue. If the panel holds any other file, choose \"Clear queue\" in it and go back to step 4. If there is no window with settings, click this file's name in the panel. Never press Start Import in the panel.".into(),
+        "Set everything in `settings`, top to bottom. Studio usually starts with three of them wrong: Name, Upload to Roblox and Anchored. Those under Object General and Object Geometry show when you click a mesh in the list next to them. If a setting isn't shown, skip it. If one is shown that isn't in `settings`, leave it as it is.".into(),
+        "Click the top line of that list again. Look once more at Name, Anchored and Creator, and at warnings in the window. If anything looks wrong, close the window and choose \"Clear queue\" in the panel: nothing is uploaded yet.".into(),
+        "In the window with the settings, press Import, once. This uploads, and can't be undone.".into(),
         "Wait until Studio says it is done. If it shows an error, don't press Import again: write down what it says.".into(),
         "Leave the model and its name as they are, and tell your agent that you are done. It runs asset.import_by_hand again with the same input, which checks what arrived.".into(),
     ];

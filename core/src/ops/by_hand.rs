@@ -260,9 +260,10 @@ impl Tool for ImportByHand {
         let loose = answer.found.as_ref().map_or(0, |found| found.not_anchored);
         if answer.done && loose > 0 {
             run.warn(&format!(
-                "{loose} of its parts aren't anchored, although the steps ask for it, so they can fall \
-                 or be pushed in a playtest. Ask the person whether they want that. If not, they turn \
-                 Anchored on in Studio's Properties window. That needs no new import."
+                "{loose} of its parts aren't anchored, so they can fall or be pushed in a playtest: \
+                 Studio starts with Anchored off. Ask the person whether they want that. If not, they \
+                 select the parts, not the model, and turn Anchored on in Studio's Properties window. \
+                 That needs no new import."
             ));
         }
         if let Some(warning) = turn.warning() {
@@ -494,8 +495,8 @@ impl Asked<'_> {
                 ByHandResult::Gone,
                 format!(
                     "This import was in the place, first seen at {}, but it can't be found there any \
-                     more. It was deleted, or the import was undone. The meshes that had an asset ID \
-                     are still on Roblox. \
+                     more. It was deleted, or the import was undone, or it was renamed and put in \
+                     another import's model. The meshes that had an asset ID are still on Roblox. \
                      {AGAIN}",
                     seen.at
                 ),
@@ -538,16 +539,26 @@ impl Asked<'_> {
                      then say what you made it say. {AGAIN}"
                 ),
             ),
-            (ArrivedResult::CantTell(doubt), _) => {
-                (ByHandResult::CantTell, self.not_known(doubt, &name, &place))
-            }
-            (ArrivedResult::Arrived, _) => (
-                ByHandResult::Arrived,
-                format!(
-                    "Done: all {all} parts of the file are in {place}, and each mesh, and each picture \
-                     that was looked for, has a Roblox asset ID. The yes is used up."
-                ),
+            (ArrivedResult::CantTell(doubt), seen) => (
+                ByHandResult::CantTell,
+                self.not_known(doubt, &name, &place, seen.is_some()),
             ),
+            (ArrivedResult::Arrived, _) => {
+                let loose = match found.not_anchored {
+                    0 => String::new(),
+                    loose => format!(
+                        " One thing is left: {loose} of its parts aren't anchored, so they can fall in a \
+                         playtest. See the warning, and tell the person."
+                    ),
+                };
+                (
+                    ByHandResult::Arrived,
+                    format!(
+                        "Done: all {all} parts of the file are in {place}, and each mesh, and each \
+                         picture that was looked for, has a Roblox asset ID. The yes is used up.{loose}"
+                    ),
+                )
+            }
             (ArrivedResult::PartlyArrived, _) => (
                 ByHandResult::PartlyArrived,
                 format!(
@@ -578,8 +589,8 @@ impl Asked<'_> {
         }
     }
 
-    /// What to ask when something could be this import, and isn't known to be. None was seen before.
-    fn not_known(&self, doubt: &Doubt, name: &str, place: &str) -> String {
+    /// What to ask when something could be this import, and isn't known to be.
+    fn not_known(&self, doubt: &Doubt, name: &str, place: &str, was_seen: bool) -> String {
         let (why, if_it_is) = match doubt {
             Doubt::Inside(outer) => (
                 format!(
@@ -599,17 +610,24 @@ impl Asked<'_> {
             Doubt::NoTag | Doubt::OtherNames | Doubt::NeverWhole => (
                 format!(
                     "What is new in {place} fits this file, but isn't a model whose name ends as in \
-                     {name:?}, so it may be another file that looks like it."
+                     {name:?}, so it may be another file that looks like it. Or the name in Studio's \
+                     import window wasn't replaced: Studio fills in one such as \"Scene\"."
                 ),
                 format!(
-                    "If they imported this file and changed that, they name the model {name:?} again"
+                    "If they are sure that they imported this file, they name the model {name:?} themselves"
                 ),
             ),
         };
+        let import_again = match was_seen {
+            true => AGAIN,
+            false => {
+                "If they pressed Import for this file, they must not do it again: it would be a second \
+                 upload. Only if they didn't, the steps are below."
+            }
+        };
         format!(
             "{why} Ask the person. {if_it_is}, and you run this again. Never rename or move it yourself: \
-             the check would then say what you made it say. If they pressed Import for this file, they \
-             must not do it again: it would be a second upload. Only if they didn't, the steps are below."
+             the check would then say what you made it say. {import_again}"
         )
     }
 

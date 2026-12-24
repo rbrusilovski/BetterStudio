@@ -477,12 +477,25 @@ async fn a_part_of_another_import_never_completes_this_one() {
     let file = fixture("multi_material_prop");
     let other = "Blue-bs62fb72a5";
     let all = pieces(&file, 100);
-    // Of this one everything is there, a part is missing, or all is gone but the model.
-    for left in [all.clone(), all[1..].to_vec(), vec![]] {
+    // Of this one everything is there, a part is missing, also when the other one's triangles can't be
+    // counted, or all is gone but the model.
+    for (left, counted) in [
+        (all.clone(), true),
+        (all[1..].to_vec(), true),
+        (all[1..].to_vec(), false),
+        (vec![], true),
+    ] {
         let s = Setup::new();
         let before = s.before().await;
         s.import(NAME, &left);
-        s.import(other, &pieces(&file, 200)[..all.len() - left.len().min(2)]);
+        let mut others = pieces(&file, 200)[..all.len() - left.len().min(2)].to_vec();
+        if !counted {
+            for piece in &mut others {
+                piece.triangles = None;
+                piece.name = "Other".into();
+            }
+        }
+        s.import(other, &others);
         s.studio.person::<()>(&format!(
             "workspace['{other}'].Parent = workspace['{NAME}']"
         ));
@@ -514,6 +527,27 @@ async fn parts_that_arent_anchored_are_counted() {
     let found = s.look(&before, &file).await.unwrap();
     assert_eq!(found.result, ArrivedResult::Arrived);
     assert_eq!(found.not_anchored, 1);
+}
+
+/// Studio writes the address of a mesh in more than one way.
+#[tokio::test]
+async fn a_mesh_is_known_by_its_asset_id_however_its_address_is_written() {
+    let file = fixture("multi_material_prop");
+    let s = Setup::new();
+    let other_addresses = |name: &str| {
+        s.studio
+            .person::<()>(&format!("other_addresses(workspace['{name}'])"));
+    };
+    let old = pieces(&file, 500);
+    s.import("Old", &old);
+    other_addresses("Old");
+    let before = s.before().await;
+    let ids = old.iter().map(|piece| piece.mesh_id.unwrap().to_string());
+    assert_eq!(before.ids, ids.collect::<Vec<_>>());
+    s.import(NAME, &pieces(&file, 100));
+    other_addresses(NAME);
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
 }
 
 #[tokio::test]

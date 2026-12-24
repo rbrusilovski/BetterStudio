@@ -3,7 +3,8 @@
 //! It is kept in `.betterstudio/imports/` in the person's home folder, outside the project, with a copy
 //! of the very bytes the person said yes to. That copy is what they import, so a file that changes in
 //! the project afterwards changes nothing in what is uploaded. The copy's name ends in a tag made for
-//! this one yes. Studio names the model after it, which tells this import from any other.
+//! this one yes. The person gives the model the same name in Studio's import window, which tells this
+//! import from any other.
 //!
 //! This keeps an honest agent honest, and shows a person what they agree to. It can't stop a program
 //! that runs as the person: `docs/upload-by-hand.md` names what one could do.
@@ -286,7 +287,8 @@ impl Spot {
         self.folder.join(FOLDER).join(&self.key)
     }
 
-    /// What Studio names the model, if the copy for this yes is imported.
+    /// What the person has to name the model in Studio's import window: the name of the copy for this
+    /// yes, without `.glb`. Studio fills in another one.
     pub fn model_name(&self, yes: &Yes) -> String {
         let mut stem: String = self.stem.chars().take(MOST_NAME).collect();
         stem.truncate(stem.floor_char_boundary(MOST_NAME_BYTES));

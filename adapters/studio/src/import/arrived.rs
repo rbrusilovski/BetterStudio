@@ -2,10 +2,11 @@
 //! never imports that way itself: Studio's own importer puts the meshes on Roblox, so a person does it.
 //!
 //! What arrived has to pass two checks. The person imports a copy of the file whose name ends in a tag
-//! made for that one import, and Studio names the model after the file: so a model whose name ends in
-//! it, and that is in no other model, is this import and not one that only looks like it. And the asset
-//! IDs in the place are noted before the person gets the steps, and only a part whose mesh has another
-//! one counts afterwards. So nothing that was there before, and no local build, can be taken for it.
+//! made for that one import, and gives the model that name in Studio's import window: so a model whose
+//! name ends in it, and that is in no other model, is this import and not one that only looks like it.
+//! Studio itself would name it otherwise, such as `Scene`. And the asset IDs in the place are noted
+//! before the person gets the steps, and only a part whose mesh has another one counts afterwards. So
+//! nothing that was there before, and no local build, can be taken for it.
 //!
 //! Studio's importer arranges things its own way: it makes one part for each material, adds models
 //! around them, and changes names. So parts are matched by their size and triangles, and by name only
@@ -651,6 +652,11 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
                 && !objects.any(|object| last_tag(&object.name).is_some_and(is_same))
         })
     };
+    let in_another = |part: &Found| {
+        let model = part.model.and_then(|at| models.get(at - 1));
+        let around = model.map(|model| &model.name);
+        part.above.iter().chain(around).any(|name| is_foreign(name))
+    };
     let is_ours = |model: &FoundModel| model.has_tag && model.inside.is_none();
     let is_named = found.iter().any(|part| {
         let model = part.model.and_then(|at| models.get(at - 1));
@@ -661,7 +667,9 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
         .map(|(at, model)| {
             let is_in = |part: &&Found| part.model.unwrap_or(models.len() + 1) == at + 1;
             let mut parts: Vec<&Found> = found.iter().filter(is_in).collect();
-            let was_seen = |part: &&Found| sought.seen.contains(&part.mesh_id);
+            // Studio may give two imports that look alike the same asset ID. So what is under another
+            // import's name is never known by its meshes.
+            let was_seen = |part: &&Found| sought.seen.contains(&part.mesh_id) && !in_another(part);
             let has_tag = model.is_some_and(is_ours);
             // Until it was seen whole, its name says more than its meshes.
             let by_mesh =
@@ -687,18 +695,14 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
     let all: Vec<Option<Matched>> = (groups.iter())
         .map(|group| {
             let compared = || {
-                let is_foreign =
-                    |part: &Found| !group.by_mesh && part.above.iter().any(|name| is_foreign(name));
-                let mut matched = match_up(
-                    &wanted,
-                    &group.parts,
-                    group.model,
-                    group.by_mesh,
-                    is_foreign,
-                );
+                let (model, by_mesh) = (group.model, group.by_mesh);
+                let mut matched = match_up(&wanted, &group.parts, model, by_mesh, in_another);
                 let is_whole = matched.result == ArrivedResult::Arrived;
-                if group.by_mesh && !sought.seen_whole && is_whole {
-                    matched.result = ArrivedResult::CantTell(Doubt::NeverWhole);
+                if by_mesh && !sought.seen_whole && is_whole {
+                    let outer = model.filter(|model| model.has_tag);
+                    let outer = outer.and_then(|model| model.inside.clone());
+                    let doubt = outer.map_or(Doubt::NeverWhole, Doubt::Inside);
+                    matched.result = ArrivedResult::CantTell(doubt);
                 }
                 matched
             };
@@ -727,8 +731,8 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
     let rank = |at: &usize| {
         let matched = all[*at].as_ref()?;
         let count = matched.of.iter().flatten().count();
-        let is_named = !arrival.is_ours && groups[*at].has_tag();
-        Some((is_named, is_whole(*at), count))
+        // Its name says more than its meshes, which another import could share.
+        Some((groups[*at].has_tag(), is_whole(*at), count))
     };
     let best = (0..all.len()).rev().max_by_key(rank);
     let best = best.filter(|at| all[*at].is_some());

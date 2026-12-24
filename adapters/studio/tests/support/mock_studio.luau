@@ -801,6 +801,15 @@ function person.imported_part(name, size, count, id, maps)
 	end
 	return part
 end
+-- Gives every mesh in `model` the kind of address that a Rig Builder character's meshes have in real
+-- Studio (seen in 0.751.0.7511598).
+function person.other_addresses(model)
+	for _, part in model:GetDescendants() do
+		if part:IsA("MeshPart") then
+			part.MeshId = string.gsub(part.MeshId, "^rbxassetid://", "https://assetdelivery.roblox.com/v1/asset/?id=")
+		end
+	end
+end
 -- The same picture, with every pixel twice as wide, or twice as high.
 function person.stretched(like, up)
 	local old = data_of(like)

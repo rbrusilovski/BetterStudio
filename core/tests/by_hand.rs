@@ -224,9 +224,11 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
     let steps = first["steps"].to_string();
     for said in [
         "File menu",
+        "Clear queue",
+        "Never press Start Import",
         import_this.rsplit(['/', '\\']).next().unwrap(),
         &sha256[..12],
-        "Press Import, once",
+        "press Import, once",
         "fixture-run-1.rbxl",
     ] {
         assert!(steps.contains(said), "{said}: {steps}");
@@ -235,7 +237,14 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
     let upload = settings.iter().find(|s| s["name"] == "Upload to Roblox");
     assert_eq!(upload.unwrap()["set_to"], "Off");
     let named = settings.iter().find(|s| s["name"] == "Name");
-    assert_eq!(named.unwrap()["set_to"], name.as_str());
+    let named = named.unwrap();
+    assert_eq!(named["set_to"], name.as_str());
+    assert!(
+        named["why"]
+            .as_str()
+            .unwrap()
+            .contains("Studio fills in another name")
+    );
 
     // The person hasn't done it yet. Another daemon knows as much.
     let s = s.restarted();
@@ -340,19 +349,72 @@ fn another_file_is_never_taken_for_this_one() {
     assert_eq!(s.answer()["result"], "gone");
 }
 
-/// Two approved files that look alike, and one is put in the other's model for a while.
+/// The person skipped the name in Studio's import window, which starts as `Scene`.
+#[test]
+fn an_import_that_kept_studios_own_name_is_asked_about() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    s.studio.person::<()>(&import(
+        "Scene",
+        &pieces(&model("multi_material_prop"), 100),
+    ));
+    let answer = s.answer();
+    assert_eq!(answer["result"], "cant_tell", "{answer:#}");
+    let summary = answer["summary"].as_str().unwrap();
+    let name = s.name();
+    assert!(
+        summary.contains("wasn't replaced") && summary.contains(&name),
+        "{summary}"
+    );
+    assert!(summary.contains("must not do it again"), "{summary}");
+    s.studio
+        .person::<()>(&format!("workspace.Scene.Name = '{name}'"));
+    assert_eq!(s.answer()["result"], "arrived");
+}
+
+/// `LIVE.md`, step 7, A5 to A7: a Rig Builder character, whose meshes Roblox has too.
+#[test]
+fn a_character_of_roblox_is_seen_and_never_taken_for_it() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let body = pieces(&model("lopsided_axes"), 300);
+    s.studio.person::<()>(&import("Rig", &body));
+    s.studio.person::<()>("other_addresses(workspace.Rig)");
+    let answer = s.answer();
+    assert_eq!(answer["result"], "nothing_arrived", "{answer:#}");
+    let others = answer["found"]["also_there"].to_string();
+    assert!(others.contains("Workspace.Rig"), "{others}");
+    let name = s.name();
+    s.studio
+        .person::<()>(&format!("workspace.Rig.Name = '{name}'"));
+    let answer = s.answer();
+    assert_eq!(answer["result"], "not_this_file", "{answer:#}");
+    assert!(answer.get("steps").is_none(), "{answer:#}");
+    s.studio
+        .person::<()>(&format!("workspace['{name}']:Destroy()"));
+    assert_eq!(s.answer()["result"], "gone");
+}
+
+/// Two files that look alike, and one is put in the other's model for a while. The other one may also
+/// have the name that Studio gives every import.
 #[test]
 fn what_was_in_its_model_for_a_while_is_never_taken_for_it() {
     let whole = |first_id| pieces(&model("multi_material_prop"), first_id);
-    let blue = "blue-bs62fb72a5";
+    let blues = ["blue-bs62fb72a5", "Scene"];
     // Whether this import was looked at before that, and after it, and what came of it.
-    for (before, after, came, at_the_end) in [
+    let cases = [
         (true, true, whole(100), "gone"),
         (true, false, whole(100), "gone"),
         (false, true, whole(100), "gone"),
-        (false, false, whole(100), "cant_tell"),
-        (true, true, whole(100)[1..].to_vec(), "cant_tell"),
-    ] {
+        (false, false, whole(100), "never whole"),
+        (true, true, whole(100)[1..].to_vec(), "never whole"),
+    ];
+    let both = blues
+        .iter()
+        .flat_map(|blue| cases.iter().map(move |case| (blue, case)));
+    for (blue, &(before, after, ref came, at_the_end)) in both {
         let s = Setup::new();
         s.say_yes();
         s.answer();
@@ -361,7 +423,7 @@ fn what_was_in_its_model_for_a_while_is_never_taken_for_it() {
             3 => "arrived",
             _ => "partly_arrived",
         };
-        s.studio.person::<()>(&import(&name, &came));
+        s.studio.person::<()>(&import(&name, came));
         if before {
             assert_eq!(s.answer()["result"], there);
         }
@@ -381,8 +443,82 @@ fn what_was_in_its_model_for_a_while_is_never_taken_for_it() {
         s.studio
             .person::<()>(&format!("workspace['{name}']:Destroy()"));
         let answer = s.answer();
+        // Another import's tag tells them apart. Without one, nobody can.
+        let at_the_end = match (at_the_end, *blue) {
+            ("never whole", "Scene") => "cant_tell",
+            _ => "gone",
+        };
         assert_eq!(answer["result"], at_the_end, "{answer:#}");
     }
+}
+
+/// Studio may give two files with the same mesh the same asset ID. The other import never counts.
+#[test]
+fn another_import_with_the_same_asset_ids_is_never_taken_for_it() {
+    let whole = pieces(&model("multi_material_prop"), 100);
+    let blue = "blue-bs62fb72a5";
+    // By itself, or in a model that has no tag.
+    for grouped in [false, true] {
+        let s = Setup::new();
+        s.say_yes();
+        s.answer();
+        let name = s.name();
+        s.studio.person::<()>(&import(&name, &whole));
+        assert_eq!(s.answer()["result"], "arrived");
+        s.studio.person::<()>(&import(blue, &whole));
+        if grouped {
+            s.studio.person::<()>(&format!(
+                "local group = Instance.new('Model') group.Name = 'Street' group.Parent = workspace \
+                 workspace['{blue}'].Parent = group"
+            ));
+        }
+        let path = format!("Workspace.{name}");
+        assert_eq!(s.answer()["found"]["path"], path.as_str());
+        // Changed, it is still the one with the name.
+        s.studio.person::<()>(&format!(
+            "for _, part in workspace['{name}']:GetDescendants() do \
+             if part:IsA('MeshPart') then part.Size *= 2 end end"
+        ));
+        let answer = s.answer();
+        assert_eq!(answer["result"], "not_this_file", "{answer:#}");
+        assert_eq!(answer["found"]["path"], path.as_str());
+        s.studio
+            .person::<()>(&format!("workspace['{name}']:Destroy()"));
+        let answer = s.answer();
+        assert_eq!(answer["result"], "gone", "{answer:#}");
+        assert_eq!(answer["done"], false);
+    }
+}
+
+/// Seen before its picture was there, and then put in another model under its own name.
+#[test]
+fn a_model_grouped_too_early_is_to_be_taken_out() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let whole = pieces(&model("multi_material_prop"), 100);
+    let mut early = whole.clone();
+    for piece in &mut early {
+        piece.maps = [None; 4];
+    }
+    let name = s.name();
+    s.studio.person::<()>(&import(&name, &early));
+    assert_eq!(s.answer()["result"], "partly_arrived");
+    s.studio
+        .person::<()>(&format!("workspace['{name}']:Destroy()"));
+    s.studio.person::<()>(&import(&name, &whole));
+    s.studio.person::<()>(&format!(
+        "local group = Instance.new('Model') group.Name = 'Street' group.Parent = workspace \
+         workspace['{name}'].Parent = group"
+    ));
+    let answer = s.answer();
+    assert_eq!(answer["result"], "cant_tell", "{answer:#}");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(summary.contains("they take it out"), "{summary}");
+    assert!(!summary.contains("steps are below") && answer.get("steps").is_none());
+    s.studio
+        .person::<()>(&format!("workspace.Street['{name}'].Parent = workspace"));
+    assert_eq!(s.answer()["result"], "arrived");
 }
 
 /// Renamed before it was ever seen whole: the person is asked to name it back.
@@ -433,9 +569,21 @@ fn a_prop_that_isnt_anchored_is_pointed_out() {
          if part:IsA('MeshPart') then part.Anchored = false end end",
     );
     let result = s.run();
-    assert_eq!(answer(&result)["result"], "arrived");
+    let answer = answer(&result);
+    assert_eq!(answer["result"], "arrived");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("3 of its parts aren't anchored"),
+        "{summary}"
+    );
     let said = &result.warnings[0].message;
     assert!(said.contains("3 of its parts aren't anchored") && said.contains("no new import"));
+    // Only what is done is finished off that way.
+    s.studio
+        .person::<()>(&format!("workspace['{}'].Crate_Node:Destroy()", s.name()));
+    let result = s.run();
+    assert_ne!(self::answer(&result)["result"], "arrived");
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
 }
 
 /// The approved copy, copied back into the project, is another file with a yes of its own.

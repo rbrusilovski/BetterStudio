@@ -16,9 +16,12 @@ if type(marks) ~= "table" then
 	shared.BetterStudioByHand = marks
 end
 
+-- The meshes of a Rig Builder character have the last kind of address (seen in Studio 0.751.0.7511598).
 local function asset_id(text)
 	text = string.lower(tostring(text))
-	return string.match(text, "^rbxassetid://(%d+)$") or string.match(text, "roblox%.com/asset/?%?id=(%d+)$")
+	return string.match(text, "^rbxassetid://(%d+)$")
+		or string.match(text, "roblox%.com/asset/?%?id=(%d+)$")
+		or string.match(text, "^https?://assetdelivery%.roblox%.com/v1/asset/?%?id=(%d+)$")
 end
 
 -- Every mesh part and model, wherever it is in the place. Studio keeps some services of its own from

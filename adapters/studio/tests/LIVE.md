@@ -255,9 +255,8 @@ that one file, on each computer where it is done.** Part A uploads nothing. Read
 [`docs/upload-by-hand.md`](../../../docs/upload-by-hand.md) first.
 
 Use a new `fixture-run-hand.rbxlx` copy, with only that Studio window open. Keep Auto-Reimport off, and
-have no agent connected to Studio. In the Assistant's settings, look at the tab "MCP Permissions". Roblox
-says that a local place like this one can't use it. Can you open it, and can you turn off "Publish &
-manage assets" there? Write down what you see.
+have no agent connected to Studio. In the Assistant's settings, look at the tab "MCP Permissions". On
+macOS it couldn't be used in a local place like this one (2026-12-23). Write down if you see something else.
 
 Install this version first, from the repo root, or an older one answers:
 `cargo install --path sdk/cli --locked`, then `betterstudio daemon stop`.
@@ -285,16 +284,21 @@ Install this version first, from the repo root, or an older one answers:
    `nothing_arrived`. The steps and settings are the same.
 5. In Studio, open the Avatar tab and add a block R15 character with Rig Builder. Its meshes are
    Roblox's own, so this uploads nothing. Run the command again: it must still say `nothing_arrived`,
-   with the character in `also_there`.
+   with the character in `also_there`. On macOS its meshes had addresses that start with
+   `https://assetdelivery.roblox.com/v1/asset/`, and an older version of BetterStudio missed those.
 6. Give the character the name that is in `model_name`, such as `multi_material_prop-bs7f3a91c2`. Run
    it again: `not_this_file`, with no steps. Keep the answer.
 7. Delete the character and run it again: `gone`.
 8. Look at the import window without importing. Run `approve-upload` again, type the number, and run the
-   tool for the steps. Do them up to the one before "Press Import", and **don't press Import**. Compare
-   each step and setting with what Studio shows. Write down every name that is different, and every
-   setting that isn't in the list.
+   tool for the steps. Do them up to the one before "press Import", and **don't press Import**, nor "Start
+   Import" in the panel "Import Queue". Compare each step and setting with what Studio shows. Write down
+   every name that is different, and every setting that isn't in the list. Expect these to start
+   otherwise: Name is `Scene`, Upload to Roblox is on, and Anchored is off. "Import as Package" goes away
+   once Upload to Roblox is off. Can you replace the name as the step says, by hand? And can you read
+   "File Path" in the panel while the import window is open?
 9. With the window still open, run the tool again. It must say `nothing_arrived`: a preview is no import.
-   Keep the answer. Then close the import window. Nothing was uploaded.
+   Keep the answer. Then close the import window, and choose "Clear queue" in the panel: closing the
+   window leaves the file there. Nothing was uploaded.
 
 ### Part B: the real import
 
@@ -302,13 +306,14 @@ Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a
 4,128 bytes that shows nothing of a game: 3 meshes and 1 picture.
 
 1. Run `approve-upload` again and type the number. This is the yes. If you did part A here, its NOTE
-   says that the file got its steps already. Those are the ones of A8, and expected. Then run the tool
-   for the steps, without `--json`.
-2. Do the steps. For the file, use the path that your own terminal showed after the number, and check that
-   the steps name the same one. Before you press Import, do the two checks under "Before you press Import"
-   in `docs/upload-by-hand.md`. If something looks wrong, close the import window: nothing is uploaded yet.
+   says that the file got its steps already. Those are the ones of A8, and expected. Do check 1 under
+   "Before you press Import" in `docs/upload-by-hand.md`. Then run the tool for the steps, without `--json`.
+2. Do the steps up to the one before "press Import". For the file, use the path that your own terminal
+   showed after the number, and check that the steps name the same one. Then do check 2 of that document.
+   If something looks wrong, close the import window and clear the queue: nothing is uploaded yet.
 3. Press Import once, wait until it is done, and run the tool again. It must say `arrived` and
-   `done: true`. If it doesn't, don't import again: keep the answer, and write down the model's name.
+   `done: true`, without a warning about Anchored. If it doesn't, don't import again: keep the answer, and
+   write down the model's name. Write down the address in `MeshId` of one of its parts too.
 4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it
    again: is it still whole?
 
