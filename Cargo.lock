@@ -148,6 +148,7 @@ version = "0.0.0"
 dependencies = [
  "betterstudio-knowledge",
  "betterstudio-protocol",
+ "betterstudio-roblox-answers",
  "betterstudio-skill-package",
  "flate2",
  "rusqlite",
