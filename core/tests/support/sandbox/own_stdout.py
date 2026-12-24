@@ -39,7 +39,15 @@ def main():
     found = {}
     for name, get in ways():
         try:
-            found[name] = len(os.read(get(), 5000))
+            fd = get()
+            found[name] = "nothing left"
+            while writer.is_alive():
+                try:
+                    found[name] = len(os.read(fd, 5000))
+                    break
+                except BlockingIOError:
+                    # It may read, but whoever reads the other end was faster.
+                    continue
         except OSError as error:
             found[name] = f"error {error.errno}"
     writer.join()

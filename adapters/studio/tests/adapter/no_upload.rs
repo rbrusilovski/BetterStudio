@@ -279,18 +279,25 @@ const BLENDER_OPTIONS: [&str; 7] = [
     "--version",
 ];
 
-/// All that macOS's sandbox lets Blender do, line by line. Nothing here reaches the web or a service of
-/// macOS, or starts a second program: no `network`, `mach-lookup` or `process-fork`.
-const IN_THE_SANDBOX: [&str; 9] = [
-    "process-exec",
-    "process-info*",
-    "file-read* file-map-executable",
-    "file-read* file-write-create file-write-data file-write-unlink",
-    "file-read*",
-    "file-read-metadata",
-    "file-read*",
-    "file-write-data",
-    "sysctl-read",
+/// The whole of macOS's sandbox, rule by rule: a rule that is gone or reaches further can let as much out as a
+/// new one. Nothing here reaches the web or a service of macOS, or starts a second program: no `network`,
+/// `mach-lookup` or `process-fork`. The one thing that isn't Blender's own is the graphics driver.
+const IN_THE_SANDBOX: [&str; 15] = [
+    r#"(version 1)"#,
+    r#"(deny default)"#,
+    r#"(allow process-exec (literal (param "PROGRAM")))"#,
+    r#"(deny process-info*)"#,
+    r#"(allow process-info* (target self))"#,
+    r#"(deny nvram* file-map-executable)"#,
+    r#"(deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "IOPlatformUUID"))"#,
+    r#"(allow file-read* file-map-executable (subpath (param "APP")) (subpath "/System/Library") (subpath "/usr/lib"))"#,
+    r#"(allow file-read* file-write-create file-write-data file-write-unlink (subpath (param "RUN")))"#,
+    r#"(allow file-read* (literal "/"))"#,
+    r#"(allow file-read-metadata (path-ancestors (param "APP")))"#,
+    r#"(allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))"#,
+    r#"(allow file-write-data (literal "/dev/null"))"#,
+    r#"(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "kern.os") (sysctl-name "kern.hostname") (sysctl-name "kern.version"))"#,
+    r#"(allow iokit-open-user-client (iokit-user-client-class "AppleParavirtDeviceUserClient") (iokit-user-client-class "AGXDeviceUserClient"))"#,
 ];
 
 /// Every library the workspace is built from, its tests included. One that isn't on the list has to
@@ -790,17 +797,11 @@ fn the_scripts_in_blender_only_measure() {
 fn macos_sandbox_lets_blender_do_only_what_was_looked_at() {
     let path = crate_dir().join("../../toolkit/src/blender/sandbox/macos.sb");
     let text = std::fs::read_to_string(path).unwrap();
-    let code: Vec<&str> = text.lines().map(|l| l.split(';').next().unwrap()).collect();
-    let code = code.join("\n");
-    assert!(code.trim().starts_with("(version 1)\n(deny default)"));
-    let mut allowed: Vec<String> = (code.split("(allow").skip(1))
-        .map(|rule| rule.split(['(', ')']).next().unwrap())
-        .map(|what| what.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect();
-    // The one thing that isn't Blender's own: the graphics driver.
-    assert_eq!(allowed.pop().unwrap(), "iokit-open-user-client");
-    assert_eq!(allowed, IN_THE_SANDBOX, "look at what a new one lets out");
-    assert!(!code.contains("import"), "it takes in another profile");
+    let code = text.lines().map(|line| line.split(';').next().unwrap());
+    // Without the notes, and on one line, whatever the layout is.
+    let code: Vec<&str> = code.flat_map(str::split_whitespace).collect();
+    let looked_at = IN_THE_SANDBOX.join(" ");
+    assert_eq!(code.join(" "), looked_at, "look at what a change lets out");
 }
 
 /// Outside Studio, uploading takes a web request. The program has no library for one, no address of
