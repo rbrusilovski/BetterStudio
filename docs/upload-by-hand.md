@@ -9,7 +9,7 @@ BetterStudio never uploads a model. A prop you want to keep goes to Roblox when 
 ## How it goes
 
 1. Your agent asks to import a file. Without your yes, BetterStudio refuses and gives it no steps.
-2. You run `betterstudio asset approve-upload <file>` in a terminal, in the project folder. It shows the file, its checksum, what is uploaded and that it can't be undone. You type the number it shows.
+2. You run `betterstudio asset approve-upload <file>` in a terminal, in the project folder. It shows the file, its checksum, what is uploaded and that it can't be undone. You type the number it shows. Then it shows the path of the copy to import.
 3. Your agent gives you every click and setting. You do them in Studio.
 4. Your agent asks BetterStudio what arrived. Only "arrived" counts as done.
 
@@ -38,7 +38,7 @@ This works only in a copy of the fixture place, as `asset.import` does.
 | It says yes through a BetterStudio tool or in a tool's input | Refused: no tool takes one | Nothing to do |
 | It changes the file in the project after your yes | Refused before you have the steps. After that, the copy you said yes to is still the one imported | Nothing to do |
 | It swaps only the copy | Refused at the next check. If it happens after you got the steps, you could import the wrong file | Import soon after your yes |
-| It tells you something else than BetterStudio told it | Not tried | Compare the file name and checksum with the ones you saw in your own terminal |
+| It tells you something else than BetterStudio told it, such as the path of another file. You would upload a file you never approved, and the check can still say "arrived" if the two look alike to it | Works, against our stand-in for Studio | After you typed the number, your own terminal shows the path of the copy to import. Copy it from there into Studio's file window, never from the agent. If the agent names another path, stop |
 
 **A faked yes uploads nothing by itself.** It only gets the agent the list of clicks. Somebody still has to press Import.
 
@@ -71,11 +71,11 @@ The surest way is a Roblox account of its own for test places, with nothing in i
 
 ## What the check can't see
 
-- **Whether an agent made it look right.** The check knows the import by its name and by its new meshes. An agent that gives another new model that exact name gets "arrived", if the two look alike to the check. It can do that when it is connected straight to Studio, and also with BetterStudio's own `studio.set_properties`, if you let it change things. BetterStudio tells it not to, and can't stop it. This uploads nothing, but the answer is then about the wrong model. If it matters, look at the model yourself.
+- **Whether an agent made it look right.** The check knows the import by its name and by its new meshes. An agent that gives another new model that exact name gets "arrived", if the two look alike to the check. It can do that when it is connected straight to Studio, and also with BetterStudio's own `studio.set_properties`, if you let it change things. BetterStudio tells it not to, and can't stop it. The new name uploads nothing, but the answer is then about the wrong model. A wrong "arrived" can also follow the upload of a file you never approved, if the agent named you another file to import: see the table above. If it matters, look at the model yourself.
 - **Whether it is this import, if Studio named the model otherwise, or somebody put it in another model before the check.** Then it says "can't tell", or that nothing arrived, and lists what else is new. It never says that it is done.
 - **Which account it went to.** Look at the top right of Studio, and at Creator in the import window.
 - **An upload that left nothing in the place.** "Nothing arrived" doesn't mean that nothing was uploaded.
-- **Whether a mesh is right in every point.** It compares the size of each part, how many triangles it has, and whether it has the pictures it should. If Studio doesn't let the triangles be counted, it goes by name and size, and says so. It doesn't compare positions, directions, colors or what the pictures show. It looks for color, normal, roughness and metalness pictures, and says how many others the file has, such as a glow. Look at the model.
+- **Whether a mesh is right in every point.** It compares the size of each part, how many triangles it has, and whether it has the pictures it should. If Studio doesn't let the triangles be counted, it goes by name and size, and says so. It doesn't compare positions, directions, colors or what the pictures show. It looks for color, normal, roughness and metalness pictures, and says how many others the file has, such as a glow, or a color picture that uses a second set of UVs. Look at the model.
 - **"Upload to Roblox" in the import window doesn't stop the upload.** Roblox staff wrote that the meshes and pictures are uploaded either way.
 
 ## Not tried yet

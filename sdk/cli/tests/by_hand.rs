@@ -203,6 +203,9 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     assert!(!said.contains("NOTE"), "{said}");
     let yes = world.spot().find().unwrap().unwrap();
     assert_eq!(yes.sha256, model.file.sha256);
+    // The path to import, from the person's own terminal and not from an agent.
+    let import_this = format!("\r\n{}\r\n", world.spot().shown(&yes));
+    assert!(said.contains(&import_this), "{import_this}: {said}");
     assert!(world.is_refused(), "the project has another file now");
     world.put("multi_material_prop");
     assert!(!world.is_refused());

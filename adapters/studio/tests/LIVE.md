@@ -304,7 +304,8 @@ Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a
 1. Run `approve-upload` again and type the number. This is the yes. If you did part A here, its NOTE
    says that the file got its steps already. Those are the ones of A8, and expected. Then run the tool
    for the steps, without `--json`.
-2. Do the steps. If something looks wrong, close the import window: nothing is uploaded yet.
+2. Do the steps. For the file, use the path that your own terminal showed after the number, and check that
+   the steps name the same one. If something looks wrong, close the import window: nothing is uploaded yet.
 3. Press Import once, wait until it is done, and run the tool again. It must say `arrived` and
    `done: true`. If it doesn't, don't import again: keep the answer, and write down the model's name.
 4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it

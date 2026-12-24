@@ -107,10 +107,14 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     }
     // The very bytes that were shown: the file isn't read again.
     let named = path.relative_string();
-    spot.give(&named, &model).map_err(failure)?;
-    out.human(
-        "Your yes is noted, and nothing was uploaded. Tell your agent to go on: it runs \
-         asset.import_by_hand again, and gives you the steps.",
-    );
+    let yes = spot.give(&named, &model).map_err(failure)?;
+    // The person hears the steps from an agent, so this is the only place that shows them the true path.
+    out.human(&format!(
+        "Your yes is noted, and nothing was uploaded. It is for this copy of the file:\n\n\
+         {}\n\n\
+         Tell your agent to go on: it runs asset.import_by_hand again, and gives you the steps. When \
+         Studio asks for the file, copy the path from here. If your agent names another one, stop.",
+        spot.shown(&yes)
+    ));
     Ok(())
 }
