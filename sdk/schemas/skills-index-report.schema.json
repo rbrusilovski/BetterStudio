@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SkillsIndexReport",
+  "description": "What `betterstudio skills index --json` prints (roadmap 2B, decision 0019).",
+  "type": "object",
+  "properties": {
+    "block": {
+      "description": "The list, with the two lines around it.",
+      "type": "string"
+    },
+    "file": {
+      "description": "The file the list goes in: `AGENTS.md`.",
+      "type": "string"
+    },
+    "result": {
+      "description": "What was done to it.",
+      "$ref": "#/$defs/SkillsIndexResult"
+    },
+    "tokens": {
+      "description": "About how many tokens it costs every agent that reads the file.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "file",
+    "result",
+    "block",
+    "tokens"
+  ],
+  "$defs": {
+    "SkillsIndexResult": {
+      "description": "What `betterstudio skills index` did.",
+      "oneOf": [
+        {
+          "description": "`shown`: nothing was written, because `--write` wasn't given.",
+          "type": "string",
+          "const": "shown"
+        },
+        {
+          "description": "`written`: the file has the list as it is now.",
+          "type": "string",
+          "const": "written"
+        },
+        {
+          "description": "`nothing`: the file had it already.",
+          "type": "string",
+          "const": "nothing"
+        }
+      ]
+    }
+  }
+}

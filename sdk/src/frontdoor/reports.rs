@@ -223,6 +223,31 @@ pub struct SkillNote {
     pub message: String,
 }
 
+/// What `betterstudio skills index --json` prints (roadmap 2B, decision 0019).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillsIndexReport {
+    /// The file the list goes in: `AGENTS.md`.
+    pub file: String,
+    /// What was done to it.
+    pub result: SkillsIndexResult,
+    /// The list, with the two lines around it.
+    pub block: String,
+    /// About how many tokens it costs every agent that reads the file.
+    pub tokens: usize,
+}
+
+/// What `betterstudio skills index` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillsIndexResult {
+    /// `shown`: nothing was written, because `--write` wasn't given.
+    Shown,
+    /// `written`: the file has the list as it is now.
+    Written,
+    /// `nothing`: the file had it already.
+    Nothing,
+}
+
 /// Which `betterstudio daemon` command printed a [`DaemonReport`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

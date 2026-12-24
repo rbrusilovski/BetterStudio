@@ -198,6 +198,10 @@ fn make(new: &Path, to: &Path) -> io::Result<Finish> {
     }
 }
 
+/// How long another program gets to go on with a save that it had begun.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const HALFWAY: Duration = Duration::from_millis(20);
+
 /// Puts `new`, with the bytes `ours`, in the place of `to`, which was seen to have the bytes
 /// `before`. Another program can still change it after that look, so the two files are swapped in one
 /// step, and what came out is looked at. If it is a change of someone's, it goes back. What then
@@ -219,7 +223,13 @@ fn swap(new: &Path, to: &Path, before: &[u8], ours: &[u8]) -> io::Result<Finish>
         }
         Err(err) => return Err(err.into()),
     }
-    let looked = step().and_then(|()| has(new, Some(before)));
+    let mut looked = step().and_then(|()| has(new, Some(before)));
+    if let Ok(true) = looked {
+        // A program that is halfway through saving the file goes on writing into the one that came
+        // out. We may have read just the first half ourselves.
+        std::thread::sleep(HALFWAY);
+        looked = step().and_then(|()| has(new, Some(before)));
+    }
     if let Ok(true) = looked {
         return Ok(Finish::Done);
     }
@@ -303,6 +313,29 @@ impl Drop for Unfinished {
     }
 }
 
+/// How the name of something half made starts.
+const NEW: &str = ".new-";
+
+/// A name in `folder` for something half made, which nothing reads.
+pub(crate) fn new_name(folder: &Path) -> PathBuf {
+    folder.join(format!("{NEW}{}", uuid::Uuid::new_v4()))
+}
+
+/// Starts a change in `folder`, which is in a folder of ours: makes both, waits for its turn and
+/// removes what a stopped change left. `what` names the folder in a message.
+pub(crate) fn start(folder: &Path, what: &str) -> Result<Turn, OperationError> {
+    let made = folder.parent().map_or(Ok(()), make_folder);
+    made.and_then(|()| make_folder(folder))
+        .map_err(|err| failed(&format!("{what} can't be used"), &err))?;
+    let turn = turn(&folder.join(".lock"), WAIT)?;
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(NEW) {
+            remove(&entry.path());
+        }
+    }
+    Ok(turn)
+}
+
 /// Removes a file or a folder with all in it, as far as it can. A link is removed, not followed.
 pub(crate) fn remove(path: &Path) {
     let _ = match fs::symlink_metadata(path) {
@@ -318,6 +351,18 @@ pub(crate) fn replace(temp: PathBuf, target: &Path, bytes: &[u8]) -> io::Result<
     let temp = Unfinished::new(temp);
     write_new(temp.path(), bytes)?;
     temp.finish(target)
+}
+
+/// Lets the same people use `new` as the file `old`, if that is there. Windows has that from the
+/// folder.
+pub(crate) fn copy_mode(old: &Path, new: &Path) -> io::Result<()> {
+    if cfg!(unix) && is_there(old)? {
+        let meta = fs::symlink_metadata(old)?;
+        if meta.is_file() {
+            fs::set_permissions(new, meta.permissions())?;
+        }
+    }
+    Ok(())
 }
 
 /// How long a change waits for another one.

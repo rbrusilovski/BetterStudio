@@ -11,6 +11,7 @@ pub mod asset;
 pub mod by_hand;
 pub mod evidence;
 pub mod knowledge;
+pub mod skill_uses;
 pub mod skills;
 pub mod studio;
 pub mod sync;
@@ -39,6 +40,7 @@ pub(crate) fn register(registry: &mut Registry) {
     knowledge::register(registry);
     asset::register(registry);
     skills::register(registry);
+    skill_uses::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
@@ -278,7 +280,7 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 26] = [
+    const BUILTIN: [&str; 29] = [
         "asset.check",
         "asset.import",
         "asset.import_by_hand",
@@ -294,9 +296,12 @@ mod tests {
         "skills.inspect",
         "skills.install",
         "skills.list",
+        "skills.read",
         "skills.remove",
+        "skills.report",
         "skills.rollback",
         "skills.update",
+        "skills.use",
         "studio.probe",
         "studio.read",
         "studio.run_tests",
