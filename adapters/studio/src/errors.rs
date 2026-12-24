@@ -647,10 +647,16 @@ pub fn other_view(studio_id: &str, text: &str) -> OperationError {
 pub fn no_view(studio_id: &str, reason: &str, frames: Option<f64>) -> OperationError {
     let message = match reason {
         "not_drawing" => {
-            "Studio isn't drawing its 3D view, so there is nothing to take a picture of: its window may be minimised, or a script tab may be in front. Bring the 3D view to the front and try again."
+            "Studio isn't drawing its 3D view, so there is nothing to take a picture of. Bring the 3D view to the front and try again."
+        }
+        "view_too_small" => {
+            "Studio's 3D view is too small to tell whether its picture shows anything. Make it wider or higher than 360 (the size Studio gives as the camera's ViewportSize) and try again."
         }
         "drawing_unknown" => {
             "Studio didn't let BetterStudio see whether it is drawing its 3D view, so a picture could be an old one."
+        }
+        "camera_in_playtest" => {
+            "During a playtest Studio takes the camera back when BetterStudio moves it, so a picture from another camera only works in Edit mode. Nothing was moved. Leave out `camera` to take the picture as the player sees it, or stop the playtest first."
         }
         "camera_not_kept" => {
             "Studio doesn't keep where the camera was between BetterStudio's calls, so it couldn't be put back if something went wrong. The camera wasn't moved. A picture without `camera` is still possible."
@@ -669,13 +675,23 @@ pub fn no_view(studio_id: &str, reason: &str, frames: Option<f64>) -> OperationE
     if let Some(frames) = frames {
         details["frames"] = json!(frames);
     }
-    let again = reason != "camera_not_kept";
+    let again = !matches!(reason, "camera_not_kept" | "camera_in_playtest");
     error(ErrorCode::CapabilityUnavailable, message, details, again)
+}
+
+/// `error`, with the 3D view's size as Studio reports it in `details.viewport`.
+pub fn with_viewport(mut error: OperationError, width: f64, height: f64) -> OperationError {
+    let details = error.details.get_or_insert_with(|| json!({}));
+    details["viewport"] = json!({ "width": width, "height": height });
+    error
 }
 
 /// A capture that gives no picture to rely on, and why. `text` is Studio's own.
 pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> OperationError {
     let message = match reason {
+        "blank_picture" => {
+            "Studio's picture may show nothing of the 3D view, so it isn't given: more than half of it is exactly one colour, or nearly all of it is one flat colour, leaving out its top right corner, where Studio may draw its view cube. A hidden 3D view looks like that. If a script or another tab is in front of it, or Studio is minimised, bring the 3D view to the front and try again. But it can also be a true picture, such as of a loading screen, a plain menu, a dark room or an empty sky. Then the same picture is refused again: take it once more is in view, such as after the loading screen or with the menu closed, or in Edit mode from another camera, or look at it in Studio itself. If the 3D view is small, make it bigger: only a small part of its picture counts then, so a good one can be refused too."
+        }
         "no_picture" => "Studio answered without a picture.",
         "several_pictures" => {
             "Studio answered with more than one picture, so which one shows the view isn't known."
@@ -684,7 +700,7 @@ pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> Oper
             "The camera moved while the picture was taken, so the picture may not be from the camera asked for. Try again; someone may be moving it in Studio."
         }
         "camera_not_taken" => {
-            "The camera couldn't be moved to where it was asked to be, so no picture was taken. A script in the playtest may be holding it."
+            "The camera couldn't be moved to where it was asked to be, so no picture was taken. Try again; someone may be moving it in Studio."
         }
         "camera_not_back" => "The camera couldn't be put back after the picture.",
         "camera_lost" => {

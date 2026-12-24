@@ -4,18 +4,23 @@
 //!
 //! The answers' shape is `screen_capture`'s as the 0.2 spike saw it (one JPEG, no text). A picture
 //! shows one scene from where the camera starts and another from anywhere else, so a test can tell
-//! which camera it was taken with. Pictures and templates here are made up: no real Studio.
+//! which camera it was taken with. Pictures and templates here are made up, but for two pictures from
+//! real Studio: `hidden` and `real`. Their pixels are Studio's. The files also hold a signed label
+//! that says Claude provided them, added when they were handed over.
 //!
 //! Logs `luau capture <step>`, `camera <x>, <y>, <z>` whenever a camera is somewhere else than
 //! before, and `picture <Edit or Client>`.
 //!
 //! `capture=<what>` (repeatable):
-//! - The picture: `blank`, `truncated`, `garbage` (no picture at all), `bad_base64`, `png`, `none`,
-//!   `two`, `error`.
+//! - The picture: `hidden` (what real Studio 0.751 on macOS gave with a script tab in front: white,
+//!   with only the view cube), `hidden_notice` (made up: dark, with the cube and a
+//!   plugin's notice, as real Studio gave it), `real` (what it gave of the fixture place), `blank`, `truncated`,
+//!   `garbage` (no picture at all), `bad_base64`, `png`, `none`, `two`, `error`.
 //! - The view: `not_drawing`, `frames_unknown` (they can't be counted), `no_camera`, `other_view`
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
 //!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back), `silent_on_back` (`done` doesn't say whether it is),
-//!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one).
+//!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one),
+//!   `small_view` (360 by 300), `narrow_view` (300 by 720), `shrinks` (small once the camera was moved).
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
 //!
@@ -29,6 +34,9 @@ use super::Fake;
 const SCENE: &[u8] = include_bytes!("../fixtures/pictures/scene.jpg");
 const SCENE_PNG: &[u8] = include_bytes!("../fixtures/pictures/scene.png");
 const ELSEWHERE: &[u8] = include_bytes!("../fixtures/pictures/elsewhere.jpg");
+const HIDDEN: &[u8] = include_bytes!("../fixtures/pictures/hidden.jpg");
+const HIDDEN_NOTICE: &[u8] = include_bytes!("../fixtures/pictures/hidden_notice.jpg");
+const REAL: &[u8] = include_bytes!("../fixtures/pictures/real.jpg");
 const BLANK: &[u8] = include_bytes!("../fixtures/pictures/blank.jpg");
 
 /// Where both cameras start: `CFrame:GetComponents()`, looking along -z.
@@ -258,8 +266,13 @@ impl Fake {
                     out["frames"] = json!(frames);
                 }
                 out["camera"] = self.cameras.view(client).clone();
-                let square = self.capture("other_viewport");
-                out["viewport"] = json!([if square { 720 } else { 1280 }, 720]);
+                out["viewport"] = match true {
+                    _ if self.capture("other_viewport") => json!([720, 720]),
+                    _ if self.capture("small_view") => json!([360, 300]),
+                    _ if self.capture("shrinks") && params["again"] == true => json!([360, 300]),
+                    _ if self.capture("narrow_view") => json!([300, 720]),
+                    _ => json!([1280, 720]),
+                };
             }
             "aim" => {
                 let kept = &self.cameras.kept[view];
@@ -333,6 +346,9 @@ impl Fake {
         let home = is_at(&self.cameras.view(client)["cframe"], &json!(HOME));
         let shows = |what: &str| self.capture(what);
         let bytes = match home {
+            _ if shows("hidden") => HIDDEN,
+            _ if shows("hidden_notice") => HIDDEN_NOTICE,
+            _ if shows("real") => REAL,
             _ if shows("blank") => BLANK,
             _ if shows("truncated") => &SCENE[..SCENE.len() / 2],
             _ if shows("garbage") => b"this is no picture".as_slice(),
