@@ -1604,7 +1604,11 @@ fn what_only_a_type_that_can_be_untrue_makes_wrong_is_unsure() {
     assert_eq!(boil.reason, Reason::WrittenType);
     assert_eq!(boil.verdict, Verdict::Unsure);
     // It still says what is wrong if the type is true, and where the name really is.
-    for what in ["Not in Roblox's", "`Kettle:Boil", "only so if the type"] {
+    for what in [
+        "Not in Roblox's",
+        "`Kettle:Boil",
+        "only a mistake if a type",
+    ] {
         assert!(boil.says.contains(what), "{what}: {}", boil.says);
     }
     assert!(
@@ -1644,6 +1648,32 @@ fn what_only_a_type_that_can_be_untrue_makes_wrong_is_unsure() {
         "local g local function f() g:Explode() end local q = ... g = q :: Gadget",
         "local q = ... local all = yard:ListParts() table.insert(all, q :: Thing) \
          for _, a in all do a:Explode() end",
+        "local q = ... local g = (q :: Gadget) :: Thing g:Explode()",
+        "local q = ... local g = yard.Best or q :: Gadget g:Explode()",
+        "local q = ... local all = yard:ListParts() local same = all \
+         table.insert(same, q :: Thing) for _, a in all do a:Explode() end",
+        // A mock in one of several branches, in a list or by way of something else.
+        "local g: Gadget = yard.Best or { Speed = 1 } g.Boil = 1",
+        "local g: Gadget = if yard.Best then { Speed = 1 } else yard.Best g.Boil = 1",
+        "local q = ... local g: Gadget = q and { Speed = 1 } or yard.Best g.Boil = 1",
+        "local q = ... local mock = q or {} local g: Gadget = mock g.Boil = 1",
+        "local q = ... local mock = {} if q then mock = yard.Best end \
+         local g: Gadget = mock g.Boil = 1",
+        "local function f(g: Gadget) g = g or {} g.Boil = 1 end",
+        "local all: { Gadget } = { { Speed = 1 } } for _, g in all do g.Boil = 1 end",
+        "local all = { { Speed = 1 } } for _, g: Gadget in all do g.Boil = 1 end",
+        "local all = { { Speed = 1 } } local g: Gadget = all[1] g.Boil = 1",
+        "local g: Gadget = setmetatable({}, {}) g.Boil = 1",
+        // Of the right kind only in part.
+        "local all: { Gadget } = { yard.Best, yard:Fetch('Kettle') } all[1]:Explode()",
+        // A cast in a list inside a list.
+        "local function f(grid: { { Gadget } }, q) grid[1][1] = q :: Gadget \
+         grid[1][1]:Explode() end",
+        "local function f(grid: { { Gadget } }, q) local row = grid[1] row[1] = q :: Gadget \
+         grid[1][1]:Explode() end",
+        "local function f(grid: { { Gadget } }, q) for _, row in grid do row[1] = q :: Gadget end \
+         grid[1][1]:Explode() end",
+        "local q = ... local all: { Gadget } = { q :: Gadget } all[1]:Explode()",
     ] {
         unsure(script);
     }
@@ -1690,6 +1720,52 @@ fn what_only_a_type_that_can_be_untrue_makes_wrong_is_unsure() {
         (
             "yard.Best.Turned:Connect(function(by: Rocket) by:Explode() end)",
             &["1:50 made_up by:Explode"],
+        ),
+        // A type that is simply true, or says more than the text shows.
+        (
+            "local all: { Gadget } = {} for _, a in all do a:Explode() end",
+            &["1:49 made_up a:Explode"],
+        ),
+        (
+            "local all = {} :: { Gadget } for _, a in all do a:Explode() end",
+            &["1:51 made_up a:Explode"],
+        ),
+        (
+            "local all: { Gadget } = { yard.Best } all[1]:Explode()",
+            &["1:46 made_up all[1]:Explode"],
+        ),
+        (
+            "local t: RBXScriptSignal = yard.Best.Turned t:Conect(print)",
+            &["1:47 made_up t:Conect"],
+        ),
+        (
+            "local t = yard.Best.Turned :: RBXScriptSignal t:Conect(print)",
+            &["1:49 made_up t:Conect"],
+        ),
+        (
+            "type Block = Gadget local b: Block = yard.Best local g: Gadget = b g:Explode()",
+            &["1:70 made_up g:Explode"],
+        ),
+        (
+            "local g: Gadget = yard:FindFirstChild('G') g:Explode()",
+            &["1:46 made_up g:Explode"],
+        ),
+        (
+            "local g: Gadget = yard.Handle g:Explode()",
+            &["1:33 made_up g:Explode", "1:24 maybe_child yard.Handle"],
+        ),
+        (
+            "for _, g: Gadget in yard:ListParts() do g:Explode() end",
+            &["1:43 made_up g:Explode"],
+        ),
+        (
+            "local g: Gadget = yard:FindFirstChild('G') or Thing.new('Gadget') g:Explode()",
+            &["1:69 made_up g:Explode"],
+        ),
+        (
+            "local cur = yard.Best while cur do cur = cur.Holder or cur end \
+             local g: Gadget = cur g:Explode()",
+            &["1:88 made_up g:Explode", "1:46 unknown_type cur.Holder"],
         ),
         // The type itself is a name too.
         ("local q = ... print(q :: Gadgit)", &["1:26 made_up Gadgit"]),
@@ -1768,12 +1844,57 @@ fn the_answer_names_the_first_line_it_did_not_judge() {
         ),
         ("yard.Weather\n\n(1 = 2)", 3, "Nothing from line 1 on"),
         ("yard:Explode()\nlocal x = = 3", 2, "Nothing from there on"),
+        // One word is missing, and the parser leaves the whole statement out.
+        (
+            "yard:Explode()\nif a then\nyard:Go()\nyard:Go()\nelseif b\nyard:Go()\nend",
+            6,
+            "Nothing from line 3 on",
+        ),
+        (
+            "yard:Explode()\nlocal function f(\na,\n1) yard:Go() end",
+            4,
+            "Nothing from line 3 on",
+        ),
     ] {
         let checked = shop.check(script);
         assert_eq!(checked.unread[0].line, line, "{script}");
         assert!(checked.says.contains(from), "{script}: {}", checked.says);
         assert!(!checked.findings.iter().any(|f| f.written == "yard:Go"));
     }
+}
+
+/// What a script does where it can't be read counts for what stands above.
+#[test]
+fn a_variable_can_be_set_in_what_is_left_out() {
+    let shop = Shop::new();
+    let script = "local g = yard.Best\nlocal function f() g:Explode() end\nif a then\n\
+                  g = nil\nelseif b\nf()\nend";
+    let checked = shop.check(script);
+    assert!(checked.says.contains("from line 4 on"), "{}", checked.says);
+    let findings = checked.findings.iter();
+    let mistakes = findings.filter(|found| found.verdict == Verdict::Mistake);
+    assert_eq!(mistakes.count(), 0, "{checked:?}");
+
+    // Nothing at all is read of a script with a row of operators as long as this.
+    let long = format!("yard:Go()\nlocal a = 1{}", " + 1".repeat(1_100));
+    let checked = shop.check(&long);
+    assert!(checked.says.contains("from line 1 on"), "{}", checked.says);
+}
+
+/// A finding that is only unsure because of a type isn't buried under the rest.
+#[test]
+fn what_a_type_makes_wrong_comes_first_of_what_is_unsure() {
+    let shop = Shop::new();
+    let script = "local q = ... q:Go(); (q :: Gadget):Explode() yard.Best:Whirl() yard:Go()";
+    let checked = shop.check(script);
+    let reasons: Vec<Reason> = checked.findings.iter().map(|found| found.reason).collect();
+    let expected = [
+        Reason::MadeUp,
+        Reason::Deprecated,
+        Reason::WrittenType,
+        Reason::UnknownType,
+    ];
+    assert_eq!(reasons, expected);
 }
 
 /// The answer's size, its order, and the rest of it.

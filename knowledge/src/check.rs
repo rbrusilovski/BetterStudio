@@ -238,8 +238,8 @@ pub enum Reason {
     /// Unsure: Roblox's text says that it only works on the client or on the server, and this script
     /// runs on the other side, or nobody knows where.
     MaybeWrongSide,
-    /// Unsure: a mistake if a type that the script writes is true. It is a cast, or the type of a
-    /// variable that gets something else, and nothing else in the text shows that it is true.
+    /// Unsure: a mistake if a type that the script writes is true. It comes from a cast that the text
+    /// doesn't bear out, or from the type of a variable that gets something else.
     WrittenType,
 }
 
@@ -314,7 +314,8 @@ pub struct Checked {
     /// at, and `says` has the line from which nothing was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<Unread>,
-    /// Mistakes first, then what is outdated, then what can't be judged.
+    /// Mistakes first, then what is outdated, then what can't be judged: first of that what a type
+    /// that can be untrue makes wrong.
     pub findings: Vec<Finding>,
     /// The findings that didn't fit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -469,7 +470,12 @@ impl Reference {
                 group.lines.push(line);
             }
         }
-        groups.sort_by_key(|group| (group.first.reason.verdict(), group.first.at));
+        // What is only unsure because of a type can well be a mistake, so it comes before the rest.
+        groups.sort_by_key(|group| {
+            let reason = group.first.reason;
+            let is_rest = reason != Reason::WrittenType;
+            (reason.verdict(), is_rest, group.first.at)
+        });
         Ok((groups, judged.judged, judged.unsure))
     }
 
@@ -487,8 +493,7 @@ impl Reference {
                 why: place.why.into(),
             })
             .collect();
-        let unread_from =
-            (script.unread.first()).map(|place| lines.line(judge::readable_until(text, place.at)));
+        let unread_from = script.judged_until.map(|at| lines.line(at));
         let whole = self.whole_reference()?;
         let link = whole.link.clone();
         let of = groups.len();
@@ -550,10 +555,7 @@ impl Reference {
             ));
             says.push_str(&match from == first.line {
                 true => "Nothing from there on was checked. ".to_string(),
-                false => format!(
-                    "Nothing from line {from} on was checked, because what is there can go on up \
-                     to where it breaks off. "
-                ),
+                false => format!("Nothing from line {from} on was checked. "),
             });
         }
         let uses = |many: usize| match many {
@@ -725,8 +727,9 @@ impl Reference {
         }
         if found.reason == Reason::WrittenType {
             told.says.push_str(
-                " That is only so if the type that the script gives it is true. It comes from a cast \
-                 (`::`), or the variable gets something else, so it can be untrue in code that works.",
+                " That is only a mistake if a type that the script writes is true. It comes from a \
+                 cast (`::`), or a variable gets something else, so it can be untrue in code that \
+                 works.",
             );
         }
         Ok(told)

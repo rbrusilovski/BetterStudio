@@ -19,12 +19,13 @@ use full_moon::ast::luau::{
 };
 use full_moon::ast::punctuated::Punctuated;
 use full_moon::ast::{
-    BinOp, Block, Call, Expression, Field, FunctionArgs, FunctionBody, Index, LastStmt, Parameter,
-    Prefix, Stmt, Suffix, UnOp, Var as Target,
+    Ast, BinOp, Block, Call, Expression, Field, FunctionArgs, FunctionBody, Index, LastStmt,
+    Parameter, Prefix, Stmt, Suffix, UnOp, Var as Target,
 };
 use full_moon::tokenizer::{
     InterpolatedStringKind, Lexer, LexerResult, Symbol, Token, TokenReference, TokenType,
 };
+use full_moon::visitors::Visitor;
 
 /// The most operators in a row that are read. Luau refuses an expression at about as many.
 const MOST_OPERATORS: usize = 1_000;
@@ -77,7 +78,8 @@ pub(super) enum Kind {
     Plain,
     /// `Some` for the text itself; `None` for one with escapes or code in it.
     Text(Option<Span>),
-    Table,
+    /// `{…}`, with the values that have no name.
+    Table(Vec<NodeId>),
     Local {
         var: VarId,
         /// What an `IsA` around it says it is.
@@ -220,6 +222,8 @@ pub(super) struct Script {
     pub returned: Vec<NodeId>,
     /// The first places that couldn't be read.
     pub unread: Vec<Unread>,
+    /// Then the beginning of the line from which nothing is judged.
+    pub judged_until: Option<usize>,
 }
 
 /// Reads `text`, which has no byte order mark any more.
@@ -234,6 +238,7 @@ pub(super) fn read(text: &str) -> std::io::Result<Script> {
                 at: 0,
                 why: "the parser gave up, and doesn't say where",
             }],
+            judged_until: Some(0),
             ..Script::default()
         }))
     })
@@ -250,6 +255,7 @@ fn read_here(text: &str) -> Script {
                 at,
                 why: "there are more operators in a row than Luau itself takes",
             }],
+            judged_until: Some(0),
             ..Script::default()
         };
     }
@@ -289,12 +295,13 @@ fn read_here(text: &str) -> Script {
             .map_or(usize::MAX, |end| fault.at + end + 1);
         unread.push(fault);
     }
-    let after = unread.first().map(|place| place.at);
+    let after = (unread.first()).map(|place| left_out(&text, &tokens, parsed.ast(), place.at));
     let maybe_set = after.map_or_else(HashSet::new, |after| set_after(&text, &tokens, after));
     let mut reader = Reader {
         text: &text,
         script: Script {
             unread,
+            judged_until: after.map(|at| readable_until(&text, at)),
             own_globals: maybe_set.iter().map(|name| name.to_string()).collect(),
             ..Script::default()
         },
@@ -363,6 +370,47 @@ fn too_long(tokens: &[Token]) -> Option<usize> {
         }
     }
     None
+}
+
+/// The first name in `text` that isn't in what the parser made of it, at the latest `at`, where it
+/// gave up. One word missing after an `elseif` makes it leave out the whole `if`, from far above.
+fn left_out(text: &str, tokens: &[Token], ast: &Ast, at: usize) -> usize {
+    struct Starts(HashSet<usize>);
+    impl Visitor for Starts {
+        fn visit_token(&mut self, token: &Token) {
+            self.0.insert(token.start_position().bytes());
+        }
+    }
+    let mut read = Starts(HashSet::new());
+    read.visit_ast(ast);
+    // Only names count: without one there is nothing to judge. Those of attributes are spaces by now.
+    let is_name = |token: &&Token| matches!(token.token_type(), TokenType::Identifier { .. });
+    let mut starts = (tokens.iter().filter(is_name))
+        .map(|token| token.start_position().bytes())
+        .take_while(|start| *start < at)
+        .filter(|start| text.as_bytes().get(*start) != Some(&b' '));
+    match starts.find(|start| !read.0.contains(start)) {
+        Some(start) => start,
+        None if tokens.is_empty() => 0,
+        None => at,
+    }
+}
+
+/// Up to where a script can be judged that can't be read at `at`: the beginning of that line, because
+/// that is all an answer says of the place. A line that begins with a sign can go on with the one
+/// before, such as `(f or g)()`, and then what that one means isn't certain either. Only an
+/// attribute's `@` begins something new.
+fn readable_until(text: &str, at: usize) -> usize {
+    let line_of = |at: usize| text[..at].rfind('\n').map_or(0, |end| end + 1);
+    let mut line = line_of(at);
+    while line > 0
+        && !text[line..]
+            .trim_start_matches([' ', '\t', '\r'])
+            .starts_with(|c: char| c.is_alphabetic() || ['_', '@'].contains(&c))
+    {
+        line = line_of(line - 1);
+    }
+    line
 }
 
 /// The names that get a value somewhere after `after`, where the parser gave up. A variable from
@@ -1099,6 +1147,7 @@ impl<'a> Reader<'a> {
     }
 
     fn table(&mut self, table: &full_moon::ast::TableConstructor) -> NodeId {
+        let mut without_names = Vec::new();
         for field in table.fields() {
             let value = match field {
                 Field::ExpressionKey { key, value, .. } => {
@@ -1115,8 +1164,11 @@ impl<'a> Reader<'a> {
             };
             let id = self.expression(value).id;
             self.script.stored.push(id);
+            if !matches!(field, Field::NameKey { .. }) {
+                without_names.push(id);
+            }
         }
-        self.plain(Kind::Table)
+        self.plain(Kind::Table(without_names))
     }
 
     /// `a.b:c(d)[e]`
