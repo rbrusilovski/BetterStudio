@@ -10,6 +10,7 @@ use betterstudio_protocol::{DurationClass, OperationError};
 
 use super::super::MOST_WAITING;
 use super::*;
+use crate::session::ClientInfo;
 use crate::tools::{STOP_SECONDS, Tool, ToolInfo, ToolRun};
 
 /// How the tool takes a cancel.
@@ -408,17 +409,28 @@ async fn a_cancelled_tool_is_given_up_only_before_it_sends_its_change() {
     run.gives_up(ErrorCode::Cancelled).await;
 }
 
+/// Stops tokio's clock and moves it to when `test.changes`, which is at `gate`, is late. The clock
+/// stands still until the gate opens. In the end it does by itself, so that no test hangs.
+async fn make_late(gate: &Arc<Gate>) {
+    let gate = Arc::clone(gate);
+    std::thread::spawn(move || {
+        std::thread::sleep(TIMEOUT);
+        gate.release();
+    });
+    tokio::time::pause();
+    // A little more, because the clock counts in whole milliseconds.
+    let limit = Duration::from_secs(CHANGES_SECONDS.into());
+    tokio::time::advance(limit + Duration::from_millis(100)).await;
+}
+
 /// The same at its time limit, and no later than that. The test moves the clock itself, so it
-/// doesn't matter how slow the machine is: the clock stands still while a tool is at its gate.
+/// doesn't matter how slow the machine is.
 #[tokio::test]
 async fn a_late_tool_is_given_up_only_before_it_sends_its_change() {
-    let limit = Duration::from_secs(CHANGES_SECONDS.into());
-
     let run = AtItsGate::start(true).await;
     let hello = hello(&run.project, AccessLevel::ReadOnly);
     let mut other = connect(&run.server, &hello).await.unwrap();
-    tokio::time::pause();
-    tokio::time::advance(limit).await;
+    make_late(&run.gate).await;
     // By the time another client has its answer, the daemon has seen that the run is late.
     let info = other.request("project.info", 1, json!({}));
     other.call(&info).await.unwrap();
@@ -426,15 +438,50 @@ async fn a_late_tool_is_given_up_only_before_it_sends_its_change() {
     run.answers_for_itself().await;
 
     let run = AtItsGate::start(false).await;
-    // If it isn't given up, its gate opens in the end, and its own answer fails the test.
-    let gate = Arc::clone(&run.gate);
+    // If it isn't given up, its own answer comes in the end, and fails the test.
+    make_late(&run.gate).await;
+    run.gives_up(ErrorCode::Timeout).await;
+}
+
+/// The dispatcher doesn't answer in its place either, however long it really took.
+#[test]
+fn a_tool_that_sent_its_change_and_ran_past_its_limit_answers_for_itself() {
+    let gate = Arc::new(Gate::default());
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::builtin();
+    registry.add(Changes {
+        gate: Arc::clone(&gate),
+        sends_first: true,
+        sent: Arc::clone(&sent),
+    });
+    let sessions = Arc::new(SessionTable::new());
+    let folder = project_dir(AccessLevel::ReadWrite);
+    let project = Arc::new(Project::open(folder.path()).unwrap());
+    let client = ClientInfo {
+        name: "channel-test".into(),
+        version: "0.0.0".into(),
+    };
+    let session = sessions
+        .open(project, AccessLevel::ReadWrite, vec![], client)
+        .unwrap();
+    let dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP)
+        .with_deadline("test.changes", Duration::ZERO);
+    let request = json!({
+        "envelope_version": 1,
+        "project": session.project_id(),
+        "session": session.id(),
+        "operation": { "name": "test.changes", "version": 1 },
+    });
     std::thread::spawn(move || {
-        std::thread::sleep(TIMEOUT);
+        while gate.state.lock().unwrap().0 == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // More than the 0.5 s that no run is called late for.
+        std::thread::sleep(Duration::from_millis(600));
         gate.release();
     });
-    tokio::time::pause();
-    tokio::time::advance(limit).await;
-    run.gives_up(ErrorCode::Timeout).await;
+    succeeded(&dispatcher.handle(&session, request.to_string().as_bytes()));
+    assert_eq!(*sent.lock().unwrap(), [true]);
 }
 
 /// Whatever a client sends while its tool runs, little of it is kept, and it can't keep the tool
