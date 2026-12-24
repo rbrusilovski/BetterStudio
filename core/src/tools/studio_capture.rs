@@ -77,11 +77,12 @@ impl Tool for StudioCapture {
                           them away right after: the person sees them flash for under a second. Studio \
                           leaves them out of a picture of a shown view and draws them on a hidden \
                           one, so a hidden view is refused, and a black night is given with a warning. \
+                          Any other picture that is one flat colour, or most of which is exactly \
+                          one, is refused too, also a true one of a plain menu or loading screen. \
                           Where a mark can't settle it (on Windows, where this is unproven, in a \
-                          very narrow view, or if it couldn't be drawn), it fails if the picture is \
-                          one flat colour or most of it is exactly one, which can refuse a true \
-                          picture and let through a hidden view with much drawn on it; a warning says \
-                          so. Also fails if the picture can't be opened, if the camera isn't where it \
+                          very narrow view, or if it couldn't be drawn), black is refused as well, \
+                          and a hidden view with much drawn on it can pass; a warning says so. Also \
+                          fails if the picture can't be opened, if the camera isn't where it \
                           was asked to be, or if Studio isn't seen drawing the view. It can't tell \
                           what the picture shows: look at it. That it is new is judged only by \
                           counting the frames Studio draws, which it also does while the view is \
