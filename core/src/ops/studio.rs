@@ -201,7 +201,10 @@ impl Handler for StudioRead {
     ) -> Result<Outcome<ReadOutput>, OperationError> {
         let host = ctx.daemon().studio();
         let agent = ctx.project_session()?.revisions();
-        let (output, warnings) = host.run(host.adapter().read_for(&input, agent))??;
+        let adapter = host.adapter();
+        let read = adapter.read_for(&input, agent);
+        let (output, warnings) =
+            host.run(adapter.read_before_the_daemon_stops(Some(&input.studio_id), read))??;
         Ok(Outcome {
             warnings,
             ..Outcome::output(output)

@@ -778,6 +778,21 @@ impl Drop for Started<'_> {
     }
 }
 
+/// Runs `args` and stops the daemon once Studio's server has been asked for its open Studios `n`
+/// times, which it doesn't answer the last time.
+pub fn stopped_while_listing(n: usize, args: &[&str]) -> Run {
+    let env = Env::with_scenario(&format!("normal,never_answer={n}:list_roblox_studios"));
+    let daemon = Foreground::start(&env);
+    let going = env.start(args);
+    let deadline = Instant::now() + TIMEOUT;
+    while env.fake.count("tools/call list_roblox_studios") < n {
+        assert!(Instant::now() < deadline, "{:#?}", env.fake.lines());
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    daemon.stop();
+    going.end()
+}
+
 /// The fake server's request log, in a temporary folder. Kills every fake it lists that is still
 /// running when dropped.
 pub struct FakeLog {

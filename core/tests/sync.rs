@@ -524,6 +524,32 @@ fn is_written(fx: &Fixture, path: &str) -> bool {
     fx.read(path).starts_with(b"-- changed")
 }
 
+/// A check that Studio doesn't answer when the daemon is asked to stop still reports the files, and
+/// says why Studio's side is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_check_in_a_stopping_daemon_is_answered() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let hung = "normal,never_answer=1:script_read";
+    let mut daemon = daemon(&address, hung, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadOnly).await;
+    let asked = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while log.count("tools/call script_read") == 0 {
+            assert!(Instant::now() < deadline, "{:#?}", log.lines());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stop(&address, &mut daemon, &log).await;
+    };
+    let ((result, output), ()) = tokio::join!(check(&mut c, json!({ "studio_id": STUDIO })), asked);
+    let stderr = daemon.stderr();
+    assert!(!stderr.contains("requests still running"), "{stderr}");
+    assert_eq!(output["files"].as_array().unwrap().len(), 3);
+    let said = |w: &betterstudio_protocol::Warning| w.message.contains("daemon is stopping");
+    assert!(result.warnings.iter().any(said), "{result:#?}");
+}
+
 /// A daemon asked to stop before Studio's copy could be checked writes nothing: a person may have
 /// edited the script there. A Studio that can't be reached otherwise doesn't stop a write (0009
 /// rule 9).

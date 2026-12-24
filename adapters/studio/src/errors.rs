@@ -519,7 +519,7 @@ pub fn tests_cut_short(studio_id: &str) -> OperationError {
     error(
         ErrorCode::CapabilityUnavailable,
         "The BetterStudio daemon is stopping, so it ended the tests before they finished; whether they pass isn't known.",
-        json!({ "reason": "daemon_stopping", "studio_id": studio_id }),
+        json!({ "reason": DAEMON_STOPPING, "studio_id": studio_id }),
         false,
     )
 }
@@ -536,12 +536,31 @@ pub fn tests_not_started(studio_id: &str) -> OperationError {
 pub const DAEMON_STOPPING: &str = "daemon_stopping";
 
 /// The daemon is stopping, so a read of Studio that hadn't been answered was ended.
-pub fn read_cut_short(studio_id: &str) -> OperationError {
+pub fn read_cut_short(studio_id: Option<&str>) -> OperationError {
     error(
         ErrorCode::CapabilityUnavailable,
         "The BetterStudio daemon is stopping, and Studio hadn't answered yet, so it wasn't read.",
         json!({ "reason": DAEMON_STOPPING, "studio_id": studio_id }),
         true,
+    )
+}
+
+/// [`read_cut_short`] for an edit that hadn't been sent.
+pub fn edit_not_sent(studio_id: &str) -> OperationError {
+    OperationError {
+        message: "The BetterStudio daemon is stopping, and Studio wasn't ready for the edit in time, so the edit wasn't sent.".into(),
+        ..read_cut_short(Some(studio_id))
+    }
+}
+
+/// The daemon is stopping, and Studio hadn't answered an edit that may have reached it. The code is
+/// that of any edit Studio didn't answer in time (decision 0010 rule 10).
+pub fn edit_cut_short(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::Timeout,
+        "The BetterStudio daemon is stopping, and Studio hadn't answered the edit, so whether it landed isn't known.",
+        json!({ "reason": DAEMON_STOPPING, "studio_id": studio_id }),
+        false,
     )
 }
 
