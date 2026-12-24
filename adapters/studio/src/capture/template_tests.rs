@@ -6,7 +6,7 @@
 use mlua::{Function, Lua, LuaSerdeExt as _};
 use serde_json::{Value, json};
 
-use super::{Earlier, StepAnswer, code};
+use super::{Earlier, MARK, StepAnswer, code};
 
 /// What the stand-in's clock says at the start, in milliseconds.
 const START: u64 = 1_000_000;
@@ -78,6 +78,23 @@ impl Studio {
         self.step("aim", params)
     }
 
+    /// As a capture looks right before the picture.
+    fn mark(&self, token: &str) -> StepAnswer {
+        self.step(
+            "look",
+            json!({ "token": token, "mark": token, "rows": MARK }),
+        )
+    }
+
+    fn done_marked(&self, token: &str) -> Option<bool> {
+        self.step("done", json!({ "mark": token })).marked
+    }
+
+    /// How many marks are on the view.
+    fn marks(&self) -> usize {
+        self.0.load("return #CoreGui.children").eval().unwrap()
+    }
+
     fn done(&self, token: &str) -> StepAnswer {
         self.step("done", json!({ "token": token }))
     }
@@ -123,6 +140,86 @@ fn a_whole_capture_moves_the_camera_and_puts_it_back() {
     studio.pass(100.0);
     assert_eq!(studio.camera().0, [1.0, 2.0, 3.0]);
     assert_eq!(studio.look("b").earlier, None);
+}
+
+#[test]
+fn the_mark_is_drawn_whole_in_two_corners_and_taken_away() {
+    let studio = Studio::new();
+    studio.look("a");
+    assert_eq!(studio.marks(), 0, "not before it is asked for");
+    assert_eq!(studio.mark("a").no_mark, None);
+    assert_eq!(studio.marks(), 1);
+    // Each square, as x and y in a view of 1280 by 720, and its colour.
+    let said = "local all = {}
+        for _, square in CoreGui.children[1].children do
+            local p, c = square.Position, square.BackgroundColor3
+            assert(square.Size[2] == 24 and square.Size[4] == 24)
+            table.insert(all, { p[1] * 1280 + p[2], p[3] * 720 + p[4], c[1], c[2], c[3] })
+        end
+        return json_encode(all)";
+    let drawn: String = studio.0.load(said).eval().unwrap();
+    let drawn: Vec<[i64; 5]> = serde_json::from_str(&drawn).unwrap();
+    let mut expected = Vec::new();
+    for (left, top) in [(20, 720 - 20 - 48), (20, 20)] {
+        for (row, y) in MARK.iter().zip([top, top + 24]) {
+            for ([r, g, b], x) in row.iter().zip((left..).step_by(24)) {
+                expected.push([x, y, (*r).into(), (*g).into(), (*b).into()]);
+            }
+        }
+    }
+    assert_eq!(drawn, expected);
+    assert_eq!(studio.done_marked("a"), Some(true));
+    assert_eq!(studio.marks(), 0);
+    assert_eq!(studio.done_marked("a"), Some(false), "gone by now");
+}
+
+#[test]
+fn a_mark_that_nobody_takes_away_goes_by_itself_or_with_the_next_look() {
+    let studio = Studio::new();
+    studio.mark("a");
+    studio.pass(9.0);
+    assert_eq!(studio.marks(), 1);
+    studio.pass(2.0);
+    assert_eq!(studio.marks(), 0);
+
+    let studio = Studio::new();
+    studio.set("studio.threads = false");
+    studio.mark("a");
+    studio.pass(60.0);
+    assert_eq!(studio.marks(), 1);
+    studio.look("b");
+    assert_eq!(studio.marks(), 0);
+
+    // The old one's end doesn't take the next one's mark away.
+    let studio = Studio::new();
+    studio.mark("a");
+    studio.pass(8.0);
+    studio.mark("b");
+    studio.pass(4.0);
+    assert_eq!(studio.done_marked("b"), Some(true));
+}
+
+#[test]
+fn a_mark_that_isnt_surely_there_isnt_claimed() {
+    let studio = Studio::new();
+    studio.set("studio.locked = true");
+    let look = studio.mark("a");
+    assert!(look.no_mark.unwrap().contains("CoreGui is locked"));
+    assert_eq!(look.frames, Some(3.0), "the picture can still be taken");
+    assert_eq!(studio.done_marked("a"), Some(false));
+
+    for meddles in [
+        "CoreGui.children[1].Enabled = false",
+        "CoreGui.children[1]:Destroy()",
+        "CoreGui.children[1].children[1]:Destroy()",
+        "CoreGui.children[1]:SetAttribute('Token', 'b')",
+    ] {
+        let studio = Studio::new();
+        studio.mark("a");
+        studio.set(meddles);
+        assert_eq!(studio.done_marked("a"), Some(false), "{meddles}");
+        assert_eq!(studio.marks(), 0, "{meddles}");
+    }
 }
 
 #[test]
@@ -417,4 +514,199 @@ fn a_view_straight_down_has_an_up() {
     });
     let camera = studio.step("aim", params).camera.unwrap().at();
     assert_eq!(camera.direction, [0.0, -1.0, 0.0]);
+}
+
+/// Whether Studio's count rose and fell by exactly the mark. It must never say so of a mark that Studio
+/// didn't draw, whatever the game draws meanwhile.
+#[test]
+fn a_mark_counts_as_drawn_only_if_studios_own_count_shows_it() {
+    let counted = |setup: &str| {
+        let studio = Studio::new();
+        studio.set("studio.edit = false");
+        studio.set(setup);
+        let look = studio.mark("a");
+        let done = studio.step("done", json!({ "mark": "a" }));
+        assert_eq!(done.marked, Some(true), "{setup}");
+        assert_eq!(studio.marks(), 0, "{setup}");
+        (look.counted, done.counted)
+    };
+    let (yes, no) = (Some(true), Some(false));
+    assert_eq!(counted(""), (yes, yes));
+    assert_eq!(counted("studio.drawn = 700"), (yes, yes));
+    assert_eq!(counted("studio.lags = 3"), (yes, yes), "it says so late");
+    assert_eq!(counted("studio.uncounted = true"), (None, None));
+    assert_eq!(counted("studio.coreOff = true"), (no, no));
+    // The game's own interface changes all the time, by as much as the mark could be.
+    for off in [true, false] {
+        for _ in 0..200 {
+            let busy = "studio.drawn = function() return 2 * math.random(0, 116) end";
+            let found = counted(&format!("studio.coreOff = {off}; {busy}"));
+            assert_ne!(found, (yes, yes), "off: {off}");
+        }
+    }
+    // Or once, just as the mark comes or goes: the next number is another one.
+    let once = "studio.coreOff = true
+        local reads = 0
+        studio.drawn = function() reads += 1; return if reads > 1 then 32 + 2 * 50 else 0 end";
+    let both = (0..200).filter(|_| counted(once) == (yes, yes)).count();
+    assert_eq!(both, 0);
+
+    let studio = Studio::new();
+    assert_eq!(studio.mark("a").counted, None, "in Edit");
+    let squares = "return #CoreGui.children[1].children";
+    assert_eq!(studio.0.load(squares).eval::<usize>().unwrap(), 16);
+}
+
+/// Otherwise a game could look like the mark by drawing the same each time.
+#[test]
+fn a_mark_has_another_number_of_squares_each_time() {
+    let studio = Studio::new();
+    studio.set("studio.edit = false");
+    let numbers: std::collections::BTreeSet<usize> = (0..50)
+        .map(|_| {
+            studio.mark("a");
+            let squares = "return #CoreGui.children[1].children";
+            studio.0.load(squares).eval().unwrap()
+        })
+        .collect();
+    assert!(numbers.len() > 20, "{numbers:?}");
+    assert!(numbers.iter().all(|squares| (17..=116).contains(squares)));
+}
+
+/// Too much is safe, too little isn't: what it says is what keeps a hidden view from passing.
+#[test]
+fn how_much_a_playtests_own_interface_covers_is_counted() {
+    let covered = |drawn: &str| {
+        let studio = Studio::new();
+        studio.set("studio.edit = false");
+        studio.set(&format!(
+            "local gui = shows(PlayerGui, 'ScreenGui', 0, 0, 1280, 720)\n{drawn}"
+        ));
+        let before = studio.mark("a").covered;
+        let after = studio.step("done", json!({ "mark": "a" })).covered;
+        assert_eq!(before, after, "{drawn}");
+        before
+    };
+    for (drawn, share) in [
+        ("", 0.0),
+        ("shows(gui, 'Frame', 0, 0, 1280, 720)", 1.0),
+        ("shows(gui, 'Frame', 0, 0, 640, 720)", 0.5),
+        // Twice the same place counts once, and what is off the view doesn't.
+        (
+            "for _ = 1, 3 do shows(gui, 'Frame', -640, 0, 1280, 720) end",
+            0.5,
+        ),
+        (
+            "shows(gui, 'Frame', 0, 0, 1280, 720, { Visible = false })",
+            0.0,
+        ),
+        (
+            "gui.Enabled = false; shows(gui, 'Frame', 0, 0, 1280, 720)",
+            0.0,
+        ),
+        // In something that isn't shown, or in a folder.
+        (
+            "shows(shows(gui, 'Frame', 0, 0, 9, 9, { Visible = false }), 'Frame', 0, 0, 1280, 720)",
+            0.0,
+        ),
+        (
+            "shows(shows(gui, 'Folder', 0, 0, 0, 0), 'Frame', 0, 0, 1280, 720)",
+            1.0,
+        ),
+    ] {
+        assert_eq!(covered(drawn), Some(share), "{drawn}");
+    }
+    // See-through: only what holds other things draws nothing.
+    for (class, also, share) in [
+        ("Frame", "", 0.0),
+        ("TextButton", "", 0.0),
+        ("TextLabel", "Text = 'Shop'", 1.0),
+        ("TextBox", "", 1.0),
+        // It can have its picture from more than one property.
+        ("ImageLabel", "", 1.0),
+        ("ViewportFrame", "", 1.0),
+    ] {
+        let drawn = format!(
+            "shows(gui, '{class}', 0, 0, 1280, 720, {{ BackgroundTransparency = 1, {also} }})"
+        );
+        assert_eq!(covered(&drawn), Some(share), "{drawn}");
+    }
+    // What else draws, also out of its own object: an object of a tenth by a tenth, all see-through.
+    let small = |also: &str, inside: &str| {
+        covered(&format!(
+            "local small = shows(gui, 'TextLabel', 576, 300, 128, 90, {{ BackgroundTransparency = 1, {also} }})
+            {inside}"
+        ))
+    };
+    assert_eq!(small("", ""), Some(0.0));
+    for inside in [
+        "has(small, 'UICorner')",
+        "has(small, 'UIListLayout')",
+        "has(small, 'UISizeConstraint')",
+        "has(small, 'UIScale', { Scale = 4 })",
+        "has(small, 'UIStroke', { Thickness = 9, Enabled = false })",
+        "has(small, 'UIStroke', { Thickness = 9, Transparency = 1 })",
+        "has(small, 'UIShadow', { Enabled = false })",
+        "has(small, 'Path2D', { Visible = false })",
+        "has(small, 'LocalScript')",
+        "shows(PlayerGui, 'BillboardGui', 0, 0, 0, 0)",
+    ] {
+        assert_eq!(small("", inside), Some(0.0), "{inside}");
+    }
+    for (inside, least) in [
+        ("has(small, 'UIStroke', { Thickness = 1 })", 0.01),
+        // As far as 100 more each way, or half the object.
+        ("has(small, 'UIStroke', { Thickness = 100 })", 0.09),
+        (
+            "has(small, 'UIStroke', { Thickness = 1, StrokeSizingMode = 'ScaledSize' })",
+            0.1,
+        ),
+        (
+            "has(small, 'UIStroke', { BorderOffset = { Scale = 0, Offset = 100 } })",
+            0.09,
+        ),
+        (
+            "has(small, 'UIShadow', { BlurRadius = { Scale = 0, Offset = 100 } })",
+            0.09,
+        ),
+        (
+            "has(small, 'UIShadow', { Spread = { X = { Scale = 0, Offset = 0 }, Y = { Scale = 1, Offset = 0 } } })",
+            0.1,
+        ),
+        (
+            "has(small, 'UIShadow', { Offset = { X = { Scale = 0, Offset = -100 }, Y = { Scale = 0, Offset = 0 } } })",
+            0.03,
+        ),
+    ] {
+        let share = small("", inside).unwrap();
+        assert!(share >= least, "{inside}: {share}");
+    }
+    // Text wider than its object, and a border.
+    let text = small("Text = 'Shop', TextBounds = { X = 1400, Y = 20 }", "");
+    assert_eq!(text, Some(1.0));
+    let border = "shows(gui, 'Frame', 600, 300, 9, 9, { BorderSizePixel = 1280 })";
+    assert_eq!(covered(border), Some(1.0));
+    // Nobody can say how far these reach, or whether Studio draws them there.
+    for unknown in [
+        "has(small, 'Path2D')",
+        "has(gui, 'Path2D')",
+        "has(small, 'UINew')",
+        "has(small, 'UIScale', { Scale = 5 })",
+        "has(gui, 'UIScale', { Scale = 5 })",
+        "shows(shows(PlayerGui, 'SurfaceGui', 0, 0, 0, 0), 'Frame', 0, 0, 9, 9)",
+        "shows(shows(PlayerGui, 'BillboardGui', 0, 0, 0, 0), 'Frame', 0, 0, 9, 9)",
+    ] {
+        assert_eq!(small("", unknown), None, "{unknown}");
+    }
+    // Turned, it may reach further. What touches a part of the view counts for all of that part.
+    let turned = "shows(gui, 'Frame', 240, 260, 800, 200, { AbsoluteRotation = 45 })";
+    assert!(covered(turned).unwrap() > 0.6);
+    assert!(covered("shows(gui, 'Frame', 100, 100, 1, 1)").unwrap() > 0.0);
+    // Far too much to read, and nothing to read: nobody can say.
+    let many = "for _ = 1, 20001 do shows(gui, 'Frame', 0, 0, 1, 1) end";
+    assert_eq!(covered(many), None);
+    assert_eq!(covered("gui.children[1] = false"), None);
+
+    let studio = Studio::new();
+    assert_eq!(studio.mark("a").covered, None, "in Edit");
 }

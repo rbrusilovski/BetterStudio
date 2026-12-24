@@ -6,13 +6,15 @@
 //!
 //! 1. Which data model the view shows (`get_studio_state`).
 //! 2. Wait until Studio has drawn the view, and read the camera (the template's `look` step). A
-//!    Studio that draws nothing, or can't say, has maybe only an old picture to give.
+//!    Studio that draws nothing, or can't say, has maybe only an old picture to give. The last look
+//!    before the picture also draws a small mark on the view ([`MARK`]).
 //! 3. If a camera was asked for, move it there (`aim`), and `look` again. Only in Edit: in a playtest
 //!    Studio takes the camera back, so that is refused before step 2. `screen_capture` can take a
 //!    camera itself, but doesn't say whether it did, nor where it leaves the person's.
 //! 4. Take the picture.
-//! 5. Read the camera again, and put it back if it was moved (`done`). This is also done when
-//!    anything from step 3 on failed or was cancelled, in time kept back for it.
+//! 5. Read the camera again, put it back if it was moved, and take the mark away (`done`). This is
+//!    also done when anything failed or was cancelled since the camera was moved or the mark drawn, in
+//!    time kept back for it.
 //! 6. The view must still show the same data model.
 //!
 //! Studio itself keeps where the person's camera was, under a token of this capture. So the camera
@@ -22,8 +24,11 @@
 //! What fails before anything was moved or a picture asked for is a refusal. What fails later isn't
 //! (`toolkit/README.md`, "How a run ends").
 //!
-//! Studio counts frames, and answers with a picture, also while its 3D view is hidden, so the caller
-//! must look at the picture itself ([`Captured::check`]). Studio's and the place's text is
+//! Studio counts frames, and answers with a picture, also while its 3D view is hidden. What tells is
+//! the mark: real Studio leaves it out of a picture of a shown view, and draws it on a hidden one. So
+//! the caller must look at the picture itself ([`Captured::check`]). In a playtest a person can switch
+//! CoreGui off, and the mark with it, so there Studio's own count of what it draws must show the mark
+//! too. Studio's and the place's text is
 //! data: it goes in fields or an error's `details`, never in its `message`.
 
 use std::future::Future;
@@ -34,7 +39,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{ErrorCode, OperationError};
-use betterstudio_toolkit::picture::{self, Picture, Unusable};
+use betterstudio_toolkit::picture::{self, Picture};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -67,6 +72,36 @@ pub const NEAREST: f64 = 0.01;
 /// margins. It doesn't shrink: about 100 by 109 in a view of 296 by 396. On Windows with a scaled screen
 /// its size isn't known, so this is three times that, for a screen scaled to 300%.
 const CUBE: f64 = 360.0;
+
+/// The mark that a capture draws on the view: two rows of four squares, 24 of the view's own units
+/// wide, once at the bottom left and once at the top left. Only its rows are looked for, so a mark
+/// that is partly covered is still found, whatever is beside it. A game that shows these colours in
+/// this order has its pictures refused. To make a hidden view look shown, something must cover or
+/// recolour every row of both.
+const MARK: [[[u8; 3]; 4]; 2] = [
+    [[255, 0, 255], [0, 255, 0], [255, 255, 0], [0, 0, 255]],
+    [[0, 255, 255], [255, 0, 0], [255, 255, 255], [255, 128, 0]],
+];
+
+/// The width of one of the mark's squares, as the template draws it.
+const MARK_SIDE: f64 = 24.0;
+
+/// The least width and height of a view that the mark fits in, with room to spare.
+const MARK_FITS: f64 = 200.0;
+
+/// How wide a square must be in the picture, in pixels, to be found with certainty. Studio may make
+/// the picture smaller than the view.
+const MARK_READS: f64 = 10.0;
+
+/// Whether a picture without the mark is proof that the view was shown. On macOS it was right in 32
+/// of 32 tries (2026-12-23, Studio 0.751). Nobody has tried it on Windows yet, so there a picture
+/// must also pass the rule for a view that couldn't be marked.
+pub const MARK_SETTLES: bool = !cfg!(windows);
+
+/// In a playtest whose mark says nothing, how much of the view the game's own interface may cover, by
+/// the template's count, before a picture is refused. What is left of a hidden view is one exact
+/// colour, and more than half of that is refused as blank. So this must stay under a half.
+const MENU_COVERS: f64 = 0.4;
 
 /// The time kept back to put the camera back, in at most two tries: enough to start a new server if
 /// the old one hangs.
@@ -188,22 +223,74 @@ pub struct Captured {
     pub taken_at: String,
     /// The picture's bytes, as Studio sent them.
     pub picture: Vec<u8>,
+    /// Whether the mark was on the view when the picture was taken, or why nobody can say. The reason
+    /// completes the sentence "BetterStudio's mark can't settle it, because …".
+    pub mark: Result<(), &'static str>,
+    /// Studio's own words for why the mark couldn't be drawn: data.
+    pub no_mark: Option<String>,
+    /// In a playtest: Studio's own count of what it draws rose and fell by exactly the mark, so Studio
+    /// really drew it. False in Edit, where it isn't counted.
+    pub counted: bool,
+    /// How much of the view the playtest's own 2D interface may cover, from 0 to 1. None in Edit, or if
+    /// it couldn't be read.
+    pub covered: Option<f64>,
     /// What the agent should know besides.
     pub warnings: Vec<String>,
 }
 
+/// A picture that [`Captured::check`] accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    /// The picture.
+    pub picture: Picture,
+    /// More than half of it is exactly one colour, or nearly all of it is one flat colour, and that is
+    /// black. It is only given because the mark says that the view was shown.
+    pub plain: bool,
+    /// The mark says that the view was shown. If not, that was judged by the picture alone, and this
+    /// completes the sentence "BetterStudio's mark can't settle it, because …".
+    pub by_mark: Result<(), &'static str>,
+}
+
 impl Captured {
-    /// Opens the picture, and fails if it shows nothing of the 3D view. With a script tab in front,
-    /// real Studio gave a white one with only its view cube, which passed as the view. So the top right
-    /// corner doesn't count: a quarter of the picture, or more where the cube could reach further
-    /// ([`CUBE`]). That goes by the view's size as Studio reports it.
+    /// Opens the picture, and fails if the 3D view was hidden, or if nobody can say that it wasn't.
+    ///
+    /// If the mark is in the picture, the view was hidden, whatever else is drawn on it. If the mark
+    /// was on the view and isn't in the picture, the view was shown, however dark it is
+    /// ([`MARK_SETTLES`]). Otherwise the picture must show something by itself, as follows. So must a
+    /// plain one that isn't black: nobody can see whether Studio really drew the mark, and a hidden
+    /// view is plain grey or white (25, 26, 31 in every one of the trial), while a true night is black.
+    ///
+    /// With a script tab in front, real Studio gave a white one with only its view cube, which passed
+    /// as the view. So the top right corner doesn't count: a quarter of the picture, or more where the
+    /// cube could reach further ([`CUBE`]). That goes by the view's size as Studio reports it.
+    ///
+    /// In a playtest, Cmd+Shift+G switches off everything in CoreGui, and with it the mark: real Studio
+    /// then gave a hidden view under a full-screen menu that looked like a shown one. So in a playtest a
+    /// missing mark counts only if Studio's own count shows that it was drawn. Otherwise a picture is
+    /// refused if the game's own interface could be hiding that there is nothing behind it
+    /// ([`MENU_COVERS`]).
     ///
     /// Plugins and the place can also draw on a hidden view: real Studio gave a dark one with the
     /// cube and a plugin's notice. So a picture of which more than half is exactly one colour shows
     /// nothing either: that one was 93% one colour. This refuses some true pictures, such as a loading
     /// screen or a plain menu, and misses a hidden view of which half or more is drawn over. The
     /// picture alone can't settle those. `toolkit/README.md` has the numbers.
-    pub fn check(&self, studio_id: &str) -> Result<Picture, OperationError> {
+    pub fn check(&self, studio_id: &str) -> Result<Seen, OperationError> {
+        let failed = |reason| {
+            let error = errors::capture_failed(studio_id, reason, None);
+            let error = errors::with_viewport(error, self.viewport.width, self.viewport.height);
+            match self.mode {
+                Mode::Edit => error,
+                Mode::Play => errors::with_playtest(error, self.counted, self.covered),
+            }
+        };
+        let opened = picture::open(&self.picture).map_err(|why| OperationError {
+            message: format!("Studio's picture {why}."),
+            ..errors::capture_failed(studio_id, "unreadable_picture", None)
+        })?;
+        if MARK.iter().any(|row| opened.has_row(row)) {
+            return Err(failed("view_hidden"));
+        }
         let corner = |view: f64| (CUBE / view).max(0.5);
         let (corner_width, corner_height) =
             (corner(self.viewport.width), corner(self.viewport.height));
@@ -211,15 +298,30 @@ impl Captured {
             f64::from(x) < f64::from(width) * (1.0 - corner_width)
                 || f64::from(y) >= f64::from(height) * corner_height
         };
-        picture::check(&self.picture, judged).map_err(|why| match why {
-            Unusable::Blank => {
-                let error = errors::capture_failed(studio_id, "blank_picture", None);
-                errors::with_viewport(error, self.viewport.width, self.viewport.height)
-            }
-            Unusable::Unreadable(why) => OperationError {
-                message: format!("Studio's picture {why}."),
-                ..errors::capture_failed(studio_id, "unreadable_picture", None)
-            },
+        let plain = opened.is_blank(judged);
+        // Of a picture that is too small, only a mark that was found says something.
+        let reads = MARK_SIDE * f64::from(opened.info.width) / self.viewport.width >= MARK_READS;
+        let by_mark = match self.mark {
+            Err(why) => Err(why),
+            Ok(()) if !reads => Err("the picture is much smaller than the view"),
+            Ok(()) if !MARK_SETTLES => Err("nobody has tried it on Windows yet"),
+            Ok(()) if self.mode == Mode::Play && !self.counted => Err(
+                "nothing shows that Studio drew it: Roblox's own interface may be switched off, or \
+                 the game's own changes too fast to tell",
+            ),
+            Ok(()) => Ok(()),
+        };
+        if plain && !(by_mark.is_ok() && opened.is_black()) {
+            return Err(failed("blank_picture"));
+        }
+        let could_hide_it = !self.covered.is_some_and(|share| share < MENU_COVERS);
+        if by_mark.is_err() && self.mode == Mode::Play && could_hide_it {
+            return Err(failed("menu_covers_view"));
+        }
+        Ok(Seen {
+            picture: opened.info,
+            plain,
+            by_mark,
         })
     }
 }
@@ -249,6 +351,19 @@ struct StepAnswer {
     /// `done`: whether the camera is where it was.
     #[serde(default)]
     is_back: Option<bool>,
+    /// `look`: why the mark couldn't be drawn.
+    #[serde(default)]
+    no_mark: Option<String>,
+    /// `done`: whether the mark was still there.
+    #[serde(default)]
+    marked: Option<bool>,
+    /// `look` and `done`, in a playtest: whether Studio's count of what it draws rose, or fell, by
+    /// exactly the mark. Left out if it can't be read.
+    #[serde(default)]
+    counted: Option<bool>,
+    /// `look` and `done`, in a playtest: how much of the view the game's own interface may cover.
+    #[serde(default)]
+    covered: Option<f64>,
 }
 
 /// What became of a camera that an earlier capture moved and never put back itself.
@@ -343,6 +458,8 @@ struct Reached {
     token: String,
     /// The camera may have been moved.
     moved: bool,
+    /// The mark may have been drawn.
+    marked: bool,
     /// A picture was asked for.
     asked: bool,
 }
@@ -383,6 +500,7 @@ impl StudioAdapter {
         let mut reached = Reached {
             token: token(),
             moved: false,
+            marked: false,
             asked: false,
         };
         let shot = Box::pin(self.shoot(request, mode, &mut reached, stopped));
@@ -390,12 +508,16 @@ impl StudioAdapter {
         if !reached.moved && !reached.asked {
             let error = shot.err();
             let error = error.unwrap_or_else(|| errors::capture_stopped(studio_id));
+            // A Studio that doesn't answer takes the mark away by itself.
+            let answers = !matches!(error.code, ErrorCode::NotConnected | ErrorCode::Timeout);
+            if reached.marked && answers {
+                let _ = Box::pin(self.done(studio_id, mode, &reached, stopped)).await;
+            }
             return Err(self.why_not(studio_id, mode, error, stopped).await);
         }
 
-        let token = reached.moved.then_some(reached.token.as_str());
-        let done = Box::pin(self.done(studio_id, mode, token, stopped)).await;
-        let is_back = token.is_none() || done.as_ref().is_ok_and(|done| done.is_back == Some(true));
+        let done = Box::pin(self.done(studio_id, mode, &reached, stopped)).await;
+        let is_back = !reached.moved || done.as_ref().is_ok_and(|done| done.is_back == Some(true));
         let taken = match (shot, done) {
             (Err(error), _) | (_, Err(error)) => Err(error),
             (_, Ok(_)) if !is_back => {
@@ -502,7 +624,18 @@ impl StudioAdapter {
         stopped: &impl Fn() -> bool,
     ) -> Result<Shot, OperationError> {
         let studio_id = request.studio_id.as_str();
-        let look = json!({ "token": reached.token });
+        // Only right before the picture: a person sees it.
+        let token = reached.token.clone();
+        let marked = |mut look: Value| {
+            look["mark"] = json!(token);
+            look["rows"] = json!(MARK);
+            look
+        };
+        let mut look = json!({ "token": reached.token });
+        if request.camera.is_none() {
+            look = marked(look);
+            reached.marked = true;
+        }
         let first = self.seen(studio_id, mode, &look);
         let mut seen = self.or_stopped(stopped, studio_id, first).await?;
         let earlier = seen.earlier;
@@ -513,7 +646,8 @@ impl StudioAdapter {
         if let Some(view) = &request.camera {
             let aim = Box::pin(self.aim(studio_id, mode, view, reached));
             self.or_stopped(stopped, studio_id, aim).await?;
-            let look = json!({ "token": reached.token, "again": true });
+            let look = marked(json!({ "token": reached.token, "again": true }));
+            reached.marked = true;
             let again = self.seen(studio_id, mode, &look);
             seen = self.or_stopped(stopped, studio_id, again).await?;
         }
@@ -589,16 +723,19 @@ impl StudioAdapter {
         answer.map(drop)
     }
 
-    /// Reads the camera after the picture and, with a `token`, puts it back. Asked once more if the
-    /// answer is lost: putting it back twice does nothing the second time.
+    /// Reads the camera after the picture, puts it back if it was moved, and takes the mark away.
+    /// Asked once more if the answer is lost and the camera was moved: putting it back twice does
+    /// nothing the second time.
     async fn done(
         &self,
         studio_id: &str,
         mode: Mode,
-        token: Option<&str>,
+        reached: &Reached,
         stopped: &impl Fn() -> bool,
     ) -> Result<StepAnswer, OperationError> {
-        let params = json!({ "token": token });
+        let of_this = |did: bool| did.then_some(reached.token.as_str());
+        let token = of_this(reached.moved);
+        let params = json!({ "token": token, "mark": of_this(reached.marked) });
         let once = async || {
             let step = self.step(studio_id, mode, "done", params.clone());
             let step = deadline::within(Instant::now() + PUT_BACK / 2, step);
@@ -615,6 +752,10 @@ impl StudioAdapter {
                 // What the camera did at the picture isn't known now.
                 Ok(StepAnswer {
                     camera: None,
+                    // The try whose answer was lost may have taken the mark away.
+                    marked: None,
+                    counted: None,
+                    covered: None,
                     ..again
                 })
             }
@@ -765,8 +906,24 @@ fn taken(
                 .to_string(),
         );
     }
+    let no_mark = shot.look.no_mark;
+    let mark = if no_mark.is_some() {
+        Err("Studio didn't let it be drawn")
+    } else if shot.viewport.iter().any(|side| *side < MARK_FITS) {
+        Err("the 3D view is under 200 wide or high; make it bigger")
+    } else if done.marked != Some(true) {
+        Err("it was gone after the picture, or nobody can say; try again")
+    } else {
+        Ok(())
+    };
+    // At the picture it can have been either.
+    let covered = shot.look.covered.zip(done.covered);
     Ok(Captured {
         picture,
+        mark,
+        no_mark,
+        counted: (shot.look.counted, done.counted) == (Some(true), Some(true)),
+        covered: covered.map(|(before, after)| before.max(after)),
         place: Place {
             name,
             place_id: (place_id > 0).then_some(place_id),
@@ -931,10 +1088,25 @@ mod tests {
     }
 
     #[test]
-    fn the_template_changes_only_the_camera() {
+    fn the_template_changes_only_the_camera_and_its_own_mark() {
         assert!(CAPTURE_LUAU.starts_with("-- betterstudio:capture v1"));
         assert_eq!(CAPTURE_LUAU.matches(PLACEHOLDER).count(), 1);
         assert!(CAPTURE_LUAU.contains(&format!("template = \"{TEMPLATE}\"")));
+        // The mark is made, put in CoreGui and taken away in this part alone.
+        let (before, rest) = CAPTURE_LUAU.split_once("\nlocal MARK = ").unwrap();
+        let (mark, after) = rest.split_once("\nif params.step == \"done\"").unwrap();
+        assert_eq!(mark.matches(".Parent = ").count(), 3);
+        assert_eq!(mark.matches(".Parent").count(), 3);
+        assert!(mark.contains("under.Parent = mark"));
+        assert!(CAPTURE_LUAU.contains("\nlocal MARK = \"BetterStudioCaptureMark\"\n"));
+        assert_eq!(CAPTURE_LUAU.matches("MARK = ").count(), 1);
+        assert!(mark.contains("square.Parent = mark"));
+        assert!(mark.contains("mark.Parent = CoreGui\n"));
+        assert_eq!(mark.matches(":Destroy").count(), 2);
+        assert_eq!(mark.matches("mark:Destroy()").count(), 2);
+        for banned in ["ChangeHistoryService", "SetTag", ".Source", "workspace"] {
+            assert!(!mark.contains(banned), "{banned}");
+        }
         for banned in [
             "ChangeHistoryService",
             "Destroy",
@@ -944,7 +1116,8 @@ mod tests {
             "SetTag",
             ".Source",
         ] {
-            assert!(!CAPTURE_LUAU.contains(banned), "{banned}");
+            assert!(!before.contains(banned), "{banned}");
+            assert!(!after.contains(banned), "{banned}");
         }
     }
 }

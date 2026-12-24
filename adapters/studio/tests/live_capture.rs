@@ -121,6 +121,7 @@ impl Live {
                 said["camera_after"] = json!(shot.camera_after);
                 said["viewport"] = json!(shot.viewport);
                 said["frames"] = json!(shot.frames);
+                said["mark"] = json!([shot.mark, shot.no_mark]);
                 said["taken_at"] = json!(shot.taken_at);
                 said["warnings"] = json!(shot.warnings);
             }
@@ -207,7 +208,7 @@ fn failed_with(taken: &Result<Captured, OperationError>, reasons: &[&str]) -> bo
 
 /// Failed because the 3D view was hidden.
 fn hidden(taken: &Result<Captured, OperationError>) -> bool {
-    failed_with(taken, &["not_drawing", "blank_picture"])
+    failed_with(taken, &["view_hidden", "not_drawing", "blank_picture"])
 }
 
 /// From where the person looks, from two other cameras, and cancelled at five moments: each time the
