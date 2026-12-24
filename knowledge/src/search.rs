@@ -206,7 +206,8 @@ pub struct Position {
 pub struct OurFinding {
     /// What was found.
     pub says: String,
-    /// The Studio build, system and date it was tested on.
+    /// The Studio build, system and date it was tested on, and whether that build is older than the
+    /// one the reference is for.
     pub as_of: String,
     /// What it applies to.
     pub applies_to: String,
@@ -564,6 +565,7 @@ impl Reference {
             left_out: None,
             snapshot: self.used()?,
         };
+        let build = &self.snapshot.manifest().studio_build;
         // The entries of the names go first, and stay.
         let least = LEAST_PASSAGES.max(plan.names.min(MOST_PASSAGES));
         let (mut show, mut room) = (MOST_PASSAGES, USUAL_QUOTE);
@@ -577,7 +579,10 @@ impl Reference {
                     _ => {}
                 }
             }
-            answer.our_findings = measured.iter().map(|finding| finding.shown()).collect();
+            answer.our_findings = measured
+                .iter()
+                .map(|finding| finding.shown(build))
+                .collect();
             let shown = plan.hits.iter().skip(from).take(answer.passages.len());
             let shown: Vec<&Passage> = shown.map(|hit| index.passage(hit.at)).collect();
             let about_it = taking_part(findings, &asked, &measured, &shown);
@@ -893,6 +898,7 @@ impl Reference {
         about_it: &[usize],
         sources: &mut Vec<Source>,
     ) -> Result<Vec<Disagreement>> {
+        let build = &self.snapshot.manifest().studio_build;
         let mut shown = Vec::new();
         for listed in about_it.iter().map(|at| &findings.disagreements[*at]) {
             let mut disagreement = Disagreement {
@@ -904,7 +910,7 @@ impl Reference {
             for position in &listed.positions {
                 match position {
                     Listed::Ours { finding } => {
-                        let shown = findings.get(finding).shown();
+                        let shown = findings.get(finding).shown(build);
                         disagreement.positions.push(Position {
                             whose: "ours".into(),
                             says: shown.says,

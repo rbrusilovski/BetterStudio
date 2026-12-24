@@ -251,6 +251,18 @@ fn script_write(content: &str, revision: &str) -> Case {
 /// A script with a mistake by the made-up reference.
 const WRONG: &str = "local widget: Widgit = make()\n";
 
+/// The made-up snapshot is from January 2026, not from the pinned commits, and nobody checked it.
+/// Every answer must say all three (roadmap 2G, check 6).
+fn says_what_is_wrong(snapshot: &Value) {
+    for (field, value) in [("up_to_date", false), ("checked", false), ("old", true)] {
+        assert_eq!(snapshot[field], value, "{snapshot}");
+    }
+    let warning = snapshot["warning"].as_str().unwrap();
+    for label in ["is out of date", "is unchecked", "is old"] {
+        assert!(warning.contains(label), "{warning}");
+    }
+}
+
 /// Cuts the end off a made-up knowledge snapshot.
 fn damage(place: &Place) {
     let mut entries = std::fs::read_dir(place.root()).unwrap();
@@ -738,6 +750,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         ] {
             let got = sides.compare(&lookup(names), false, status, c).await;
             assert_eq!(got["output"]["answers"][0]["status"], status, "{got}");
+            says_what_is_wrong(&got["output"]["snapshot"]);
             assert_eq!(got["output"]["snapshot"]["studio_build"], "0.1.2.3");
             let mut args = vec!["knowledge", "lookup", "--json"];
             args.extend(names);
@@ -779,6 +792,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             let got = sides.compare(&case, false, args[1], c).await;
             assert_eq!(got["status"], "succeeded", "{got}");
             assert_eq!(got["output"]["status"], status, "{got}");
+            says_what_is_wrong(&got["output"]["snapshot"]);
             let run = env.cli(&["knowledge", args[0], "--json", args[1]]);
             assert_eq!(run.code, 0, "{run:?}");
             assert_eq!(run.json(), got["output"], "{args:?}");
@@ -798,6 +812,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         ] {
             let got = sides.compare(&check(input), false, "a script", c).await;
             assert_eq!(got["status"], "succeeded", "{got}");
+            says_what_is_wrong(&got["output"]["snapshot"]);
             assert_eq!(got["output"]["snapshot"]["studio_build"], "0.1.2.3");
             assert_eq!(got["output"]["findings"][0]["reason"], "made_up", "{got}");
             let file = folder.join("wrong.luau");
