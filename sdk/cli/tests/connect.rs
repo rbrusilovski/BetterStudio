@@ -383,3 +383,32 @@ fn connect_cut_off_between_two_requests_says_the_daemon_may_be_stopping() {
     assert!(!choice.exists());
     drop(daemon);
 }
+
+/// The choice is kept, with the place's name from before, and nobody is left thinking that the
+/// Studio is ready.
+#[test]
+fn connect_to_a_studio_that_doesnt_answer_keeps_the_choice_and_says_so() {
+    let env = Env::with_scenario("normal,playtest=frozen");
+    let _guard = Started::new(&env);
+    let project = project(AccessLevel::ReadWrite);
+    remember(project.path(), STUDIO);
+    let file = project.path().join(".betterstudio").join("studio.json");
+    let mut before = studio_json(project.path());
+    before["place_name"] = "fixture-run-a.rbxlx".into();
+    std::fs::write(&file, before.to_string()).unwrap();
+    let folder = arg(project.path());
+    let mut args = vec!["connect", "--studio", STUDIO, "--project", &folder];
+    let run = env.cli(&args);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("isn't answering"), "{run:?}");
+    assert!(run.stdout.contains("may be frozen"), "{run:?}");
+    args.push("--json");
+    let run = env.cli(&args);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.json()["studios"][0]["state"], "not_answering");
+    let after = studio_json(project.path());
+    assert_eq!(after["studio_id"], STUDIO);
+    assert_eq!(after["place_name"], "fixture-run-a.rbxlx");
+    assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+    env.stop_and_check();
+}

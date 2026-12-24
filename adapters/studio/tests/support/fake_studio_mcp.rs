@@ -148,7 +148,8 @@
 //! (they pressed Play just before it), `silent` (Studio never answers for its list), `frozen`
 //! (the same, and the list doesn't say so: all a run on a frozen Studio showed is that the mode is
 //! missing), `other_silent` (the second of `two_studios` doesn't, with another place open),
-//! `loading` (its place is still opening, as recorded in roadmap 0.2, case B),
+//! `loading` (its place is still opening, as recorded in roadmap 0.2, case B), `other_loading`
+//! (the second's is), `unsaid` (made up: the list leaves out whether the place is on Roblox),
 //! `person_plays` (a person presses Play right after the probe template answered) and
 //! `person_starting` (a person's own start is still going when the start comes), `never_starts`,
 //! `start_hangs` and `start_dies` (Studio carries the start out, but its answer never comes, or
@@ -1212,6 +1213,9 @@ impl Fake {
                 }
                 *studio = silent;
             }
+            if self.playtest("unsaid") {
+                studio.as_object_mut().unwrap().remove("persistedToCloud");
+            }
             if self.playtest("loading") {
                 *studio = json!({ "id": studio["id"], "name": null, "mode": "Unavailable" });
             }
@@ -1222,6 +1226,9 @@ impl Fake {
                 if self.playtest("other_silent") {
                     studios[1] =
                         json!({ "id": STUDIO_ID_2, "name": "MyGame", "responsive": false });
+                }
+                if self.playtest("other_loading") {
+                    studios[1] = json!({ "id": STUDIO_ID_2, "name": null, "mode": "Unavailable" });
                 }
             }
             return (false, listed.to_string());

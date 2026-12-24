@@ -251,15 +251,6 @@ async fn diagnose(folder: &Path) -> DoctorReport {
                 .and_then(|p| p.operations.iter().find(|o| o.operation == d.name.as_str()));
             let readiness = match from_probe {
                 Some(o) => o.clone(),
-                // The probe speaks only for `studio.*`; nothing else reaches a Studio that doesn't
-                // answer either.
-                None if d.needs_editor && probe.as_ref().is_ok_and(nobody_answers) => {
-                    OperationReadiness {
-                        operation: d.name.as_str().into(),
-                        status: Readiness::Unavailable,
-                        reason: Some(BUSY.into()),
-                    }
-                }
                 None if d.needs_editor && probe.is_err() => OperationReadiness {
                     operation: d.name.as_str().into(),
                     status: Readiness::Unavailable,
@@ -274,6 +265,10 @@ async fn diagnose(folder: &Path) -> DoctorReport {
                     },
                     reason: None,
                 },
+            };
+            let readiness = match &probe {
+                Ok(view) if d.needs_editor => in_the_chosen_studio(readiness, view, &choice),
+                _ => readiness,
             };
             if !operations
                 .iter()
@@ -294,14 +289,20 @@ async fn diagnose(folder: &Path) -> DoctorReport {
             })
             .collect();
         checks.push(if unavailable.is_empty() {
-            let no_copy = operations
+            let mut off = operations
                 .iter()
-                .any(|o| o.status == Readiness::Unavailable);
-            let reason = if no_copy {
-                "every operation is ready, except studio.run_tests, which runs only in a copy of \
-                 BetterStudio's own fixture place"
-            } else {
-                "every operation is ready"
+                .filter(|o| o.status == Readiness::Unavailable);
+            let reason = match off.next().map(|o| o.reason.as_deref()) {
+                None => "every operation is ready",
+                Some(Some("not_known")) => {
+                    "every operation is ready, except studio.run_tests, which runs only in a copy \
+                     of BetterStudio's own fixture place: Studio doesn't say whether the open place \
+                     is one"
+                }
+                Some(_) => {
+                    "every operation is ready, except studio.run_tests, which runs only in a copy \
+                     of BetterStudio's own fixture place"
+                }
             };
             check("operations", CheckState::Ok, reason)
         } else {
@@ -357,20 +358,49 @@ async fn diagnose(folder: &Path) -> DoctorReport {
 const BUSY: &str = "busy";
 
 /// What to do about one.
-const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio doctor` again; if Studio \
+pub(crate) const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio doctor` again; if Studio \
                                still doesn't answer, look at its window: it may be frozen";
 
-/// Whether Studio can't be read because no open Studio answers.
-fn nobody_answers(probe: &ProbeView) -> bool {
-    let mut operations = probe.operations.iter();
-    operations.any(|o| o.operation == "studio.read" && o.reason.as_deref() == Some(BUSY))
+/// `readiness` of an operation that needs Studio, for the Studio it would go to: the remembered one,
+/// when it is listed. The probe names none, so it speaks for whichever Studio could do it, and only
+/// for `studio.*`.
+fn in_the_chosen_studio(
+    mut readiness: OperationReadiness,
+    probe: &ProbeView,
+    choice: &Result<Option<StudioChoice>, FrontDoorError>,
+) -> OperationReadiness {
+    // Changed tools are the same for every Studio.
+    if readiness.reason.as_deref() == Some("contract") {
+        return readiness;
+    }
+    let chosen = choice.as_ref().ok().and_then(Option::as_ref);
+    let chosen = chosen.and_then(|c| probe.studios().iter().find(|s| s.studio_id == c.studio_id));
+    let reason = match chosen.map(|s| s.state.as_str()) {
+        Some("not_answering") => BUSY,
+        Some("starting") => "no_studio",
+        // Only a test run is `busy` where a Studio answers: none of those that do has a fixture copy
+        // open, and another one may.
+        Some("ready") if readiness.reason.as_deref() == Some(BUSY) => "not_a_fixture",
+        None if probe
+            .operations
+            .iter()
+            .any(|o| o.operation == "studio.read" && o.reason.as_deref() == Some(BUSY)) =>
+        {
+            BUSY
+        }
+        _ => return readiness,
+    };
+    readiness.status = Readiness::Unavailable;
+    readiness.reason = Some(reason.into());
+    readiness
 }
 
 /// Whether an operation can't run for a reason a person could do something about. A test run that
 /// has no fixture copy open isn't one: in a real game that is how it should be (decision 0013
-/// rule 3).
+/// rule 3). Nor is one where Studio doesn't say whether it has.
 fn needs_something(o: &OperationReadiness) -> bool {
-    o.status == Readiness::Unavailable && o.reason.as_deref() != Some("not_a_fixture")
+    o.status == Readiness::Unavailable
+        && !matches!(o.reason.as_deref(), Some("not_a_fixture" | "not_known"))
 }
 
 /// What to do about the unavailable operations, from their reasons.

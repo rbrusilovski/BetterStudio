@@ -109,6 +109,11 @@ impl StudioInstance {
     /// `fixture-run-<x>.rbxl` or `.rbxlx` (decision 0013 rule 3). Fails closed: a place stored on
     /// Roblox isn't one, whatever its name, and neither is one Studio doesn't say that of.
     pub fn has_fixture_copy_open(&self) -> bool {
+        self.on_roblox == Some(false) && self.is_named_like_a_copy()
+    }
+
+    /// Whether the open place's file is named like a fixture copy.
+    fn is_named_like_a_copy(&self) -> bool {
         let named = |name: &str| {
             let name = name.to_ascii_lowercase();
             let rest = name.strip_prefix(COPY_PREFIX).unwrap_or("");
@@ -117,7 +122,7 @@ impl StudioInstance {
         };
         // Studio names a window opened from a file after it, so the name does if `file` is gone.
         let file = self.file.as_deref().or(self.name.as_deref());
-        self.on_roblox == Some(false) && file.is_some_and(named)
+        file.is_some_and(named)
     }
 }
 
@@ -175,6 +180,9 @@ pub enum UnavailableReason {
     /// while a playtest starts, a place loads or Studio is frozen. For `studio.run_tests` that also
     /// means that nobody can say whether a fixture copy is open.
     Busy,
+    /// A place named like a fixture copy is open, and Studio doesn't say whether it is stored on
+    /// Roblox. So nobody can say whether it is one, and `studio.run_tests` refuses it.
+    NotKnown,
 }
 
 /// One operation's line in the probe.
@@ -223,7 +231,10 @@ impl ProbeReport {
     pub fn add_studio(&mut self, studio: ProbePart<StudioDetails>) {
         let mut operations = self.operations.iter_mut();
         if let Some(tests) = operations.find(|op| op.operation == OPERATIONS[3])
-            && matches!(tests.reason, None | Some(UnavailableReason::Playing))
+            && matches!(
+                tests.reason,
+                None | Some(UnavailableReason::Playing | UnavailableReason::NotKnown)
+            )
             && studio.value.as_ref().is_some_and(|s| !is_fixture_copy(s))
         {
             *tests = status(OPERATIONS[3], Some(UnavailableReason::NotAFixture));
@@ -365,12 +376,13 @@ impl StudioAdapter {
             // The Studios a test run could be asked for: the named one, or every one listed.
             let listed = instances.value.as_deref().unwrap_or_default();
             let asked = |s: &&StudioInstance| studio_id.is_none_or(|id| s.studio_id == id);
-            let (known, unknown): (Vec<&StudioInstance>, Vec<_>) = listed
-                .iter()
-                .filter(asked)
-                .partition(|s| s.state == InstanceState::Ready);
-            let mut copies = known
-                .iter()
+            let in_state = |state| {
+                listed
+                    .iter()
+                    .filter(asked)
+                    .filter(move |s| s.state == state)
+            };
+            let mut copies = in_state(InstanceState::Ready)
                 .filter(|s| s.has_fixture_copy_open())
                 .peekable();
             if instances.value.is_none() {
@@ -378,8 +390,13 @@ impl StudioAdapter {
             } else if copies.peek().is_some() {
                 let in_edit = copies.any(|s| s.mode.as_deref() == Some("Edit"));
                 (!in_edit).then_some(UnavailableReason::Playing)
-            } else if !unknown.is_empty() {
-                // What one of those has open isn't known, so it may be a copy.
+            } else if in_state(InstanceState::Ready)
+                .any(|s| s.on_roblox.is_none() && s.is_named_like_a_copy())
+            {
+                Some(UnavailableReason::NotKnown)
+            } else if in_state(InstanceState::NotAnswering).next().is_some() {
+                // What it has open isn't known, so it may be a copy. One that is still starting has
+                // no place open yet.
                 Some(UnavailableReason::Busy)
             } else {
                 Some(UnavailableReason::NotAFixture)

@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchPlan};
 use betterstudio_adapter_studio::probe::{
     InstanceState, ProbeReport, Readiness, UnavailableReason,
 };
+use betterstudio_adapter_studio::{RunTestsRequest, StudioAdapter};
 use betterstudio_protocol::ErrorCode;
 
 use crate::support::{LogDir, STUDIO, adapter, patient_config};
@@ -133,9 +133,12 @@ async fn a_named_studio_whose_place_is_still_opening_is_busy() {
 async fn one_studio_that_answers_is_enough_unless_only_the_other_may_have_a_copy() {
     let ready = (Readiness::Ready, None);
     let busy = (Readiness::Unavailable, Some(UnavailableReason::Busy));
+    let no_copy = (Readiness::Unavailable, Some(UnavailableReason::NotAFixture));
     for (scenario, tests) in [
         ("normal,two_studios,playtest=other_silent", ready),
         ("not_fixture,two_studios,playtest=other_silent", busy),
+        // Nothing is open there yet, so no fixture copy is.
+        ("not_fixture,two_studios,playtest=other_loading", no_copy),
     ] {
         let log = LogDir::new();
         let a = adapter(scenario, &log);
@@ -144,7 +147,50 @@ async fn one_studio_that_answers_is_enough_unless_only_the_other_may_have_a_copy
         assert_eq!(op(&report, "studio.run_tests"), tests, "{scenario}");
         let states = report.instances.value.unwrap();
         assert_eq!(states[0].state, InstanceState::Ready);
-        assert_eq!(states[1].state, InstanceState::NotAnswering);
+        let loading = scenario.contains("other_loading");
+        let other = match loading {
+            true => InstanceState::Starting,
+            false => InstanceState::NotAnswering,
+        };
+        assert_eq!(states[1].state, other);
+        a.shutdown().await;
+    }
+}
+
+/// Studio leaving out whether a place is stored on Roblox is no answer. Tests are refused there
+/// (decision 0013 rule 3), and the probe says that it isn't known, unless something else settles it.
+#[tokio::test]
+async fn a_place_that_may_be_a_copy_is_not_called_none() {
+    let not = |why| (Readiness::Unavailable, Some(why));
+    for (scenario, unnamed, named) in [
+        (
+            "normal,playtest=unsaid",
+            UnavailableReason::NotKnown,
+            UnavailableReason::NotKnown,
+        ),
+        (
+            "normal,playtest=unsaid,marker=my-game/1",
+            UnavailableReason::NotKnown,
+            UnavailableReason::NotAFixture,
+        ),
+        (
+            "not_fixture,playtest=unsaid",
+            UnavailableReason::NotAFixture,
+            UnavailableReason::NotAFixture,
+        ),
+    ] {
+        let log = LogDir::new();
+        let a = adapter(scenario, &log);
+        let report = a.probe(None).await;
+        assert_eq!(op(&report, "studio.run_tests"), not(unnamed), "{scenario}");
+        assert_eq!(op(&report, "studio.read"), (Readiness::Ready, None));
+        let report = a.probe(Some(STUDIO)).await;
+        assert_eq!(op(&report, "studio.run_tests"), not(named), "{scenario}");
+        let request = RunTestsRequest {
+            studio_id: STUDIO.into(),
+        };
+        let refused = a.refuse_tests_early(&request).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::PermissionDenied, "{scenario}");
         a.shutdown().await;
     }
 }

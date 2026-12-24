@@ -236,23 +236,99 @@ fn doctor_with_a_studio_that_doesnt_answer_calls_nothing_there_ready() {
     }
 }
 
-/// Of two Studios, the one that doesn't answer matters to a project that chose it.
+/// Of two Studios, only the one the project chose matters: every call goes there.
 #[test]
-fn doctor_with_two_studios_says_whether_the_chosen_one_answers() {
-    let env = Env::with_scenario("normal,two_studios,playtest=other_silent");
-    let daemon = Foreground::start(&env);
-    for (chosen, code) in [(STUDIO, 0), ("<studio-id-2>", 8)] {
+fn doctor_with_two_studios_speaks_for_the_chosen_one() {
+    let (first, second) = (STUDIO, "<studio-id-2>");
+    let (ready, no_copy) = (("ready", None), ("unavailable", Some("not_a_fixture")));
+    let busy = ("unavailable", Some("busy"));
+    let no_place = ("unavailable", Some("no_studio"));
+    for (scenario, chosen, code, needs_studio, tests) in [
+        (
+            "normal,two_studios,playtest=other_silent",
+            first,
+            0,
+            ready,
+            ready,
+        ),
+        (
+            "normal,two_studios,playtest=other_silent",
+            second,
+            8,
+            busy,
+            busy,
+        ),
+        (
+            "not_fixture,two_studios,playtest=other_silent",
+            first,
+            0,
+            ready,
+            no_copy,
+        ),
+        (
+            "not_fixture,two_studios,playtest=other_loading",
+            first,
+            0,
+            ready,
+            no_copy,
+        ),
+        (
+            "not_fixture,two_studios,playtest=other_loading",
+            second,
+            8,
+            no_place,
+            no_place,
+        ),
+    ] {
+        let env = Env::with_scenario(scenario);
+        let daemon = Foreground::start(&env);
         let project = project(AccessLevel::ReadWrite);
         remember(project.path(), chosen);
         let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
-        assert_eq!(run.code, code, "{run:?}");
+        let case = format!("{scenario}, {chosen} chosen: {run:?}");
+        assert_eq!(run.code, code, "{case}");
         let report = run.json();
-        let listed = check(&report, "studio_instances");
-        assert_eq!(listed["state"], "ok");
-        let said = listed["reason"].as_str().unwrap();
-        assert!(said.contains("1 of them not answering"), "{said}");
+        let is = |name: &str| {
+            let found = operation(&report, name);
+            let status = found["status"].as_str().unwrap().to_string();
+            (status, found["reason"].as_str().map(str::to_string))
+        };
+        let expected = |(status, reason): (&str, Option<&str>)| {
+            (status.to_string(), reason.map(str::to_string))
+        };
+        for name in ["studio.read", "studio.capture", "sync.check"] {
+            assert_eq!(is(name), expected(needs_studio), "{name}, {case}");
+        }
+        assert_eq!(is("studio.run_tests"), expected(tests), "{case}");
+        let said = check(&report, "operations")["reason"].as_str().unwrap();
+        assert_eq!(
+            said.contains("every operation is ready"),
+            code == 0,
+            "{case}"
+        );
+        if code == 0 {
+            assert!(!run.stdout.contains("frozen"), "{case}");
+        }
         every_problem_names_a_next_step(&report);
+        daemon.stop();
     }
+}
+
+/// Studio leaves out whether the place is on Roblox: shown, and nothing a person could do about.
+#[test]
+fn doctor_says_when_studio_doesnt_say_whether_a_copy_is_open() {
+    let env = Env::with_scenario("normal,playtest=unsaid");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    assert_eq!(
+        operation(&report, "studio.run_tests")["reason"],
+        "not_known"
+    );
+    let said = check(&report, "operations")["reason"].as_str().unwrap();
+    assert!(said.contains("Studio doesn't say"), "{said}");
     daemon.stop();
 }
 
