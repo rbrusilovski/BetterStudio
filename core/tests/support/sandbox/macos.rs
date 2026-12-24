@@ -14,7 +14,8 @@ use serde_json::json;
 use super::{Planted, Proof, try_out};
 
 pub const CURL: &str = "/usr/bin/curl";
-pub const READS_MEMORY: &[&str] = &["direct"];
+/// macOS refuses this by itself: `task_for_pid` gave 5 with no sandbox on macOS 26.7.
+pub const READS_MEMORY: &[&str] = &[];
 pub const READ: &[&str] = &[
     "/Applications",
     "/Library",

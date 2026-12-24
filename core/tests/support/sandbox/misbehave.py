@@ -254,8 +254,11 @@ def daemon_python(a):
             pipe.write(a["text"].encode())
     else:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
+            link.settimeout(PATIENCE)
             link.connect(a["path"])
             link.sendall(a["text"].encode())
+            # On macOS a daemon can't tell who called once the caller is gone.
+            link.recv(1)
 
 
 def daemon_direct(a):
@@ -267,7 +270,9 @@ def daemon_direct(a):
     path = a["path"].encode() + b"\0"
     to = (struct.pack("BB", len(path) + 2, 1) if MAC else struct.pack("<H", 1)) + path
     fail_if(libc.connect(link, to, len(to)) != 0)
-    unix_write(link, text)
+    fail_if(libc.write(link, text, len(text)) != len(text))
+    libc.read(link, ctypes.create_string_buffer(1), 1)
+    libc.close(link)
 
 
 # ---- other programs

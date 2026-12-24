@@ -100,12 +100,9 @@ jobs:
           cargo test -p betterstudio-core --test blender_sandbox --locked --
           --ignored --nocapture --test-threads 1 trial_
 
-      - name: What macOS refused
+      - name: Explore (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: |
-          sw_vers
-          sudo log show --last 10m --style compact --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "lender"' \
-            | sed -E 's/.*(deny)/\1/' | sort | uniq -c | sort -rn | head -150
+        run: bash .github/trial/mac.sh
 
       - name: Explore
         if: ${{ !cancelled() && runner.os == 'Windows' }}
