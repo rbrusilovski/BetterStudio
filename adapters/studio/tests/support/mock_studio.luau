@@ -541,6 +541,8 @@ function AssetService.CreateMeshPartAsync(_, from, options)
 			Size = env.Vector3.new(size[1], size[2], size[3]),
 			CollisionFidelity = options.CollisionFidelity,
 			DoubleSided = false,
+			MeshId = "",
+			TextureID = "",
 		})
 	)
 end
@@ -549,6 +551,7 @@ function AssetService.CreateSurfaceAppearanceAsync(_, maps)
 	assert(next(maps), "at least one map is needed")
 	local props = {}
 	for _, map in { "ColorMap", "NormalMap", "RoughnessMap", "MetalnessMap" } do
+		props[map] = ""
 		if maps[map] and raw(maps[map])[1] ~= Enum.ContentSourceType.Object then
 			error("only live images can be used", 0)
 		end
@@ -769,6 +772,32 @@ function person.other_picture(like)
 	local data = new_image(data_of(like).size)
 	buffer.fill(data.pixels, 0, 77)
 	return content({ Enum.ContentSourceType.Opaque, setmetatable({ _ = data }, {}) })
+end
+-- A part as Studio's own importer leaves it: its mesh and pictures are on Roblox. `count` is its
+-- triangles, or nil if Studio doesn't let them be read. `maps` are the asset IDs of its color, normal,
+-- roughness and metalness pictures.
+function person.imported_part(name, size, count, id, maps)
+	local part = instance(
+		"MeshPart",
+		part_props({
+			Name = name,
+			Size = env.Vector3.new(table.unpack(size)),
+			MeshContent = count and person.other_mesh(count) or content({ Enum.ContentSourceType.Uri }),
+			TextureContent = nothing,
+			CollisionFidelity = Enum.CollisionFidelity.Default,
+			DoubleSided = false,
+			MeshId = id and `rbxassetid://{id}` or "",
+			TextureID = "",
+		})
+	)
+	if next(maps) then
+		local props = {}
+		for i, map in { "ColorMap", "NormalMap", "RoughnessMap", "MetalnessMap" } do
+			props[map] = maps[i] and `rbxassetid://{maps[i]}` or ""
+		end
+		instance("SurfaceAppearance", props).Parent = part
+	end
+	return part
 end
 -- The same picture, with every pixel twice as wide, or twice as high.
 function person.stretched(like, up)

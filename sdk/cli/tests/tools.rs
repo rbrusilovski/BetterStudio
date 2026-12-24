@@ -153,6 +153,7 @@ fn tools_are_listed_and_described_on_both_sides() {
     let tools_only = [
         "asset.check",
         "asset.import",
+        "asset.import_by_hand",
         "mesh.inspect",
         "rig.inspect",
         "studio.capture",

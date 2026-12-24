@@ -605,6 +605,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
             [
                 "asset.check",
                 "asset.import",
+                "asset.import_by_hand",
                 "daemon.operations",
                 "daemon.shutdown",
                 "daemon.status",

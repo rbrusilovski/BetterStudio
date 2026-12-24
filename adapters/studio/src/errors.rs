@@ -413,12 +413,12 @@ pub fn import_refused(
     let (code, message, retriable) = match reason {
         "not_a_fixture" => (
             ErrorCode::PermissionDenied,
-            "BetterStudio builds models only in a copy of its fixture place: a file on this computer named fixture-run-*, with the fixture's marker.".to_string(),
+            "BetterStudio brings models only into a copy of its fixture place: a file on this computer named fixture-run-*, with the fixture's marker.".to_string(),
             false,
         ),
         "not_edit" => (
             ErrorCode::CapabilityUnavailable,
-            "That Studio is in a playtest, or starting or ending one. A model is built only in Edit mode. Try again once the playtest is over.".into(),
+            "That Studio is in a playtest, or starting or ending one. A model is built and looked for only in Edit mode. Try again once the playtest is over.".into(),
             true,
         ),
         "name_taken" => (
@@ -435,6 +435,16 @@ pub fn import_refused(
             ErrorCode::CapabilityUnavailable,
             "Something changed the model while it was being prepared, so it was not added.".into(),
             true,
+        ),
+        "too_many_meshes" => (
+            ErrorCode::InvalidRequest,
+            "This place has too many meshes from Roblox to tell a new one from them. Use a fresh copy of the fixture place.".into(),
+            false,
+        ),
+        "place_closed" => (
+            ErrorCode::InvalidRequest,
+            "The place was closed since the steps for the import were given, or it is another place, so nobody can tell any more what in it is new. If the model was imported, it is on Roblox all the same. Look there first: another import is another upload, and needs a new yes from the person.".into(),
+            false,
         ),
         "recording_unavailable" => (
             ErrorCode::CapabilityUnavailable,

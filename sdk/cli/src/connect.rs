@@ -8,6 +8,7 @@
 //! the chosen Studio (one undo waypoint in it) and remember it in `.betterstudio/studio.json`;
 //! show its operations as ready, unavailable or needing approval.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
@@ -77,6 +78,21 @@ pub(crate) fn ask(question: &str) -> Result<String, FrontDoorError> {
         .read_line(&mut line)
         .map_err(|err| FrontDoorError::local(format!("couldn't read your answer: {err}")))?;
     Ok(line.trim().to_string())
+}
+
+/// Whether a person can see all of a question and answer it. The question goes to the second output, so
+/// that has to be on the screen too.
+pub(crate) fn person_is_here(out: Output) -> bool {
+    can_ask(out) && std::io::stdout().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// Whether the person at the terminal says yes, by typing a number. What they typed or pasted before
+/// they saw the question can't count, so only the question has the number. `question` holds it as
+/// `{number}`.
+pub(crate) fn types_the_number(question: &str) -> Result<bool, FrontDoorError> {
+    let number = 1000 + RandomState::new().build_hasher().finish() % 9000;
+    let answer = ask(&question.replace("{number}", &number.to_string()))?;
+    Ok(answer == number.to_string())
 }
 
 async fn connect(

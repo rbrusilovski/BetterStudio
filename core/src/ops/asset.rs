@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::evidence::EvidenceDraft;
+use crate::ops::by_hand::{ImportByHand, yes::Yeses};
 use crate::project::Project;
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 use crate::tools::{
@@ -37,13 +38,14 @@ pub(crate) fn register(registry: &mut Registry) {
         runs: registry.runs(),
     });
     registry.add_tool(AssetCheck);
+    registry.add_tool(ImportByHand::new(Yeses::in_home()));
 }
 
 /// How long an import may take: the most any tool may. Of it, up to a third may go to waiting for
 /// the Studio's edit turn, and the last 35 s are kept for the add and for reading back.
 const IMPORT_SECONDS: u32 = tools::MOST_SECONDS;
 
-const NEEDS: &[(&str, &str)] = &[(
+pub(super) const NEEDS: &[(&str, &str)] = &[(
     STUDIO,
     "A copy of BetterStudio's fixture place, open in Edit mode.",
 )];
@@ -185,7 +187,8 @@ fn plan(
     Ok((plan, source))
 }
 
-fn unreadable(err: &ReadError) -> OperationError {
+/// Why a model file that was refused was, as an error.
+pub fn unreadable(err: &ReadError) -> OperationError {
     let reason = match err {
         ReadError::Unreadable(_) => "unreadable",
         ReadError::Changed => "file_changed",
@@ -379,7 +382,7 @@ async fn cancelled(stop: &Stop, tool: &str) -> OperationError {
 
 /// Runs a part of a tool's work that changes nothing in the place, until it is done or the run is
 /// cancelled.
-fn until_cancelled<T>(
+pub(super) fn until_cancelled<T>(
     ctx: &Context<'_>,
     tool: &str,
     work: impl Future<Output = Result<T, OperationError>>,

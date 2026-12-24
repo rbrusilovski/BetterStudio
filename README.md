@@ -56,6 +56,7 @@ docs/
   decisions/                             decision records, with a template
   survey/                                Phase 0 findings
   setup.md                               setting up a Windows or macOS machine
+  upload-by-hand.md                      importing a model to keep, and how the yes could be faked
 roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase

@@ -9,6 +9,7 @@
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 pub mod args;
+pub mod asset;
 pub mod blender;
 pub mod connect;
 pub mod daemon;
@@ -31,8 +32,8 @@ use clap::Parser;
 use clap::error::ErrorKind;
 
 use crate::args::{
-    BlenderCommand, Cli, Command, DaemonCommand, EvidenceCommand, KnowledgeCommand, OpCommand,
-    SkillsCommand, SyncCommand, ToolCommand,
+    AssetCommand, BlenderCommand, Cli, Command, DaemonCommand, EvidenceCommand, KnowledgeCommand,
+    OpCommand, SkillsCommand, SyncCommand, ToolCommand,
 };
 use crate::output::Output;
 
@@ -89,6 +90,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Daemon(DaemonCommand::Start) => daemon::start(out).await,
         Command::Daemon(DaemonCommand::Stop) => daemon::stop(out).await,
         Command::Daemon(DaemonCommand::Status) => daemon::status(out).await,
+        Command::Asset(AssetCommand::ApproveUpload(args)) => asset::approve_upload(out, &args),
         Command::Blender(BlenderCommand::Use(args)) => blender::choose(out, &args),
         Command::Op(OpCommand::List) => op::list(out).await,
         Command::Op(OpCommand::Describe(args)) => op::describe(out, args).await,

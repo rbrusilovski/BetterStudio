@@ -343,6 +343,75 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Capped<T> {
     }
 }
 
+/// Whether a `.glb` names anything outside it: a `uri` anywhere in its description, which is how the
+/// format writes every link. [`crate::read_bytes`] follows none and lists only those it comes across,
+/// not one beside a picture's own data or inside an extension. Also true if nobody can tell.
+pub fn has_link(bytes: &[u8]) -> bool {
+    let json = bytes.get(12..).and_then(|rest| chunk(rest).ok());
+    let links = json.and_then(|(_, json, _)| serde_json::from_slice::<Links>(json).ok());
+    links.is_none_or(|links| links.0)
+}
+
+/// Whether there is a `uri` anywhere in a JSON value.
+struct Links(bool);
+
+impl<'de> Deserialize<'de> for Links {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Any;
+
+        impl<'de> Visitor<'de> for Any {
+            type Value = Links;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any value")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Links, A::Error> {
+                let mut found = false;
+                while let Some(key) = map.next_key::<String>()? {
+                    found |= key == "uri";
+                    found |= map.next_value::<Links>()?.0;
+                }
+                Ok(Links(found))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Links, A::Error> {
+                let mut found = false;
+                while let Some(item) = items.next_element::<Links>()? {
+                    found |= item.0;
+                }
+                Ok(Links(found))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Links, E> {
+                Ok(Links(false))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Links, E> {
+                Ok(Links(false))
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Links, E> {
+                Ok(Links(false))
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Links, E> {
+                Ok(Links(false))
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Links, E> {
+                Ok(Links(false))
+            }
+
+            fn visit_unit<E>(self) -> Result<Links, E> {
+                Ok(Links(false))
+            }
+        }
+
+        from.deserialize_any(Any)
+    }
+}
+
 /// Splits the container and reads the description. Returns it with the file's binary part.
 pub(crate) fn open(bytes: &[u8]) -> Result<(Gltf, &[u8]), ReadError> {
     let not_glb = |why: &str| Err(ReadError::NotGlb(why.into()));

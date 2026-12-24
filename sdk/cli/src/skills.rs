@@ -5,8 +5,6 @@
 //! `install --folder` is for a person only, so it is no operation: it runs here, asks on the
 //! terminal, and has no option that answers for them.
 
-use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::IsTerminal;
 use std::path::Path;
 
 use betterstudio_core::ops::skills::{computer, lock_file_refused};
@@ -21,7 +19,7 @@ use serde_json::json;
 use crate::args::{
     SkillsCheckArgs, SkillsInspectArgs, SkillsInstallArgs, SkillsListArgs, SkillsRemoveArgs,
 };
-use crate::connect::ask;
+use crate::connect::{person_is_here, types_the_number};
 use crate::output::Output;
 use crate::{evidence, op, skill_text};
 
@@ -69,9 +67,7 @@ fn install_folder(
     project: Option<&Path>,
     dry_run: bool,
 ) -> Result<(), FrontDoorError> {
-    // The question goes to the second output, so that has to be on the screen too.
-    let on_screen = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
-    if out.json || !std::io::stdin().is_terminal() || !on_screen {
+    if !person_is_here(out) {
         let folder = "betterstudio skills install --folder <folder>";
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
@@ -103,7 +99,9 @@ fn install_folder(
         out.human("\nThis was a dry run: nothing was changed.");
         return Ok(());
     }
-    if !says_yes()? {
+    let question = "# To approve this package on this computer and install it, type {number}.\n\
+                    # Anything else changes nothing: ";
+    if !types_the_number(question)? {
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
             message: "that wasn't the number, so nothing was changed".into(),
@@ -117,18 +115,7 @@ fn install_folder(
     Ok(())
 }
 
-/// Whether the person at the terminal approves. What they typed or pasted before they saw the
-/// question can't count, so the answer is a number that only the question has.
-fn says_yes() -> Result<bool, FrontDoorError> {
-    let number = 1000 + RandomState::new().build_hasher().finish() % 9000;
-    let answer = ask(&format!(
-        "# To approve this package on this computer and install it, type {number}.\n\
-         # Anything else changes nothing: "
-    ))?;
-    Ok(answer == number.to_string())
-}
-
-fn failure(err: OperationError) -> FrontDoorError {
+pub(crate) fn failure(err: OperationError) -> FrontDoorError {
     FrontDoorError {
         code: err.code,
         message: err.message,
