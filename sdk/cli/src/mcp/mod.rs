@@ -39,7 +39,7 @@ use betterstudio_protocol::{AccessLevel, ErrorCode, OperationDescriptor, Operati
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
-    FrontDoorError, Invocation, exit, project_folder, summarize, summarize_for,
+    FrontDoorError, Invocation, asked_descriptor, exit, project_folder, summarize, summarize_for,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -269,7 +269,7 @@ impl Server {
                 Some(json!({ "operations": names })),
             ));
         };
-        let invocation = match self.invocation(&call, &descriptor) {
+        let invocation = match self.invocation(&call, &descriptor, daemon.operations()) {
             Ok(invocation) => invocation,
             Err(err) => return Ok(front_door_error(&err)),
         };
@@ -296,7 +296,8 @@ impl Server {
     fn invocation(
         &self,
         call: &FamilyCall,
-        descriptor: &betterstudio_protocol::OperationDescriptor,
+        descriptor: &OperationDescriptor,
+        all: &[OperationDescriptor],
     ) -> Result<(Invocation, Filled), FrontDoorError> {
         let mut invocation = Invocation::new(
             &call.operation,
@@ -308,12 +309,13 @@ impl Server {
         if invocation.names_studio() {
             return Ok((invocation, Filled::Given));
         }
-        let choice = if studio::fills_studio_id(descriptor) {
+        let taker = asked_descriptor(&invocation, Some(descriptor), all);
+        let choice = if taker.is_some_and(studio::fills_studio_id) {
             studio::read_choice(&self.folder)?
         } else {
             None
         };
-        let filled = studio::fill_studio_id(&mut invocation, Some(descriptor), choice.as_ref());
+        let filled = studio::fill_studio_id(&mut invocation, taker, choice.as_ref());
         Ok((invocation, filled))
     }
 

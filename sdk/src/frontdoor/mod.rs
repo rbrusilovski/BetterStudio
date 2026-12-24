@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use betterstudio_protocol::channel::{Address, ClientName, Hello};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, IdempotencyKey, OperationDescriptor, OperationName, OperationVersion,
-    Request, ResourceRef, Revision, SideEffects,
+    Request, ResourceRef, Revision, SKILLS_RUN, SKILLS_RUN_CHANGE, SideEffects,
 };
 use serde_json::Value;
 
@@ -260,9 +260,39 @@ impl Invocation {
         request
     }
 
-    /// Whether the invocation's input names a `studio_id`.
+    /// Whether the invocation's input names a `studio_id`. For a run of a skill's tool, that is the
+    /// tool's input.
     pub fn names_studio(&self) -> bool {
-        self.input.get("studio_id").is_some()
+        let (_, input) = asked_for(self.operation.as_str(), &self.input);
+        input.get("studio_id").is_some()
+    }
+}
+
+/// What a request asks for in the end, and the input for it: the tool, if it runs one for a skill,
+/// and otherwise the operation itself.
+pub fn asked_for<'a>(operation: &'a str, input: &'a Value) -> (&'a str, &'a Value) {
+    if [SKILLS_RUN, SKILLS_RUN_CHANGE].contains(&operation)
+        && let (Some(Value::String(tool)), Some(input)) = (input.get("tool"), input.get("input"))
+    {
+        return (tool, input);
+    }
+    (operation, input)
+}
+
+/// What describes the operation that `invocation` asks for in the end ([`asked_for`]): `own`, which
+/// describes its operation, or the tool that it runs for a skill, from `all`.
+pub fn asked_descriptor<'a>(
+    invocation: &Invocation,
+    own: Option<&'a OperationDescriptor>,
+    all: &'a [OperationDescriptor],
+) -> Option<&'a OperationDescriptor> {
+    let operation = invocation.operation.as_str();
+    match asked_for(operation, &invocation.input).0 {
+        asked if asked == operation => own,
+        tool => {
+            let tools = all.iter().filter(|d| d.name.as_str() == tool);
+            tools.max_by_key(|d| d.version.get())
+        }
     }
 }
 
@@ -349,16 +379,27 @@ pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Dura
 /// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
 /// family. `studio.run_tests` is `test_run` (decision 0013 rule 6): in `scene_change` it would be
 /// called destructive, which it isn't. `knowledge.*` that only reads is `knowledge`, and `skills.*`
-/// is `skills` or `skills_change` (decision 0019 rule 11). A tool is in `tools`, whatever its name,
-/// if it only reads. `asset.import` changes the place, so it is in `scene_change`; any other tool
-/// that changes something stays out until a family for it is named here.
+/// is `skills` or `skills_change` (decision 0019 rule 11). A tool is in `tools`, whatever its name, if
+/// it only reads. `asset.import` changes the place, so it is in `scene_change`; any other tool that
+/// changes something stays out until a family for it is named here. `skills.run_change` is where the
+/// tools that it runs are: a person who always allows changes of the project's skills hasn't allowed
+/// changes of the place.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
     if descriptor.side_effects.needs_approval() {
         return None;
     }
-    if name == "asset.import" && descriptor.side_effects == SideEffects::ChangesProject {
+    if ["asset.import", SKILLS_RUN_CHANGE].contains(&name)
+        && descriptor.side_effects == SideEffects::ChangesProject
+    {
         return Some("scene_change");
+    }
+    if name.starts_with("skills.") {
+        return Some(if descriptor.side_effects == SideEffects::ReadOnly {
+            "skills"
+        } else {
+            "skills_change"
+        });
     }
     if name.starts_with("knowledge.") {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("knowledge");
@@ -377,13 +418,6 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
-    }
-    if name.starts_with("skills.") {
-        return Some(if descriptor.side_effects == SideEffects::ReadOnly {
-            "skills"
-        } else {
-            "skills_change"
-        });
     }
     if name == "studio.run_tests" {
         return Some("test_run");
@@ -457,6 +491,29 @@ mod tests {
             FrontDoorError::after_sending(&malformed, "studio.set_properties", &input, true),
             FrontDoorError::client(&malformed)
         );
+    }
+
+    #[test]
+    fn a_run_for_a_skill_asks_for_the_tool() {
+        let tool = json!({ "file": "a.glb", "studio_id": "s" });
+        let input = json!({ "use": "u", "tool": "asset.import", "input": tool });
+        for name in ["skills.run", "skills.run_change"] {
+            assert_eq!(asked_for(name, &input), ("asset.import", &tool));
+            assert!(
+                Invocation::new(name, 1, input.clone())
+                    .unwrap()
+                    .names_studio()
+            );
+        }
+        assert_eq!(asked_for("skills.use", &input), ("skills.use", &input));
+        // Without a tool or its input, the daemon refuses it.
+        for input in [
+            json!({ "tool": "asset.import" }),
+            json!({ "input": {} }),
+            json!(1),
+        ] {
+            assert_eq!(asked_for("skills.run", &input), ("skills.run", &input));
+        }
     }
 
     #[test]
@@ -534,6 +591,8 @@ mod tests {
             ("skills.install", ChangesProject, Some("skills_change")),
             ("skills.update", ChangesProject, Some("skills_change")),
             ("skills.rollback", ChangesProject, Some("skills_change")),
+            ("skills.run", ReadOnly, Some("skills")),
+            ("skills.run_change", ChangesProject, Some("scene_change")),
         ];
         for (name, effects, family) in cases {
             assert_eq!(mcp_family(&descriptor(name, effects)), family, "{name}");
@@ -546,6 +605,9 @@ mod tests {
             ("asset.import", ChangesProject, Some("scene_change")),
             ("studio.import", ChangesProject, None),
             ("mesh.upload", External, None),
+            // These have the facts of a tool, for the tool that they run.
+            ("skills.run", ReadOnly, Some("skills")),
+            ("skills.run_change", ChangesProject, Some("scene_change")),
         ] {
             let mut tool = descriptor(name, effects);
             tool.tool = Some(betterstudio_protocol::ToolFacts {

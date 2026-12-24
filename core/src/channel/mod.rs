@@ -440,7 +440,7 @@ impl Inbox {
 
 /// Runs a request that runs a tool, reading the connection meanwhile (decision 0017 rules 5 to 7).
 /// Its result comes at most [`STOP_SECONDS`] after it is asked to stop, and otherwise by its
-/// deadline: if the tool's own work goes on after that, it does so by itself, and its result is
+/// deadline, or by that of the tool it runs for a skill: if the tool's own work goes on after that, it does so by itself, and its result is
 /// dropped. Once a tool starts to send its change it is waited
 /// for, since only it can say what is there now, or that nobody can.
 async fn run_tool<S: AsyncRead + Unpin>(
@@ -455,6 +455,7 @@ async fn run_tool<S: AsyncRead + Unpin>(
     let mut give_up = tokio::time::Instant::now() + call.deadline;
     let mut asked = false;
     let mut may_give_up = true;
+    let gate = call.gate.clone();
     loop {
         if !asked && stop.asked().is_some() {
             asked = true;
@@ -468,6 +469,11 @@ async fn run_tool<S: AsyncRead + Unpin>(
                 may_give_up = call.gate.give_up();
                 if may_give_up {
                     return Ok(dispatcher.given_up(call, stop));
+                }
+            }
+            () = gate.until_started() => {
+                if let Some(tool) = gate.started() {
+                    give_up = give_up.min(tool.give_up_at);
                 }
             }
             () = stopped(daemon_stop), if !asked => stop.ask(DAEMON_STOPPING),
