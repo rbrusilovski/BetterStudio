@@ -278,12 +278,14 @@ async fn a_daemon_told_to_stop_cancels_every_run() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
+/// The time limit of [`Changes`]: more than a slow machine needs to get to its gate.
+const CHANGES_SECONDS: u32 = 60;
+
 /// A tool that changes something, and is deaf to a cancel until its gate opens: once its change is
 /// sent, or before that. It notes whether it could send it.
 struct Changes {
     gate: Arc<Gate>,
     sends_first: bool,
-    limit_seconds: u32,
     sent: Arc<Mutex<Vec<bool>>>,
 }
 
@@ -300,7 +302,7 @@ impl Handler for Changes {
             duration: DurationClass::Seconds,
             cost: "None.",
             needs_editor: false,
-            deadline_seconds: Some(self.limit_seconds),
+            deadline_seconds: Some(CHANGES_SECONDS),
         }
     }
 
@@ -323,21 +325,24 @@ impl Handler for Changes {
     }
 }
 
-/// Once its change is sent, only its own answer says what became of it, so nobody answers in its
-/// place: not when it is cancelled, and not when it is late. Before that it is given up as any tool
-/// is, and then its change is never sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
-    for (sends_first, cancels) in [(true, true), (false, true), (false, false)] {
+/// A client whose `test.changes` is at its gate.
+struct AtItsGate {
+    client: Client,
+    gate: Arc<Gate>,
+    sent: Arc<Mutex<Vec<bool>>>,
+    server: TestServer,
+    project: TempDir,
+    _release: ReleaseOnDrop,
+}
+
+impl AtItsGate {
+    async fn start(sends_first: bool) -> Self {
         let gate = Arc::new(Gate::default());
-        let _release = ReleaseOnDrop(Arc::clone(&gate));
         let sent = Arc::new(Mutex::new(Vec::new()));
         let mut registry = Registry::builtin();
         registry.add(Changes {
             gate: Arc::clone(&gate),
             sends_first,
-            // Only the last run ends by its time limit. The others' is too far off to matter.
-            limit_seconds: if cancels { 60 } else { 1 },
             sent: Arc::clone(&sent),
         });
         let server = TestServer::start_with(registry, ChannelOptions::default()).await;
@@ -346,43 +351,90 @@ async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
             .await
             .unwrap();
         let request = client.request("test.changes", 1, json!({}));
-        let request = serde_json::to_value(request).unwrap();
-        send(&mut client, &[request]).await;
-        // The cancel comes once the tool is at its gate. Sent with the request, it could end the run
-        // before a slow machine got there.
+        send(&mut client, &[serde_json::to_value(request).unwrap()]).await;
         gate.wait_entered().await;
-        if cancels {
-            send(&mut client, &[cancel()]).await;
+        Self {
+            client,
+            _release: ReleaseOnDrop(Arc::clone(&gate)),
+            gate,
+            sent,
+            server,
+            project,
         }
-        if sends_first {
-            let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
-            let early = client.connection().read_result();
-            let early = tokio::time::timeout(most, early).await;
-            assert!(early.is_err(), "it is still at work");
-            gate.release();
-            succeeded(&answer(&mut client).await);
-            assert_eq!(*sent.lock().unwrap(), [true]);
-            continue;
-        }
-        // The gate is still shut, so only giving it up can answer, however long that takes here.
-        let result = client.connection().read_frame_within(TIMEOUT).await;
+    }
+
+    /// Asserts that the run's own answer is the one that comes, once its gate opens.
+    async fn answers_for_itself(mut self) {
+        self.gate.release();
+        succeeded(&answer(&mut self.client).await);
+        assert_eq!(*self.sent.lock().unwrap(), [true]);
+    }
+
+    /// Asserts that the run is given up for `code` while its gate is shut, and that its change isn't
+    /// sent once it opens.
+    async fn gives_up(mut self, code: ErrorCode) {
+        let result = self.client.connection().read_frame_within(TIMEOUT).await;
         let result = String::from_utf8(result.expect("an answer")).unwrap();
         let result = OperationResult::from_json(&result).unwrap();
-        let code = if cancels {
-            ErrorCode::Cancelled
-        } else {
-            ErrorCode::Timeout
-        };
         assert_eq!(first_error(&result), code, "{result:?}");
         assert!(result.errors[0].message.contains("changed nothing"));
-        gate.release();
+        self.gate.release();
         let started = Instant::now();
-        while sent.lock().unwrap().is_empty() {
+        while self.sent.lock().unwrap().is_empty() {
             assert!(started.elapsed() < TIMEOUT, "it never ended");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(*sent.lock().unwrap(), [false], "it must not change it now");
+        assert_eq!(*self.sent.lock().unwrap(), [false], "not any more");
     }
+}
+
+/// Once its change is sent, only its own answer says what became of it, so nobody answers in its
+/// place when it is cancelled. Before that it is given up as any tool is, and then its change is
+/// never sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_tool_is_given_up_only_before_it_sends_its_change() {
+    // The cancel comes once the tool is at its gate. Sent with the request, it could end the run
+    // before a slow machine got there.
+    let mut run = AtItsGate::start(true).await;
+    send(&mut run.client, &[cancel()]).await;
+    let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
+    let early = run.client.connection().read_result();
+    let early = tokio::time::timeout(most, early).await;
+    assert!(early.is_err(), "it is still at work");
+    run.answers_for_itself().await;
+
+    let mut run = AtItsGate::start(false).await;
+    send(&mut run.client, &[cancel()]).await;
+    run.gives_up(ErrorCode::Cancelled).await;
+}
+
+/// The same at its time limit, and no later than that. The test moves the clock itself, so it
+/// doesn't matter how slow the machine is: the clock stands still while a tool is at its gate.
+#[tokio::test]
+async fn a_late_tool_is_given_up_only_before_it_sends_its_change() {
+    let limit = Duration::from_secs(CHANGES_SECONDS.into());
+
+    let run = AtItsGate::start(true).await;
+    let hello = hello(&run.project, AccessLevel::ReadOnly);
+    let mut other = connect(&run.server, &hello).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(limit).await;
+    // By the time another client has its answer, the daemon has seen that the run is late.
+    let info = other.request("project.info", 1, json!({}));
+    other.call(&info).await.unwrap();
+    tokio::time::resume();
+    run.answers_for_itself().await;
+
+    let run = AtItsGate::start(false).await;
+    // If it isn't given up, its gate opens in the end, and its own answer fails the test.
+    let gate = Arc::clone(&run.gate);
+    std::thread::spawn(move || {
+        std::thread::sleep(TIMEOUT);
+        gate.release();
+    });
+    tokio::time::pause();
+    tokio::time::advance(limit).await;
+    run.gives_up(ErrorCode::Timeout).await;
 }
 
 /// Whatever a client sends while its tool runs, little of it is kept, and it can't keep the tool
