@@ -83,7 +83,7 @@ pub(super) fn ask<T: DeserializeOwned>(
             let reason = reason.unwrap_or_default();
             return Err(match reason.as_str().unwrap_or_default() {
                 "too_much_memory" => too_much_memory(err, "reading", LIGHTER),
-                // Nothing in the file is to blame.
+                // These say themselves how it ended, and nothing shows that it was the file's doing.
                 "tools_use_too_much_memory" | "program_killed" => err,
                 "program_missing" | "program_not_started" => {
                     broke("reader_not_started", "couldn't be started".into())
