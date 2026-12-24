@@ -2709,7 +2709,10 @@ mod tests {
             })
             .to_string(),
         );
-        h.send(h.request("evidence.list", json!({})));
+        // An operation stops converting after 2 s, which a slow machine can need for one note.
+        let (state, project) = (h.dispatcher.state(), h.session.project());
+        let settled = crate::evidence::settle_within(state, project, Duration::MAX);
+        assert_eq!(settled, Ok(()));
         let records = h.records();
         assert_eq!(records.len(), 2);
         assert_eq!(started_in(&records[0].record).as_deref(), Some(STARTED));

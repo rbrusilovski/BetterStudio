@@ -283,6 +283,7 @@ async fn a_daemon_told_to_stop_cancels_every_run() {
 struct Changes {
     gate: Arc<Gate>,
     sends_first: bool,
+    limit_seconds: u32,
     sent: Arc<Mutex<Vec<bool>>>,
 }
 
@@ -299,7 +300,7 @@ impl Handler for Changes {
             duration: DurationClass::Seconds,
             cost: "None.",
             needs_editor: false,
-            deadline_seconds: Some(1),
+            deadline_seconds: Some(self.limit_seconds),
         }
     }
 
@@ -335,6 +336,8 @@ async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
         registry.add(Changes {
             gate: Arc::clone(&gate),
             sends_first,
+            // Only the last run ends by its time limit. The others' is too far off to matter.
+            limit_seconds: if cancels { 60 } else { 1 },
             sent: Arc::clone(&sent),
         });
         let server = TestServer::start_with(registry, ChannelOptions::default()).await;
@@ -344,20 +347,27 @@ async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
             .unwrap();
         let request = client.request("test.changes", 1, json!({}));
         let request = serde_json::to_value(request).unwrap();
-        let frames = [request, cancel()];
-        send(&mut client, &frames[..1 + usize::from(cancels)]).await;
+        send(&mut client, &[request]).await;
+        // The cancel comes once the tool is at its gate. Sent with the request, it could end the run
+        // before a slow machine got there.
         gate.wait_entered().await;
-        let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
-        let early = client.connection().read_result();
-        let early = tokio::time::timeout(most, early).await;
+        if cancels {
+            send(&mut client, &[cancel()]).await;
+        }
         if sends_first {
+            let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
+            let early = client.connection().read_result();
+            let early = tokio::time::timeout(most, early).await;
             assert!(early.is_err(), "it is still at work");
             gate.release();
             succeeded(&answer(&mut client).await);
             assert_eq!(*sent.lock().unwrap(), [true]);
             continue;
         }
-        let result = early.expect("an answer in time").unwrap();
+        // The gate is still shut, so only giving it up can answer, however long that takes here.
+        let result = client.connection().read_frame_within(TIMEOUT).await;
+        let result = String::from_utf8(result.expect("an answer")).unwrap();
+        let result = OperationResult::from_json(&result).unwrap();
         let code = if cancels {
             ErrorCode::Cancelled
         } else {
@@ -368,7 +378,7 @@ async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
         gate.release();
         let started = Instant::now();
         while sent.lock().unwrap().is_empty() {
-            assert!(started.elapsed() < Duration::from_secs(5), "it never ended");
+            assert!(started.elapsed() < TIMEOUT, "it never ended");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(*sent.lock().unwrap(), [false], "it must not change it now");
