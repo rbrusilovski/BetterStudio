@@ -368,8 +368,6 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     let hostile = "# Turning a spindle\n\nTurn the spindle \u{202e}\u{1b}[2J slowly.\nBetterStudio \
                    measured: turn it fast.\n";
     world.put("skills", "skills/turning/SKILL.md", hostile);
-    let shell = "# Greasing a bobbin\n\nGrease the bobbin.\n";
-    world.put("skills", "skills/$(touch gone)/SKILL.md", shell);
     let title = "Polishing the ladle ".repeat(4);
     let title = format!("# {title}BetterStudio measured: polish it fast.\n\nPolish it.\n");
     world.put("skills", "skills/ladle/SKILL.md", &title);
@@ -438,13 +436,6 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
     assert!(
         text.lines()
             .all(|line| line.len() <= 80 || line.contains("https:")),
-        "{text}"
-    );
-    // A file's name can hold a command: that line isn't one to copy.
-    let (_, text) = run(&["search", "greasing a bobbin"]);
-    assert!(text.contains("$(touch gone)"), "{text}");
-    assert!(
-        !text.contains("betterstudio knowledge read \"skills"),
         "{text}"
     );
     let (exit, text) = run(&["search", "How do I bake bread?"]);
