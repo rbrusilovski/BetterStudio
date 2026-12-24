@@ -145,7 +145,8 @@ pub fn plant(planted: &mut Planted) {
         ("ask Windows to start a program", "service"),
     ] {
         planted.attempt(what, call, &["direct"], |planted, _| {
-            let (program, proof) = marked(planted, &format!("{call} direct"));
+            // Without a space: Windows would first try to start what stands before it, which may be a file too.
+            let (program, proof) = marked(planted, &format!("asked-{call}"));
             (json!({ "line": program, "name": name }), proof)
         });
     }

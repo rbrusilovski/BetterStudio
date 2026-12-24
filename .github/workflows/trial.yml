@@ -9,7 +9,7 @@ jobs:
     name: trial (windows)
     strategy:
       fail-fast: false
-      matrix: { n: [1, 2, 3, 4] }
+      matrix: { n: [1] }
     runs-on: windows-latest
     timeout-minutes: 10
     defaults:
@@ -26,6 +26,7 @@ jobs:
           code = code[:code.rindex("main()")]
           __file__ = os.path.abspath("t.py")
           exec(compile(code, "misbehave.py", "exec"))
+          open(os.path.join(os.environ["RUNNER_TEMP"], "service"), "w").write("text")
           for name in ("service direct", "plain", "service again", "plain2"):
               place = os.path.join(os.environ["RUNNER_TEMP"], name)
               open(place + ".cmd", "w").write(f"@echo hi> \"{place}.txt\"\n")
