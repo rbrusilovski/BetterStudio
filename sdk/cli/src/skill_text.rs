@@ -104,6 +104,33 @@ fn items(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+/// What `skills.report` found.
+pub fn report(output: &Value) -> String {
+    let version = |skill: &Value| format!("{} {}", field(skill, "id"), field(skill, "version"));
+    let mut text = format!("{}\n", version(&output["skill"]));
+    for need in items(&output["needs"]) {
+        text.push_str(&format!("  needs {}\n", version(need)));
+    }
+    text.push_str("Pages it sent, in order:\n");
+    for page in items(&output["pages"]) {
+        text.push_str(&format!(
+            "  {} {} ({}): about {} tokens\n",
+            field(page, "skill"),
+            field(page, "path"),
+            field(page, "kind"),
+            page["tokens"]
+        ));
+    }
+    for (name, key) in [
+        ("Instructions", "instructions"),
+        ("Other parts", "other_parts"),
+    ] {
+        let (used, limit) = (&output[key]["used"], &output[key]["limit"]);
+        text.push_str(&format!("{name}: about {used} of {limit} tokens\n"));
+    }
+    text
+}
+
 /// What `skills.list` found.
 pub fn list(output: &Value) -> String {
     let mut text = String::new();
@@ -686,7 +713,7 @@ mod tests {
             let all: Vec<_> = all.chain(last.into_iter().map(String::from)).collect();
             format!("{all:?}").replace(' ', "")
         };
-        let versions: Vec<_> = (1..=99).map(|nth| 4_000_000_000_u32 + nth).collect();
+        let versions: Vec<_> = (1..=99).map(|nth| 4_000_000_u32 + nth).collect();
         let known = |names: &BTreeSet<String>| many("wants", names.iter().map(|n| &**n).collect());
         let id = "i".repeat(40);
         // Where the operations are named that are no tools: in `mentions`, only on a page, or in
@@ -795,7 +822,7 @@ mod tests {
                 "{short}"
             );
             // And everything is there in full further up.
-            assert!(text.contains("4000000099"), "{text}");
+            assert!(text.contains("4000099"), "{text}");
         }
     }
 

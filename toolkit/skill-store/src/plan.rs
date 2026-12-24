@@ -26,6 +26,8 @@ pub(crate) struct Planner<'a> {
     waiting: &'a OwnChanges,
     shelf: &'a Shelf,
     operations: &'a [OperationDescriptor],
+    /// The skill of `project` that is only about to be installed.
+    new: Option<&'a SkillId>,
     /// Why nothing at all can be added.
     closed: Option<String>,
     /// What the packages were refused for by themselves.
@@ -64,7 +66,7 @@ pub(crate) struct Aim<'a> {
     pub needs: Vec<&'a NeededSkill>,
     /// Whether that skill comes last, in a command of its own.
     pub last: bool,
-    /// What the project has of it until then.
+    /// What the project has of it until then, if it is there already.
     pub before: Option<Here<'a>>,
 }
 
@@ -75,13 +77,14 @@ struct Draft<'a> {
 }
 
 impl<'a> Planner<'a> {
-    /// `project` holds the skills that plans are for, also one that isn't installed yet. `closed` is
-    /// why nothing can be added to it, if that is so.
+    /// `project` holds the skills that plans are for, also `new`, which isn't installed yet. `closed`
+    /// is why nothing can be added to it, if that is so.
     pub fn new(
         project: &View<'a>,
         waiting: &'a OwnChanges,
         shelf: &'a Shelf,
         operations: &'a [OperationDescriptor],
+        new: Option<&SkillId>,
         closed: Option<String>,
     ) -> Self {
         let needs = project.keys().map(|id| 1 + needs_of(id, project).len());
@@ -91,10 +94,20 @@ impl<'a> Planner<'a> {
             waiting,
             shelf,
             operations,
+            new: new
+                .and_then(|id| project.get_key_value(id))
+                .map(|(id, _)| *id),
             closed,
             checked: BTreeMap::new(),
             left: MOST_WORK,
         }
+    }
+
+    /// What is there when the first command runs.
+    fn now(&self) -> View<'a> {
+        let mut now = self.project.clone();
+        self.new.map(|id| now.remove(id));
+        now
     }
 
     /// What the project has of a skill.
@@ -204,10 +217,7 @@ impl<'a> Planner<'a> {
 
     /// The draft's new skills in an order in which the command would install each.
     fn steps(&mut self, goal: Goal<'a>, draft: &Draft<'a>) -> Result<Plan<'a>, String> {
-        let mut now = self.project.clone();
-        if goal.new {
-            now.remove(goal.id);
-        }
+        let mut now = self.now();
         let ids: Vec<_> = draft.put.keys().copied().collect();
         let needs = |id: &SkillId| {
             let needs = fit::links(id, &draft.view, false);
@@ -365,12 +375,9 @@ impl<'a> Planner<'a> {
 
     /// The draft's changes in an order in which each command would go through.
     fn in_steps(&mut self, aim: &Aim<'a>, draft: &Draft<'a>) -> Result<Vec<Step<'a>>, String> {
-        let mut now = self.project.clone();
-        if let (Some(id), true) = (aim.skill, aim.last) {
-            match aim.before {
-                Some(here) => now.insert(id, here),
-                None => now.remove(id),
-            };
+        let mut now = self.now();
+        if let (Some(id), Some(here)) = (aim.skill, aim.before) {
+            now.insert(id, here);
         }
         let packages = draft.put.values().copied();
         let (update, install): (Vec<_>, Vec<_>) =
