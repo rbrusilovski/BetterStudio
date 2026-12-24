@@ -1,6 +1,6 @@
 # 2I: what a sandbox around Blender does, tried on real Blender
 
-Stage 2I, pull request 1. The proposal is in [0020](../../decisions/0020-blender-sandbox.md); this page has the evidence.
+Stage 2I. The decision is [0020](../../decisions/0020-blender-sandbox.md); this page has the evidence. Most of it is from pull request 1, which tried both systems. "Switched on for macOS" is from pull request 3.
 
 **Short answer: both systems have a sandbox that stopped everything we tried outside Blender's own folder, and it needs no install and no administrator.** Files gave the same answers in it. Some things stay open in both, listed below. This is from GitHub's computers. The two that matter most, Rik's Mac and Tay's PC, haven't been tried.
 
@@ -38,7 +38,7 @@ The same file attempts run in Blender's own folder, where they have to **work** 
 
 ## macOS
 
-[`macos.sb`](../../../core/tests/support/sandbox/macos.sb) is the whole profile, with a reason for each line. All but the first three rows were tried by taking the line out:
+[`macos.sb`](../../../toolkit/src/blender/sandbox/macos.sb) is the whole profile, with a reason for each line. In pull request 1, all but the first three rows were tried by taking the line out:
 
 | What Blender may do | Without it |
 |---|---|
@@ -64,6 +64,7 @@ Blender asks for much more, such as services of macOS, and does without.
 
 The class names of a real Mac's graphics processor in the profile are a guess until Rik's Mac has run it.
 
+@@MAC@@
 ## Windows
 
 Two kinds of AppContainer were tried. The **less privileged** one is proposed. In the trial it has two capabilities, may start no program and gets a window station of its own, which is what holds desktops.
@@ -109,7 +110,7 @@ In `C:\Windows` that includes System32 and some logs. In Program Files it is nea
 
 ## Not covered
 
-A killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. They belong to pull requests 3 and 4 or to the two people's computers.
+In pull request 1: a killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. Pull request 3 did all but the last two on macOS. The rest belongs to pull request 4 or to the two people's computers.
 
 **A link in the run's folder goes past both sandboxes,** because BetterStudio reads the result from outside. That was so when this was tried. Since pull request 2 BetterStudio follows no link there.
 
