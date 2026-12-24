@@ -92,7 +92,14 @@ jobs:
           done <<< "$BLENDERS"
           cat blenders
 
+      - name: Explore (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          bash .github/trial/mac.sh "/Applications/Blender 5.2.app"
+          exit 1
+
       - name: Build the tests
+        if: ${{ success() && runner.os == 'macOS' }}
         run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
 
       - name: mesh.inspect
@@ -145,8 +152,3 @@ jobs:
           Get-Content "$dir\out.txt"
           exit $ran.ExitCode
 
-      - name: Explore (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: |
-          bash .github/trial/mac.sh "/Applications/Blender 5.2.app"
-          bash .github/trial/mac.sh "/Applications/Blender 5.3.app"
