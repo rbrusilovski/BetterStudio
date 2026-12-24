@@ -20,7 +20,8 @@
 //!   project's `.betterstudio/answers/`.
 //!
 //! A tool that only reads files can also give an earlier answer again while nothing it came from has
-//! changed (`reuse.rs`), and one that needs Blender finds it with `blender.rs`.
+//! changed (`reuse.rs`), and one that needs Blender finds it with `blender.rs` and runs it with
+//! `ToolRun::blender`, in the system's sandbox if there is one.
 //!
 //! Every [`Tool`] is `read_only`: it changes nothing in the project or the place, so a read-only
 //! session can run it. An operation that changes something reports its changes as any other
@@ -52,10 +53,12 @@ use std::time::{Duration, Instant};
 
 use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{
-    DurationClass, ErrorCode, OperationError, OperationName, ProjectId, SideEffects,
-    TOOL_ANSWER_BYTES, ToolFact, ToolFacts, ToolLimits, Warning,
+    DurationClass, ErrorCode, OperationError, OperationName, OperationResult, ProjectId,
+    SideEffects, TOOL_ANSWER_BYTES, ToolFact, ToolFacts, ToolLimits, Warning,
 };
-use betterstudio_toolkit::process::{self, Ended, Limits, Over, STOP_TIME, Stop};
+use betterstudio_toolkit::blender::Script;
+use betterstudio_toolkit::blender::sandbox::{Checked, NotStarted, SandboxLabel};
+use betterstudio_toolkit::process::{self, Ended, Finished, Limits, Over, STOP_TIME, Stop};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -67,6 +70,7 @@ pub(crate) use answer::{fit, fits, save};
 pub(crate) use input::parse;
 pub use reader::read_if_asked;
 
+use self::blender::Found;
 use crate::paths::ScopedPath;
 use crate::registry::{Context, Handler, OperationInfo, Outcome};
 
@@ -313,25 +317,119 @@ impl ToolRun<'_> {
         memory_bytes: u64,
         stdout_bytes: usize,
     ) -> Result<ProgramOutput, OperationError> {
-        let limits = Limits {
+        let limits = self.limits(memory_bytes, stdout_bytes);
+        let finished = process::run_until(command, limits, self.ctx.stop)
+            .map_err(|err| not_started(self.info.name, &err))?;
+        self.ended(finished, memory_bytes)
+    }
+
+    /// Runs `script` in Blender: the one way for a tool to give Blender a file. It is held to the limits
+    /// of [`ToolRun::program`], and to the system's sandbox if there is one. Gives what the answer has to
+    /// say of that. An error gets it by itself, in `details.sandbox`, and so does the warning that there
+    /// is none.
+    ///
+    /// Besides the errors of [`ToolRun::program`], it is `capability_unavailable` (`sandbox_not_started`)
+    /// if this system has a sandbox that can't be started: then Blender isn't either. It is `internal` if
+    /// something got through the sandbox (`sandbox_open`) or nothing shows that it held
+    /// (`sandbox_not_confirmed`). Either can be the file's doing, except when the check from inside got
+    /// through: that ends Blender before it opens the file. The message says which.
+    fn blender(&self, blender: &Found, script: &Script) -> Result<SandboxLabel, OperationError> {
+        let name = self.info.name;
+        let limits = self.limits(PROGRAM_MEMORY, PROGRAM_OUTPUT_BYTES);
+        // The channel may answer in this run's place before Blender has ended.
+        let until_checked = match blender.sandbox.label() {
+            SandboxLabel::ON => SandboxLabel::NOT_CONFIRMED,
+            none => none,
+        };
+        self.ctx.gate.label(Some(until_checked));
+        let ran = script.run(&blender.program, blender.sandbox, limits, self.ctx.stop);
+        let ran = ran.map_err(|err| {
+            self.ctx.gate.label(None);
+            match err {
+                NotStarted::Program(err) => not_started(name, &err),
+                NotStarted::Sandbox { why, fix } => failure(
+                    ErrorCode::CapabilityUnavailable,
+                    format!(
+                        "Blender wasn't started, because the sandbox that keeps it away from the rest \
+                         of this computer couldn't be: {why}. {fix}"
+                    ),
+                    json!({ "reason": "sandbox_not_started" }),
+                ),
+            }
+        })?;
+        self.ctx.gate.label(Some(ran.sandbox));
+        let ended = self.ended(ran.finished, PROGRAM_MEMORY);
+        if ran.sandbox != SandboxLabel::NOT_CONFIRMED {
+            return ended.map(|_| ran.sandbox);
+        }
+        if let Some(Checked::GotThrough {
+            what,
+            before_the_file,
+        }) = ran.checked
+        {
+            let when = if before_the_file {
+                "So Blender was ended before it opened any file"
+            } else {
+                "That was seen only after Blender had ended, so the file may have done it. Nothing of this \
+                 run is used. If the file is from a stranger, don't open it"
+            };
+            let mut err = failure(
+                ErrorCode::Internal,
+                format!(
+                    "the sandbox around Blender doesn't hold on this computer: what ran in it could {}. \
+                     {when}. Running it again won't help. Tell the person: BetterStudio needs a fix, \
+                     perhaps because the system was updated",
+                    what.join(" and ")
+                ),
+                json!({ "reason": "sandbox_open", "got_through": what }),
+            );
+            err.details.as_mut().expect("it has some")["all_gone"] = json!(self.all_gone.get());
+            return Err(err);
+        }
+        let mut details = match ended {
+            // That can be why the check said nothing.
+            Err(err) if ended_early(&err) => return Err(err),
+            // So can this, but it can also be the file's doing.
+            Err(mut err) if err.retriable => {
+                err.message += ". Nothing shows that the sandbox around Blender held. If the file is from a \
+                                stranger, don't open it, and don't try again with it";
+                return Err(err);
+            }
+            // Its message can hold Blender's own words.
+            Err(err) => err.details.unwrap_or_default(),
+            Ok(_) => json!({}),
+        };
+        details["reason"] = json!("sandbox_not_confirmed");
+        Err(failure(
+            ErrorCode::Internal,
+            "nothing shows that the sandbox around Blender held, so nothing of this run is used. The sandbox \
+             may keep something from Blender that it needs, or the file may have broken Blender. If the file \
+             is from a stranger, don't open it. If this happens with other files too, tell the person: \
+             BetterStudio may need a fix for this Blender or this system".into(),
+            details,
+        ))
+    }
+
+    /// Says that the answer comes from a run of Blender with this label, though Blender isn't run now.
+    fn is_from_blender(&self, sandbox: SandboxLabel) {
+        self.ctx.gate.label(Some(sandbox));
+    }
+
+    fn limits(&self, memory_bytes: u64, stdout_bytes: usize) -> Limits {
+        Limits {
             ends: self.ends,
             stdout_bytes,
             memory_bytes: Some(memory_bytes),
-        };
+        }
+    }
+
+    /// What a program that ran within `memory_bytes` said, or the error of how it ended.
+    fn ended(
+        &self,
+        finished: Finished,
+        memory_bytes: u64,
+    ) -> Result<ProgramOutput, OperationError> {
         let name = self.info.name;
-        let finished = process::run_until(command, limits, self.ctx.stop).map_err(|err| {
-            let missing = err.kind() == std::io::ErrorKind::NotFound;
-            let (code, reason) = if missing {
-                (ErrorCode::CapabilityUnavailable, "program_missing")
-            } else {
-                (ErrorCode::Internal, "program_not_started")
-            };
-            failure(
-                code,
-                format!("the program {name} needs couldn't be started: {err}"),
-                json!({ "reason": reason }),
-            )
-        })?;
         // What an earlier program of this run left behind counts too.
         let all_gone = self.all_gone.get() && finished.all_gone;
         self.all_gone.set(all_gone);
@@ -351,7 +449,7 @@ impl ToolRun<'_> {
                 stdout: finished.stdout,
                 stderr: finished.stderr,
             }),
-            Ended::Exited(status) if let Some(how) = process::ended_from_outside(status) => {
+            Ended::Exited(status) if let Some(how) = process::ended_by_a_signal(status) => {
                 Err(OperationError {
                     retriable: true,
                     ..broke("program_killed", how.into())
@@ -414,6 +512,21 @@ impl ToolRun<'_> {
     }
 }
 
+/// The error of a program that never ran.
+fn not_started(name: &str, err: &std::io::Error) -> OperationError {
+    let missing = err.kind() == std::io::ErrorKind::NotFound;
+    let (code, reason) = if missing {
+        (ErrorCode::CapabilityUnavailable, "program_missing")
+    } else {
+        (ErrorCode::Internal, "program_not_started")
+    };
+    failure(
+        code,
+        format!("the program {name} needs couldn't be started: {err}"),
+        json!({ "reason": reason }),
+    )
+}
+
 /// The limit a program went over, with what to say of it, if it would be no better if it ran alone.
 fn too_much_even_alone(over: Over, own: u64, shared: u64) -> Option<(u64, &'static str)> {
     match over {
@@ -422,6 +535,11 @@ fn too_much_even_alone(over: Over, own: u64, shared: u64) -> Option<(u64, &'stat
         Over::Shared => None,
     }
 }
+
+/// What is said beside whatever came from a Blender without a sandbox.
+const NO_SANDBOX: &str = "Blender ran without a sandbox, because BetterStudio has none for this system. A \
+     .blend file made to break Blender could have reached this person's files and the network. Be careful \
+     with files from strangers.";
 
 const NOT_SEEN_GONE: &str =
     "; the computer didn't confirm in time that everything it started is gone";
@@ -444,6 +562,16 @@ fn last(text: &str, most: usize) -> String {
 /// tool was doing.
 fn ended_early(err: &OperationError) -> bool {
     matches!(err.code, ErrorCode::Timeout | ErrorCode::Cancelled)
+}
+
+/// Whether [`ToolRun::blender`] failed because of the sandbox, and so has said all there is to say.
+fn is_about_the_sandbox(err: &OperationError) -> bool {
+    let reason = err.details.as_ref().map(|details| &details["reason"]);
+    let reason = reason.and_then(Value::as_str).unwrap_or_default();
+    matches!(
+        reason,
+        "sandbox_not_started" | "sandbox_open" | "sandbox_not_confirmed"
+    )
 }
 
 /// The error of a run whose own work reached the time limit.
@@ -651,6 +779,8 @@ pub(crate) fn check_file(
 /// place, as for any tool, and the change is then never sent. From then on only the run itself can
 /// say what is there, or that nobody can, so the channel waits for it.
 ///
+/// It also holds what the run's errors say of Blender's sandbox, whoever gives them.
+///
 /// A run for a skill passes it too, once the tool has ended: its answer is there, and nothing may
 /// take its place. It also says here which tool it runs, whose limit and name the channel then uses.
 #[derive(Debug, Clone, Default)]
@@ -661,6 +791,7 @@ struct Gated {
     side: OnceLock<GateSide>,
     tool: OnceLock<StartedTool>,
     started: Notify,
+    sandbox: Mutex<Option<SandboxLabel>>,
 }
 
 /// A tool that another operation runs as its own work.
@@ -690,6 +821,45 @@ impl ChangeGate {
     /// Whether the run may be given up: not once its change was sent.
     pub(crate) fn give_up(&self) -> bool {
         *self.0.side.get_or_init(|| GateSide::GivenUp) == GateSide::GivenUp
+    }
+
+    /// Notes what is true of the Blender this run started on a file, or `None` if it didn't start.
+    pub(crate) fn label(&self, sandbox: Option<SandboxLabel>) {
+        *self
+            .0
+            .sandbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = sandbox;
+    }
+
+    fn sandbox(&self) -> Option<SandboxLabel> {
+        *self
+            .0
+            .sandbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds `details.sandbox` to the errors of a run in which Blender was started on a file, and the
+    /// warning if it had no sandbox: whoever gives an error in the run's place knows of neither.
+    pub(crate) fn label_errors(&self, result: &mut OperationResult) {
+        let Some(sandbox) = self.sandbox() else {
+            return;
+        };
+        for error in &mut result.errors {
+            // A tool's details are always an object.
+            let details = error.details.get_or_insert_with(|| json!({}));
+            if let Some(details) = details.as_object_mut() {
+                details.insert("sandbox".into(), json!(sandbox));
+            }
+        }
+        let warns = warning(NO_SANDBOX);
+        if !result.errors.is_empty()
+            && sandbox == SandboxLabel::NOT_ON_THIS_SYSTEM
+            && !result.warnings.contains(&warns)
+        {
+            result.warnings.insert(0, warns);
+        }
     }
 
     /// Says that a tool starts now. A run starts one at most.
@@ -913,6 +1083,9 @@ impl<T: Tool> Handler for ToolHandler<T> {
             let project_id = ctx.project_session()?.project_id();
             let _place = self.runs.take(project_id, ends, ctx.stop)?;
             let answer = crate::deadline::within(ends, || self.tool.run(&run, input));
+            if ctx.gate.sandbox() == Some(SandboxLabel::NOT_ON_THIS_SYSTEM) {
+                run.warn_first(NO_SANDBOX);
+            }
             if !run.all_gone.get() {
                 run.warn_first(
                     "A program this tool ran, or one it started, may still be running: the \

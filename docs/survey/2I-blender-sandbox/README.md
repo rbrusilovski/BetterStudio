@@ -9,7 +9,7 @@ Stage 2I, pull request 1. The proposal is in [0020](../../decisions/0020-blender
 | Without a sandbox, every attempt works | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | In the proposed sandbox, every attempt is stopped | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | Three fixtures give the same answers | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| At most 1 second longer | **PASS**, at most 0.4 | **PASS**, at most 0.5, but once 1.2 | NOT RUN | NOT RUN |
+| At most 1 second longer | **PASS**, at most 0.6 | **PASS**, at most 0.5, but once 1.2 | NOT RUN | NOT RUN |
 | Leaves nothing | nothing to leave | **PASS** | NOT RUN | NOT RUN |
 | An ordinary account | NOT RUN (an administrator) | **PASS**, with 5.3.0 only | NOT RUN | NOT RUN |
 
@@ -111,7 +111,7 @@ In `C:\Windows` that includes System32 and some logs. In Program Files it is nea
 
 A killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. They belong to pull requests 3 and 4 or to the two people's computers.
 
-**A link in the run's folder goes past both sandboxes,** because BetterStudio reads the result from outside. Pull request 2 closes that, and no sandbox is switched on before it.
+**A link in the run's folder goes past both sandboxes,** because BetterStudio reads the result from outside. That was so when this was tried. Since pull request 2 BetterStudio follows no link there.
 
 ## Where it ran
 
