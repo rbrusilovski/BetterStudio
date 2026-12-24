@@ -37,7 +37,14 @@ pub fn answer<T: Serialize>(
     read: impl FnOnce(&Place) -> Result<T, Refused>,
     text: impl FnOnce(&T) -> String,
 ) -> u8 {
-    let refused = |refused| match refused {
+    let place = Place::of_this_user().map_err(Refused::Snapshot);
+    let found = place.and_then(|place| read(&place));
+    show_or_fail(out, found.map_err(why), text)
+}
+
+/// A refusal as the command line gives it.
+pub fn why(refused: Refused) -> FrontDoorError {
+    match refused {
         Refused::Query(message) => FrontDoorError::invalid(message),
         // As the operation says it, so that both can be read the same way.
         Refused::Snapshot(err) => {
@@ -49,9 +56,16 @@ pub fn answer<T: Serialize>(
                 details: Some(json!({ "reason": reason })),
             }
         }
-    };
-    let place = Place::of_this_user().map_err(Refused::Snapshot);
-    match place.and_then(|place| read(&place)).map_err(refused) {
+    }
+}
+
+/// Shows what was found, or why there is nothing, and gives the exit code.
+pub fn show_or_fail<T: Serialize>(
+    out: Output,
+    found: Result<T, FrontDoorError>,
+    text: impl FnOnce(&T) -> String,
+) -> u8 {
+    match found {
         Ok(found) if out.json => out.json(&found),
         Ok(found) => out.human(&text(&found)),
         Err(err) => return out.fail(&err),

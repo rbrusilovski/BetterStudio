@@ -168,6 +168,7 @@ fn tools_are_listed_and_described_on_both_sides() {
         "asset.check",
         "asset.import",
         "asset.import_by_hand",
+        "knowledge.check",
         "mesh.inspect",
         "rig.inspect",
         "studio.capture",

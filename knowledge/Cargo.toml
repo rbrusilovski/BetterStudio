@@ -11,14 +11,21 @@ publish.workspace = true
 betterstudio-protocol = { path = "../sdk/protocol" }
 # How many tokens an answer costs, counted as skills count theirs (decision 0019 rule 8).
 betterstudio-skill-package = { path = "../toolkit/skill-package" }
+# Runs `check` in a program of its own, under its limits.
+betterstudio-toolkit = { path = "../toolkit" }
 # Reads the gzip around GitHub's source archives. Pure Rust (miniz_oxide). MIT OR Apache-2.0.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Reads a Luau script for `check`, without running it. Rust only, and it stops at deep nesting by
+# itself. It doesn't build without `serde`. Used as published, never changed. MPL-2.0.
+full_moon = { version = "3.2", default-features = false, features = ["luau", "serde"] }
 # The snapshot is one SQLite file (spec §16): the same pinned crate the evidence store uses.
 rusqlite.workspace = true
 # The schemas of `lookup`'s input and answer, which the core's registry generates.
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The folder that `check` puts its private copy of a script in.
+tempfile.workspace = true
 # Reads the tar inside. Only read entry by entry into memory: nothing is ever unpacked to disk.
 # MIT OR Apache-2.0.
 tar = { version = "0.4", default-features = false }
@@ -33,7 +40,6 @@ yaml-rust2 = { version = "0.13", default-features = false }
 betterstudio-roblox-answers = { path = "../benchmarks/roblox-answers" }
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-knowledge = { path = ".", features = ["test-support"] }
-tempfile.workspace = true
 
 [features]
 # Test-only: made-up sources and a made-up download, for this crate's tests and the CLI's.

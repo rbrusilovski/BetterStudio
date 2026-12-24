@@ -11,6 +11,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 pub mod args;
 pub mod asset;
 pub mod blender;
+pub mod check;
 pub mod connect;
 pub mod daemon;
 pub mod doctor;
@@ -80,6 +81,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Knowledge(KnowledgeCommand::Lookup(args)) => lookup::run(out, args),
         Command::Knowledge(KnowledgeCommand::Search(args)) => search::search(out, args),
         Command::Knowledge(KnowledgeCommand::Read(args)) => search::read(out, args),
+        Command::Knowledge(KnowledgeCommand::Check(args)) => check::run(out, &args),
         Command::Knowledge(KnowledgeCommand::Status) => knowledge::status(out),
         Command::Knowledge(KnowledgeCommand::Leaks(args)) => knowledge::leaks(out, &args),
         Command::Knowledge(KnowledgeCommand::Fetch(args)) => knowledge::fetch(out, &args),

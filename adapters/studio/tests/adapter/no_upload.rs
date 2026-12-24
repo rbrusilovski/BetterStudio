@@ -80,7 +80,7 @@ const NOT_IN_RUST: [&str; 12] = [
 
 /// Where the workspace's code starts a program, at how many places, and what for: a program could
 /// upload too.
-const STARTS_PROGRAMS: [(&str, usize, &str); 13] = [
+const STARTS_PROGRAMS: [(&str, usize, &str); 14] = [
     ("adapters/filesystem/src/git.rs", 1, "Git"),
     (
         "adapters/studio/src/connection/mod.rs",
@@ -99,6 +99,11 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 13] = [
         "BetterStudio itself, to read a `.blend` file",
     ),
     ("core/src/tools/test_tool.rs", 1, "a tool only tests have"),
+    (
+        "knowledge/src/check/apart.rs",
+        1,
+        "BetterStudio itself, to check a script",
+    ),
     ("knowledge/src/download.rs", 1, DOWNLOADS),
     ("sdk/cli/src/daemon.rs", 1, "BetterStudio's own daemon"),
     (
