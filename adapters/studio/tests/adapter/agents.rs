@@ -17,7 +17,7 @@ use betterstudio_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::support::{LogDir, STUDIO, adapter, world_config};
+use crate::support::{LogDir, STUDIO, adapter, patient_config, world_config};
 
 const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
@@ -483,7 +483,7 @@ async fn agents_an_instance_that_moved_can_be_edited_where_it_is_now() {
     // through: BetterStudio knows an instance by where it was last found.
     const RENAMED: &str = "Workspace.FixtureLab.Renamed";
     let log = LogDir::new();
-    let a = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let a = StudioAdapter::new(patient_config("normal", &log));
     let one = AgentRevisions::new();
     let before = read(&a, &one).await;
     // The fake keeps its world in a file, so the rename is made there while no server runs.
@@ -789,7 +789,7 @@ async fn agents_an_edits_readback_whose_server_goes_away_is_made_again() {
     // readback, too. The edit looks once more, on a new one, and is verified after all.
     let log = LogDir::new();
     // Calls 1 and 2: the read. 3: the edit's check. 4: its template. 5: its readback.
-    let config = world_config("normal,die_on_call=5", &log, Duration::from_secs(5));
+    let config = patient_config("normal,die_on_call=5", &log);
     let a = StudioAdapter::new(config);
     let one = AgentRevisions::new();
     read(&a, &one).await;

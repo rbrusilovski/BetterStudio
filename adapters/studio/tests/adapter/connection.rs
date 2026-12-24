@@ -11,7 +11,7 @@ use betterstudio_adapter_studio::test_support::{self, call, cut_next_call, linge
 use betterstudio_protocol::ErrorCode;
 use serde_json::Map;
 
-use crate::support::{LogDir, adapter, fake_args, fake_bin};
+use crate::support::{LogDir, adapter_with_timeout, fake_args, fake_bin};
 
 pub fn connection(scenario: &str, log: &LogDir) -> Connection {
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
@@ -388,7 +388,7 @@ async fn shutdown_gives_the_live_server_and_the_earlier_ones_the_same_time() {
     // One server is still going after it was given up on, and the live one ignores its stdin
     // closing for the 5 s it gets: together they take no longer than the live one alone.
     let log = LogDir::new();
-    let a = adapter("ignore_stdin_close", &log);
+    let a = adapter_with_timeout("ignore_stdin_close", &log, Duration::from_secs(5));
     let c = test_support::connection(&a);
     c.server_info().await.unwrap();
     linger(c, Duration::from_secs(60));
