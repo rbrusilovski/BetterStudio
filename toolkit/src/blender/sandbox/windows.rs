@@ -83,11 +83,6 @@ impl Holder for AppContainer {
         limits: Limits,
         stop: &Stop,
     ) -> Result<Finished, NotStarted> {
-        // TEMPORARY: a sandbox that does nothing, to see the tests fail with it.
-        if true {
-            return run_until(command, limits, stop)
-                .map_err(|err| not_started(err.to_string(), TRY_AGAIN));
-        }
         let couldnt = |what: &str| {
             let what = what.to_string();
             move |err: io::Error| not_started(format!("{what}: {err}"), TRY_AGAIN)
