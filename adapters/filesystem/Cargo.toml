@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 betterstudio-protocol = { path = "../../sdk/protocol" }
+# Starts `git` while no other program is being started.
+betterstudio-toolkit = { path = "../../toolkit" }
 serde.workspace = true
 serde_json.workspace = true
 # The read-only `git` child process, with a timeout and an output cap (decision 0009 rule 10).

@@ -267,6 +267,8 @@ mod stand_in {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use betterstudio_toolkit::process::{LONGEST_TURN, one_at_a_time};
+
     fn script(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
         let pid_file = dir.join("pid");
         let program = dir.join("fake-git");
@@ -309,6 +311,31 @@ mod stand_in {
         );
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(gone(&pid_file), "the timed-out child is still running");
+    }
+
+    /// On macOS it could keep the pipe of a program that starts just then.
+    #[tokio::test]
+    async fn git_starts_only_when_nothing_else_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, pid_file) = script(dir.path(), "");
+        let started = pid_file.clone();
+        let (begun, wait) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let since = Instant::now();
+            one_at_a_time(|| {
+                begun.send(()).unwrap();
+                std::thread::sleep(LONGEST_TURN / 4);
+                // Unless this thread was held up for so long that its turn was over.
+                started.exists() && since.elapsed() < LONGEST_TURN
+            })
+        });
+        wait.recv().unwrap();
+        Git::new()
+            .with_program(&program)
+            .report(dir.path(), &strings(&["A.luau"]))
+            .await;
+        assert!(!other.join().unwrap(), "it started during another start");
+        assert!(pid_file.exists(), "it writes that it started");
     }
 
     #[tokio::test]

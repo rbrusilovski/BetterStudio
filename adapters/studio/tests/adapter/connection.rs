@@ -48,6 +48,32 @@ async fn connects_once_and_reuses_the_connection() {
     assert!(c.shutdown().await.exited);
 }
 
+/// On macOS a server could keep the pipe of a program that starts just then.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_starts_only_when_nothing_else_does() {
+    use betterstudio_toolkit::process::{LONGEST_TURN, one_at_a_time};
+
+    let log = LogDir::new();
+    let c = connection("normal", &log);
+    let started = log.path().to_path_buf();
+    let (begun, wait) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        let since = Instant::now();
+        one_at_a_time(|| {
+            begun.send(()).unwrap();
+            std::thread::sleep(LONGEST_TURN / 4);
+            // Unless this thread was held up for so long that its turn was over.
+            started.exists() && since.elapsed() < LONGEST_TURN
+        })
+    });
+    wait.recv().unwrap();
+    list(&c).await.unwrap();
+    assert!(!other.join().unwrap(), "it started during another start");
+    assert_eq!(log.pids().len(), 1, "it logs that it started");
+    assert!(c.shutdown().await.exited);
+}
+
 #[tokio::test]
 async fn a_hung_call_times_out_and_the_child_is_stopped() {
     let log = LogDir::new();
