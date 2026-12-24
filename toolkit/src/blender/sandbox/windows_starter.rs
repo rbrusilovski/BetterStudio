@@ -94,15 +94,19 @@ pub fn start_if_asked() -> Option<ExitCode> {
     // or breaks down, and waits for their answer.
     // SAFETY: the call only takes a number.
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    phase("starter begins");
     let mut next = || args.next().unwrap_or_default();
     let (profile, word, folder, program) = (next(), next(), next(), next());
     let more: Vec<OsString> = args.collect();
     let started = start(&profile, Path::new(&folder), &program, &more).and_then(|blender| {
+        phase("Blender made");
         blender.is_held()?;
+        phase("held");
         // Before it runs, so that this is there however it ends.
         fs::write(&word, STARTED)?;
         blender.run()
     });
+    phase("Blender ended");
     match started {
         // Not every code of Windows fits in an `ExitCode`.
         Ok(code) => std::process::exit(code.cast_signed()),
@@ -111,6 +115,21 @@ pub fn start_if_asked() -> Option<ExitCode> {
             Some(ExitCode::FAILURE)
         }
     }
+}
+
+pub(super) fn phase(what: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(r"C:\Users\Public\phases.txt")
+        .unwrap();
+    file.write_all(format!("{now} {what}\n").as_bytes())
+        .unwrap();
 }
 
 /// Says what couldn't be done, with Windows' reason.
@@ -153,8 +172,10 @@ fn start(
     worked(unsafe { DeriveAppContainerSidFromAppContainerName(wide(profile).as_ptr(), &mut sid) })
         .map_err(because("Windows doesn't know its profile"))?;
     let capabilities = [capability(CAPABILITIES[0])?, capability(CAPABILITIES[1])?];
+    phase("sids");
     let mut desktop = own_desktop(sid).map_err(because("it got no desktop of its own"))?;
 
+    phase("desktop");
     let mut enabled = capabilities.map(|sid| SID_AND_ATTRIBUTES {
         Sid: sid,
         Attributes: SE_GROUP_ENABLED as u32,
@@ -402,7 +423,8 @@ fn capability(name: &str) -> io::Result<PSID> {
 fn own_desktop(sid: PSID) -> io::Result<Vec<u16>> {
     // Windows names the station after the sign-in, so all runs share one, and other programs may use it too:
     // then it has the rights that the first of them gave it.
-    let station = made_for(ALL_OF_THEM, STATION, |security| {
+    let trial = fs::read_to_string(r"C:\Users\Public\station.txt").unwrap_or(STATION.into());
+    let station = made_for(ALL_OF_THEM, trial.trim(), |security| {
         // SAFETY: `security` is valid for this call.
         unsafe { CreateWindowStationW(ptr::null(), 0, MAKE_AND_NAME, security) }
     })?;

@@ -87,7 +87,9 @@ impl Holder for AppContainer {
             let what = what.to_string();
             move |err: io::Error| not_started(format!("{what}: {err}"), TRY_AGAIN)
         };
+        starter::phase("run");
         let profile = Profile::new().map_err(couldnt("Windows made no profile for it"))?;
+        starter::phase("profile");
         profile.clear_what_others_left();
         allow(folder, profile.sid.0)
             .map_err(couldnt("Blender's folder couldn't be opened to it"))?;
@@ -110,9 +112,11 @@ impl Holder for AppContainer {
                 None => starts.env_remove(name),
             };
         }
+        starter::phase("starts");
         let finished = run_until(starts, limits, stop).map_err(couldnt(
             "BetterStudio's program that starts it didn't start",
         ))?;
+        starter::phase("finished");
         let word = fs::read_to_string(word).unwrap_or_default();
         match word.as_str() {
             starter::STARTED => match why_it_never_ran(&finished) {
@@ -288,9 +292,11 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
+        starter::phase("deletes");
         // Something such as a virus scanner may still look at a file.
         for _ in 0..10 {
             if delete(&self.all, &self.name).is_ok() {
+                starter::phase("deleted");
                 return;
             }
             thread::sleep(Duration::from_millis(50));

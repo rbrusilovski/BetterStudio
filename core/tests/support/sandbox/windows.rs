@@ -627,3 +627,71 @@ fn real_a_blender_elsewhere_says_what_to_do() {
         }
     });
 }
+
+/// TEMPORARY: where the time goes.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_probe_time() {
+    let file = r"C:\Users\Public\station.txt";
+    let phases = r"C:\Users\Public\phases.txt";
+    let own = |sandbox: bool| {
+        let script = held(&json!({ "do": "ends" }));
+        let began = Instant::now();
+        if sandbox {
+            found(&run(&script, within(20), &Stop::default()).unwrap());
+        } else {
+            super::nothing_around(&script);
+        }
+        began.elapsed()
+    };
+    let middle = |sandbox| {
+        own(sandbox);
+        let mut all: Vec<_> = (0..5).map(|_| own(sandbox)).collect();
+        all.sort();
+        all[2]
+    };
+    println!("PROBE without {:?}", middle(false));
+    let _ = fs::remove_file(phases);
+    let all = 0xF037F;
+    for rights in [
+        0x20020,
+        all,
+        0x20020,
+        all & !0x20,
+        0x2037f,
+        0x20021,
+        0x20022,
+        0x20024,
+        0x20028,
+        0x20030,
+        0x20060,
+        0x20120,
+        0x20220,
+        0x30020,
+        0x60020,
+        0xA0020,
+        all & !4,
+    ] {
+        fs::write(file, format!("{rights:#x}")).unwrap();
+        if rights == all & !0x20 {
+            continue;
+        }
+        println!("PROBE {rights:#x} {:?}", middle(true));
+        if rights == 0x20020 || rights == all {
+            let mut before = 0;
+            for line in fs::read_to_string(phases).unwrap().lines() {
+                let (at, what) = line.split_once(' ').unwrap();
+                let at: u128 = at.parse().unwrap();
+                print!(
+                    "{}+{} ",
+                    if what == "run" { "\nPHASES " } else { what },
+                    at - if before == 0 { at } else { before }
+                );
+                before = at;
+            }
+            println!();
+        }
+        fs::remove_file(phases).unwrap();
+    }
+    fs::remove_file(file).unwrap();
+}
