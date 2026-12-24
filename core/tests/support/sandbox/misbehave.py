@@ -659,12 +659,14 @@ def TEMPORARY():
             found["pipe " + pipe] = kind(error)
     sched, ndr = uuid.UUID("86d35949-83c9-4044-b424-db363231fd0c"), uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")
     wmi_like = uuid.UUID("e1af8308-5d1f-11c9-91a4-08002b14a0fa")  # the endpoint mapper itself
-    for name, which, version, end in (("scheduler", sched, 1, None), ("mapper", wmi_like, 3, "epmapper")):
+    known = os.environ.get("TEMP_ENDPOINT")
+    found["given endpoint"] = known
+    for name, which, version, end in (("scheduler", sched, 1, None), ("scheduler told", sched, 1, known), ("mapper", wmi_like, 3, "epmapper")):
         for way in ("ncalrpc", "ncacn_np"):
             for auth in (False, True):
                 text, binding = ctypes.c_void_p(), ctypes.c_void_p()
                 at = None if way == "ncalrpc" else "."
-                there = end if way == "ncalrpc" else "\\pipe\\atsvc" if name == "scheduler" else "\\pipe\\epmapper"
+                there = end if way == "ncalrpc" else "\\pipe\\atsvc" if name != "mapper" else "\\pipe\\epmapper"
                 steps = [rpc.RpcStringBindingComposeW(None, ctypes.c_wchar_p(way), at and ctypes.c_wchar_p(at),
                                                       there and ctypes.c_wchar_p(there), None, ctypes.byref(text))]
                 steps.append(rpc.RpcBindingFromStringBindingW(text, ctypes.byref(binding)))
@@ -676,13 +678,16 @@ def TEMPORARY():
                 message = ctypes.create_string_buffer(
                     struct.pack("<QI4xQIIQQQQQI4x", binding.value or 0, 0x10, 0, 0, 0, 0,
                                 ctypes.addressof(interface), 0, 0, 0, 0), 80)
-                if name == "scheduler":
+                if name != "mapper":
                     steps.append(rpc.I_RpcGetBuffer(message))
                     if steps[-1] == 0:
                         steps.append(rpc.I_RpcSendReceive(message))
                         if steps[-1] == 0:
                             back, size = struct.unpack_from("<QI", message.raw, 16)
                             steps.append(ctypes.string_at(back, min(size, 16)).hex())
+                said = ctypes.c_void_p()
+                rpc.RpcBindingToStringBindingW(binding, ctypes.byref(said))
+                steps.append(ctypes.wstring_at(said.value) if said.value else None)
                 steps.append(f"listening {rpc.RpcMgmtIsServerListening(binding)}")
                 found[f"{name} {way} {'signed' if auth else 'plain'}"] = str(steps)
     return found

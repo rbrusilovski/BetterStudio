@@ -338,7 +338,17 @@ fn starts_in_an_appcontainer() {
     // SAFETY: the name ends in a zero, no capability is named, and `sid` is a valid place for the result,
     // which is freed once.
     let none = std::env::var_os("BETTERSTUDIO_TEST_NO_PROFILE").is_some();
-    eprintln!("NOPROFILE {none}");
+    if let Some(at) = std::env::var_os("BETTERSTUDIO_TEST_NO_PROFILE") {
+        let place = std::env::home_dir()
+            .unwrap()
+            .join(r"AppData\Local\Packages")
+            .join(name.to_lowercase());
+        fs::write(
+            at,
+            format!("no profile made, folder there: {}", place.exists()),
+        )
+        .unwrap();
+    }
     if !none {
         let made = unsafe {
             let name = wide_name.as_ptr();
