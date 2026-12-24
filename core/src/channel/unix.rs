@@ -490,14 +490,16 @@ mod tests {
         let mut listener = Listener::bind(&path).await.unwrap();
         let taking = tokio::task::spawn_blocking(move || {
             one_at_a_time(|| {
-                let _client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+                let client = std::os::unix::net::UnixStream::connect(&path).unwrap();
                 let taking = tokio::spawn(async move { listener.accept().await });
                 std::thread::sleep(Duration::from_millis(300));
                 assert!(!taking.is_finished(), "it was taken during a start");
-                taking
+                (taking, client)
             })
         });
-        assert!(taking.await.unwrap().await.unwrap().unwrap().is_some());
+        // macOS can't say whose a connection is once the client has gone.
+        let (taking, _client) = taking.await.unwrap();
+        assert!(taking.await.unwrap().unwrap().is_some());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
