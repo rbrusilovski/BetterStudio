@@ -7,7 +7,7 @@ So far it holds:
 - `process::run`, in this folder's own crate: runs another program with a limit on its time and memory, and stops everything that program started.
 - `blend`, in the same crate: reads `.blend` files itself, and makes the clean copies that Blender is given.
 - `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it.
-- `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells one flat colour from a picture that shows something.
+- `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells a picture that shows something from one flat colour, or one that is mostly exactly one colour.
 - `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 - [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
@@ -116,7 +116,7 @@ The answer names the Studio, the place, `edit` or `play`, the camera's position 
 | `camera_in_playtest` | A `camera` was asked for during a playtest. Nothing moved, and trying again doesn't help: leave out `camera`, or stop the playtest |
 | `no_camera`, `other_view` | The place has no camera now, or a playtest shows the server's side |
 | `camera_not_kept`, `earlier_camera_not_back` | The camera wasn't moved, because Studio can't keep where it was, or because an earlier capture's camera can't be put back |
-| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no whole picture that shows something. Blank means one flat colour, leaving out the top right corner, where Studio may draw its view cube. Behind a script tab Studio gives a white one. In a small view a good picture can be refused too: make the view bigger. `details.viewport` has its size |
+| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no whole picture that shows something. Blank means that more than half of the picture is exactly one colour, or that it is one flat colour, leaving out the top right corner, where Studio may draw its view cube. Behind a script tab Studio gives a white or dark one, with whatever plugins draw on the view. In a small view a good picture can be refused too: make the view bigger. `details.viewport` has its size |
 | `camera_not_taken`, `camera_moved` | The picture isn't, or may not be, from the camera asked for |
 | `view_changed` | A playtest began or ended, or another place opened, meanwhile |
 | `camera_lost` | Where the camera was after the picture couldn't be read |
@@ -127,7 +127,8 @@ A failure is a refusal (`capability_unavailable`) only if nothing had been moved
 What it can't tell:
 
 - **What the picture shows.** Look at it. It can be of something BetterStudio doesn't expect, and a view of one plain colour, such as a wall close by, counts as blank, also if something shows in its top right corner only. The corner is a quarter of the picture, and more in a small view: 360 of the view's own units each way. That is three times what the view cube took on a Mac. It is about as big there in a small view; on Windows nobody has looked. All of this goes by the view's size as Studio reports it. If Studio reports a much bigger view than is on screen, a hidden view could pass.
-- **Whether the picture is new,** other than by counting the frames Studio draws just before it. It counts them while the view is hidden too. A minimised Studio on macOS went on drawing, and its pictures were right.
+- **A hidden view with a lot drawn on it.** A plugin's notice on a hidden view isn't taken for the view. But if what plugins or the place draw covers half of it or more, the picture can pass, because a picture alone can't settle that. The other way round, a true picture is refused if more than half of it is exactly one colour, such as a menu that fills the player's screen. Light and shade keep a 3D scene far from that: the most seen in 92 real pictures is 13%.
+- **Whether the picture is new,** other than by counting the frames Studio draws just before it. It counts them while the view is hidden too. On macOS a Studio in Stage Manager's side strip went on drawing, and its pictures were right; one minimised to the Dock gave a blank picture, which is refused.
 - **What a playtest's own scripts do** to the view between two looks at the camera.
 - **Some damage.** A JPEG with a part missing is refused, but not one whose colours are wrong. A progressive JPEG is always refused, since a missing part can't be seen in one; Studio's are of the ordinary kind.
 

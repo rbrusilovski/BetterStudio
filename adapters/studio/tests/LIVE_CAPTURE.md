@@ -1,6 +1,6 @@
 # Live check of `studio.capture` (roadmap 2A)
 
-What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. All of it passed on macOS on 2026-12-23, at `90ef2fc` with Studio 0.751.0.7511598, except what wasn't tried: minimising without Stage Manager, the undo steps in 2a, 2b and 2d, 2j with Studio fully closed, and what is newer: the end of small view step 2, and steps 4 and 5. Nothing here has been run on Windows.
+What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. It was run on macOS on 2026-12-23, at `b8c5a0e` with Studio 0.751.0.7511598, and found one fault: a hidden view with a plugin's notice on it was accepted. That is changed since, and step 6 of the small view's list below hasn't been tried in real Studio. The undo steps in 2a and 2b were 0, not what the table says; that wording is still to be corrected. The rest passed, also with Studio minimised to the Dock (Stage Manager off: refused with `blank_picture`), with the device simulator and with Studio quit completely. Nothing here has been run on Windows.
 
 **Only a copy of the fixture place, and nothing private on screen.** A picture shows whatever Studio's 3D view does. Keep the pictures and the evidence folder outside the repo, which is public.
 
@@ -45,7 +45,7 @@ Then look yourself:
 - **1c.** Note `frames` in the `.json` file for `edit-here` and `minimised`.
 - **1d.** Was Studio really minimised when `minimised` was taken? The test can't tell. If not, nothing was tested: run it again.
 
-In Part 2, after 2b, run `aside.json` twice more. With a script tab in front it must be refused (`blank_picture` or `not_drawing`). With Studio minimised it must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
+In Part 2, after 2b, run `aside.json` twice more. With a script tab in front it must be refused (`blank_picture` or `not_drawing`). With Studio minimised (macOS: with Stage Manager off too, so that it goes to the Dock) it must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
 
 Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.**
 
@@ -54,6 +54,23 @@ Then a small view. The view's size is in `output.answer.viewport`, or in `detail
 3. Look at Studio's 3D view with its view cube showing, if it does, once small and once big: does the cube stay the same size? Note it.
 4. Studio may report a bigger view than is on screen. Make the 3D view's room small, and simulate a phone with Studio's device simulator, then a device with a 1920 by 1080 screen. For each, run `here.json`, put a script tab in front, and run `aside.json`: the second must be refused. Note `viewport`, how big the view looks on screen, the picture's size and any warning. Then turn the simulator off.
 5. Windows only: note the screen's scale (Settings > System > Display). Set it as high as it goes, 300% or more if it can, and restart Studio. Make the 3D view about 480 by 480 by its `viewport`, put a script tab in front and run `aside.json`: it must be refused. Then set the scale back.
+6. A notice on the view, on macOS and Windows. Make the 3D view its usual size again and paste the lines below into Studio's Command Bar: a dark box like a plugin's notice appears at the bottom right of the view. Run `here.json`: `succeeded`, and the picture shows the view with the box. Put a script tab in front and run `here.json` and `aside.json`: both must be refused with `blank_picture`. Do the tab part again with the view about 300 by 370. If a real plugin's notice is there, such as Rojo's, use that too. Then close the place without saving, or run `game:GetService("CoreGui").CaptureTestNotice:Destroy()`.
+
+```lua
+local gui = Instance.new("ScreenGui")
+gui.Name = "CaptureTestNotice"
+local box = Instance.new("TextLabel")
+box.Size = UDim2.fromOffset(340, 107)
+box.AnchorPoint = Vector2.new(1, 1)
+box.Position = UDim2.new(1, -5, 1, -5)
+box.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
+box.TextColor3 = Color3.new(1, 1, 1)
+box.TextSize = 18
+box.TextWrapped = true
+box.Text = "A test notice, as a plugin would draw it on the view."
+box.Parent = gui
+gui.Parent = game:GetService("CoreGui")
+```
 
 ## Part 2: from the command line and from Claude Code
 
@@ -92,7 +109,7 @@ Before 2a, note the newest few steps in Studio's undo history (the arrow beside 
 | 2c | Run it with `aside.json` and press Ctrl-C as soon as the view jumps. If it ends first, try again | `cancelled`; your camera is back, or the message says it may not be |
 | 2d | Press Play, then run it with `here.json`, then with `aside.json`. Look at the undo history after you press Stop | First: `mode` is `play`. Say whether undo steps were added. Second: exit 7, `camera_in_playtest`, not retriable, it says to leave out `camera`, and the view doesn't move |
 | 2e | Open a second fixture copy, with another name, in a second Studio window. Turn its camera until its view is clearly different, with part of the place still in it (a view of one flat colour counts as blank). `betterstudio op run studio.probe --json` lists both; make `here.json` with each `studio_id` in turn and run it. Then close the second copy, and make both files again with the first copy's ID | Each answer names its own place, and its picture shows that window's view |
-| 2f | Run it with `aside.json`, and press Play in Studio at the same moment. Try a few times | A picture whose `mode` is right, or a failure. Never an `edit` answer with a playtest in the picture |
+| 2f | Run it with `aside.json`, and press Play in Studio at the same moment. Try a few times | A picture whose `mode` is right, or a failure. Never an `edit` answer with a playtest in the picture. The first picture after Stop has darker ground than the next: known, not a FAIL |
 | 2g | Run it with `aside.json`, and close the place **without saving** at the same moment | A failure, or a right picture if it was taken before the place closed. Never a picture of something else |
 | 2h | Open the copy again. A reopened place has a new ID: run `betterstudio op run studio.probe --json`, make `here.json` and `aside.json` again with it, and run `betterstudio connect`. Then register the MCP server as step 7 of [`sdk/cli/LIVE.md`](../../../sdk/cli/LIVE.md) says, and ask Claude Code: "Take a picture of the place open in Studio and tell me what it shows". Then quit it and run `claude mcp remove betterstudio` | It runs `studio.capture` through `tools`, opens the file and describes the fixture place |
 | 2i | In the copy, add a `LocalScript` to `StarterPlayer > StarterPlayerScripts` with the lines below the table. Press Play, run it with `here.json`, and look at the Output window before you press Stop | The run says `succeeded` and `mode` is `play`; otherwise nothing was tested: fix that and run it again. Then only `false false`. A `true` means that a game's scripts can reach what BetterStudio keeps: report it as a FAIL |

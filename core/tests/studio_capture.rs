@@ -206,6 +206,7 @@ async fn a_picture_that_shows_nothing_is_never_a_finished_capture() {
     for (what, why) in [
         ("blank", "blank_picture"),
         ("hidden", "blank_picture"),
+        ("hidden_notice", "blank_picture"),
         ("truncated", "unreadable_picture"),
         ("garbage", "unreadable_picture"),
         ("bad_base64", "unreadable_picture"),

@@ -22,8 +22,8 @@ pub struct StudioCapture;
 /// What `studio.capture` returns.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CaptureAnswer {
-    /// The picture. It was opened, and shows more than one flat colour outside its top right corner,
-    /// where Studio may draw its view cube; what it shows is for whoever looks at it.
+    /// The picture. It was opened, and isn't one flat colour or mostly one, as a hidden view's is;
+    /// what it shows is for whoever looks at it.
     pub picture: SavedPicture,
     /// The Studio it was taken in.
     pub studio_id: String,
@@ -73,8 +73,8 @@ impl Tool for StudioCapture {
                           works in Edit mode, takes it from there: the person's camera moves for a \
                           second or two and is put back. In a playtest a camera is refused before \
                           anything moves; leave it out for the player's view. Fails if the picture \
-                          is one flat colour (leaving out the top right corner, where Studio \
-                          may draw its view cube), as when a script tab is in front, if it can't be \
+                          is one flat colour, or most of it is exactly one, as when a script \
+                          tab is in front (or a full-screen menu is up), if it can't be \
                           opened, if the camera isn't where it was asked to be, or if Studio isn't \
                           seen drawing the view. It can't tell what the picture shows: look at it. \
                           That it is new is judged only by counting the frames Studio draws, which \

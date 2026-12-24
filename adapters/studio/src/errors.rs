@@ -661,7 +661,7 @@ pub fn with_viewport(mut error: OperationError, width: f64, height: f64) -> Oper
 pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> OperationError {
     let message = match reason {
         "blank_picture" => {
-            "Studio's picture is one flat colour, leaving out its top right corner, where Studio may draw its view cube. So it shows nothing of the 3D view. A script or another tab may be in front of the view, or the camera may be inside something or look at nothing. Bring the 3D view to the front, or move the camera, and try again. If the 3D view is small, make it bigger: only a small part of its picture counts then, so a good one can be refused too."
+            "Studio's picture shows nothing of the 3D view that can be told from an empty one: more than half of it is exactly one colour, or nearly all of it is one flat colour, leaving out its top right corner, where Studio may draw its view cube. A script or another tab may be in front of the view, or the camera may be inside something or look at nothing. Bring the 3D view to the front, or move the camera, and try again. If the 3D view is small, make it bigger: only a small part of its picture counts then, so a good one can be refused too."
         }
         "no_picture" => "Studio answered without a picture.",
         "several_pictures" => {

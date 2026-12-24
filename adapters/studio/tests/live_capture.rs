@@ -364,13 +364,15 @@ async fn the_check_in_edit_runs_against_the_fake() {
 #[tokio::test]
 async fn the_live_check_tells_a_hidden_view_from_a_shown_one() {
     let folder = tempfile::tempdir().unwrap();
-    let adapter = fake_adapter(&["--scenario", "capture=hidden"]);
-    let fake = Some("<studio-id-1>".to_string());
-    let mut live = Live::with(adapter, fake, folder.path().into(), "hidden").await;
-    let taken = live.take("script-tab", None).await;
-    assert!(hidden(&taken), "{taken:?}");
-    assert!(folder.path().join("01-script-tab.jpg").exists());
-    live.finish().await;
+    for scenario in ["capture=hidden", "capture=hidden_notice"] {
+        let adapter = fake_adapter(&["--scenario", scenario]);
+        let fake = Some("<studio-id-1>".to_string());
+        let mut live = Live::with(adapter, fake, folder.path().into(), "hidden").await;
+        let taken = live.take("script-tab", None).await;
+        assert!(hidden(&taken), "{scenario}: {taken:?}");
+        assert!(folder.path().join("01-script-tab.jpg").exists());
+        live.finish().await;
+    }
 
     let adapter = fake_adapter(&["--scenario", "capture=real"]);
     let fake = Some("<studio-id-1>".to_string());

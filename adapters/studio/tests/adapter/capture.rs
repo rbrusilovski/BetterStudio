@@ -277,16 +277,53 @@ async fn a_shown_view_passes_wherever_something_shows_outside_the_corner() {
         assert!(shown.is_ok(), "{view:?}: {shown:?}");
     }
 
-    for (place, x, y) in [
-        ("top left", 100, 100),
-        ("bottom left", 100, 900),
-        ("bottom right", 1200, 900),
+    for (place, x, y, shows) in [
+        ("top left", 100, 100, true),
+        ("bottom left", 100, 900, true),
+        ("bottom right", 1200, 900, true),
+        ("top right", 1200, 100, false),
     ] {
-        let mut picture = RgbImage::from_pixel(1366, 1080, Rgb([255; 3]));
+        // A plain wall, a little shaded: no real one is exactly one colour.
+        let mut picture = RgbImage::from_fn(1366, 1080, |x, y| {
+            Rgb([(250 + (x / 300 + y / 300) % 5) as u8; 3])
+        });
         let thing = RgbImage::from_pixel(60, 60, Rgb([90; 3]));
         image::imageops::overlay(&mut picture, &thing, x, y);
         let shown = pictured(&shot, picture.into(), (848.0, 670.0)).check(STUDIO);
-        assert!(shown.is_ok(), "{place}: {shown:?}");
+        assert_eq!(shown.is_ok(), shows, "{place}: {shown:?}");
+    }
+}
+
+/// The cube and the notice as big as real Studio drew them on a view of 848 by 670, in smaller ones
+/// too.
+#[tokio::test]
+async fn a_hidden_view_with_a_plugins_notice_on_it_shows_nothing() {
+    let log = LogDir::new();
+    let a = adapter("capture=hidden_notice", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    let made = image::load_from_memory(&shot.picture).unwrap();
+    let cube = made.crop_imm(1200, 0, 166, 192);
+    let notice = made.crop_imm(806, 895, 560, 185);
+    for view in [
+        (848.0, 670.0),
+        (1919.0, 1079.0),
+        (361.0, 300.0),
+        (296.0, 371.0),
+        (330.0, 863.0),
+    ] {
+        let width = (1080.0 * view.0 / view.1) as u32;
+        let mut picture = RgbImage::from_pixel(width, 1080, Rgb([25, 26, 31]));
+        for (drawn, at_the_bottom) in [(&cube, false), (&notice, true)] {
+            let sized = |side: u32| (f64::from(side) * 670.0 / view.1) as u32;
+            let (wide, high) = (sized(drawn.width()), sized(drawn.height()));
+            let drawn = drawn.resize_exact(wide, high, FilterType::Triangle);
+            let top = if at_the_bottom { 1080 - high } else { 0 };
+            let left = i64::from(width) - i64::from(wide);
+            image::imageops::overlay(&mut picture, &drawn.into_rgb8(), left, i64::from(top));
+        }
+        let err = pictured(&shot, picture.into(), view).check(STUDIO);
+        assert_eq!(reason(&err.unwrap_err()), "blank_picture", "{view:?}");
     }
 }
 
