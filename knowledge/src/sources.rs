@@ -1,6 +1,7 @@
 //! Which outside files BetterStudio may fetch: decision 0016's accepted rows as data, at exact
 //! commits, in `knowledge/sources.json`.
 
+use betterstudio_protocol::time::has_rfc3339_shape;
 use serde::Deserialize;
 
 use crate::error::{Error, ErrorKind, Result};
@@ -129,6 +130,12 @@ impl Sources {
             }
             if !hex(&repo.commit, 40) || !hex(&repo.files_sha256, 64) {
                 return Err(bad(format!("{id} needs a full commit and files_sha256")));
+            }
+            // The age of a snapshot is told from this.
+            if !has_rfc3339_shape(&repo.commit_date) || !repo.commit_date.ends_with('Z') {
+                return Err(bad(format!(
+                    "{id} needs a commit_date such as 2026-01-02T03:04:05Z"
+                )));
             }
             if repo.folders.is_empty() || repo.licenses.is_empty() || repo.copyright.is_empty() {
                 return Err(bad(format!("{id} needs folders, licenses and copyright")));
@@ -281,6 +288,16 @@ mod tests {
             ],
             "only decision 0016's accepted repositories"
         );
+    }
+
+    #[test]
+    fn a_commit_date_in_another_form_is_refused() {
+        let date = &Sources::pinned().repositories[0].commit_date;
+        for other in ["2026-12-22", "2026-12-22T10:07:51+01:00", "22 December"] {
+            let text = PINNED.replace(date.as_str(), other);
+            let refused = Sources::parse(&text).unwrap_err();
+            assert!(refused.message.contains("commit_date"), "{refused}");
+        }
     }
 
     /// Decision 0016's table and its evidence hold the same folders, credits and fingerprints.

@@ -364,7 +364,12 @@ fn a_disagreement_shows_every_side_and_our_finding_its_build_and_date() {
     let answer = setup.ask("How often does a widget's spindle need oil?");
     assert!(answer.says.contains("disagree"), "{}", answer.says);
     let ours = &answer.our_findings[0];
-    assert_eq!(ours.as_of, "Tested on Studio 0.1.2.2, Windows, 2026-01-01");
+    // The reference is for 0.1.2.3.
+    assert_eq!(
+        ours.as_of,
+        "Tested on Studio 0.1.2.2, Windows, 2026-01-01, on an older build than the reference's \
+         (0.1.2.3)"
+    );
     assert_eq!(ours.applies_to, "widgets, while editing");
     let sides = &answer.disagreements[0].positions;
     let whose: Vec<&str> = sides.iter().map(|side| side.whose.as_str()).collect();
@@ -395,6 +400,21 @@ fn a_disagreement_shows_every_side_and_our_finding_its_build_and_date() {
         quotes.iter().any(|quote| quote.contains("twice a day")),
         "{quotes:?}"
     );
+}
+
+/// 2G's check 6: only a finding from an older build than the reference's says that it is one.
+#[test]
+fn a_finding_from_the_references_build_or_a_newer_one_isnt_called_older() {
+    for build in ["0.1.2.3", "0.1.2.10", "0.2.0.1"] {
+        let mut finding = finding();
+        finding["studio_build"] = build.into();
+        let setup = Setup::new(&[]).with(&json!({ "findings": [finding], "disagreements": [] }));
+        let answer = setup.ask("How often does a widget's spindle need oil?");
+        assert_eq!(
+            answer.our_findings[0].as_of,
+            format!("Tested on Studio {build}, Windows, 2026-01-01")
+        );
+    }
 }
 
 /// Check 9: whoever is shown one side is shown the others, whatever the question's words were.
