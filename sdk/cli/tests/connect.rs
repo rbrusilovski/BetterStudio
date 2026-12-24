@@ -465,7 +465,14 @@ fn connect_waits_for_what_the_probe_says_of_a_studio_that_froze_after_it_was_lis
     let _guard = Started::new(&env);
     let project = project(AccessLevel::ReadWrite);
     let folder = arg(project.path());
-    let args = ["connect", "--json", "--studio", STUDIO, "--project", &folder];
+    let args = [
+        "connect",
+        "--json",
+        "--studio",
+        STUDIO,
+        "--project",
+        &folder,
+    ];
     let run = env.cli_within(LONG_TIMEOUT, &args);
     assert_eq!(run.code, 0, "{run:?}");
     let report = run.json();
