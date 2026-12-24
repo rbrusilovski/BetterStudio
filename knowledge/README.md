@@ -122,7 +122,7 @@ On the 2,082 pieces of code that the accepted sources mark as Lua or Luau, those
 | Something else on the computer ended it, mostly for lack of memory. That says nothing against the script, but if it comes back, a shorter part may do | `internal`, `program_killed`, `retriable` |
 | No private copy of the script could be put in the folder for temporary files | `internal`, `no_private_copy` |
 
-A script of 1 MB that is made to be slow took at most 2.5 s in 199 kinds tried on Linux, an ordinary one 0.2 s. One kind went over the memory limit.
+A script of 1 MB that is made to be slow took at most 3 s in 199 kinds tried on Linux, an ordinary one 0.2 s. One kind went over the memory limit.
 
 `retriable` is in the operation's result. The command line doesn't show it.
 
