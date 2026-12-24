@@ -8,7 +8,7 @@ jobs:
   trial:
     name: trial (macos)
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -20,3 +20,8 @@ jobs:
           hdiutil attach -quiet -nobrowse -readonly -mountpoint image download
           cp -R image/Blender.app "/Applications/Blender 5.2.app"
           cd "$GITHUB_WORKSPACE"; bash .github/trial/mac.sh "/Applications/Blender 5.2.app"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: trial
+      - run: |
+          BETTERSTUDIO_TEST_BLENDER="/Applications/Blender 5.2.app/Contents/MacOS/Blender" cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1

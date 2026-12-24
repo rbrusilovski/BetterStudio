@@ -7,6 +7,13 @@
 ; Be started, and start nothing else: without process-fork there is no second process.
 (allow process-exec (literal (param "PROGRAM")))
 
+; "deny default" leaves these two kinds of question open, so they are refused by name. The first asks about
+; other programs, their arguments and environment included, and Blender may only ask about itself. The second
+; asks about the Mac's parts, its serial number included.
+(deny process-info*)
+(allow process-info* (target self))
+(deny iokit-get-properties)
+
 ; Read its own app and macOS's libraries. Read and write its run's folder.
 (allow file-read* file-map-executable
     (subpath (param "APP"))

@@ -21,31 +21,35 @@ get("maxproc", [1, 6]); get("boottime", [1, 21]); get("hostname", [1, 10]); get(
 b = ctypes.create_string_buffer(4096)
 n = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
 print("GOT pidpath", n.proc_pidpath(pid, b, 4096), b.value, "listpids", n.proc_listpids(1, 0, b, 4096), flush=True)
+cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"); io = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+v = ctypes.c_void_p
+cf.CFStringCreateWithCString.restype = v; cf.CFStringCreateWithCString.argtypes = [v, ctypes.c_char_p, ctypes.c_uint32]
+io.IOServiceMatching.restype = v; io.IOServiceGetMatchingService.argtypes = [ctypes.c_uint, v]
+io.IORegistryEntryCreateCFProperty.restype = v; io.IORegistryEntryCreateCFProperty.argtypes = [ctypes.c_uint, v, v, ctypes.c_uint]
+entry = io.IOServiceGetMatchingService(0, io.IOServiceMatching(b"IOPlatformExpertDevice"))
+for name in (b"IOPlatformSerialNumber", b"IOPlatformUUID", b"model"):
+    print("GOT", name, "entry", bool(entry), "value", bool(io.IORegistryEntryCreateCFProperty(entry, cf.CFStringCreateWithCString(None, name, 0x08000100), None, 0)), flush=True)
+import gpu
+print("GOT end", flush=True)
 END
 F=core/tests/support/sandbox/macos.sb; PROF=$(cat $F)
 try() {
   echo "== $1"; S=$(date '+%Y-%m-%d %H:%M:%S'); sleep 1
   ( cd $R; env -i VICTIM=$VICTIM HOME=$HOME PATH=$PATH TMPDIR=$R/temp BLENDER_USER_RESOURCES=$R/user /usr/bin/sandbox-exec -p "$2" -D "PROGRAM=$PROGRAM" -D "APP=$APP" -D "RUN=$R" \
      "$PROGRAM" --background --factory-startup --disable-autoexec --offline-mode --python-exit-code 1 --python $R/script.py > $R/out 2>&1; echo "exit $?"; grep GOT $R/out || tail -c 400 $R/out )
-  sleep 4; sudo log show --start "$S" --style compact --info --debug --predicate 'eventMessage CONTAINS "deny("' | grep -i "blender\|sandbox-exec" | grep -o 'deny(.*' | grep "process\|proc\|signal\|exec" | sort | uniq -c | sort -rn | head -12
+  sleep 4; sudo log show --start "$S" --style compact --info --debug --predicate 'eventMessage CONTAINS "deny("' | grep -i "blender\|sandbox-exec" | grep -o 'deny(.*' | grep "process\|proc\|signal\|exec\|iokit" | sort | uniq -c | sort -rn | head -12
 }
-try "plain" "$PROF
+B=$(grep -v 'process-info\|iokit-get' $F)
+try "as it was" "$B"
+try "process-info but its own" "$B
+(deny process-info*) (allow process-info* (target self))"
+try "process-info, all" "$B
 (deny process-info*)"
-try "pidinfo" "$PROF
-(deny process-info-pidinfo)"
-try "all but its own" "$PROF
-(deny process-info*)
-(allow process-info* (target self))"
-try "others" "$PROF
-(deny process-info* (target others))"
-try "pidinfo, others" "$PROF
-(deny process-info-pidinfo (target others))"
-try "pidinfo but its own" "$PROF
-(deny process-info-pidinfo)
-(allow process-info-pidinfo (target self))"
-try "first" "$(sed 's/^(deny default)/(deny default)\n(deny process-info*)\n(allow process-info* (target self))/' $F)"
-try "listpids" "$PROF
-(deny process-info-listpids)"
-try "names" "$PROF
-(deny process-info-foo)"
+try "pidinfo of others" "$B
+(deny process-info-pidinfo) (allow process-info-pidinfo (target self))"
+try "iokit properties" "$B
+(deny iokit-get-properties)"
+try "only the serial number and the like" "$B
+(deny iokit-get-properties (iokit-property \"IOPlatformSerialNumber\") (iokit-property \"IOPlatformUUID\"))"
+try "the profile now" "$PROF"
 kill $VICTIM
