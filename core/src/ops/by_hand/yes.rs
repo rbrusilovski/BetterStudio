@@ -3,7 +3,8 @@
 //! It is kept in `.betterstudio/imports/` in the person's home folder, outside the project, with a copy
 //! of the very bytes the person said yes to. That copy is what they import, so a file that changes in
 //! the project afterwards changes nothing in what is uploaded. The copy's name ends in a tag made for
-//! this one yes. Studio names the model after it, which tells this import from any other.
+//! this one yes. The person gives the model the same name in Studio's import window, which tells this
+//! import from any other.
 //!
 //! This keeps an honest agent honest, and shows a person what they agree to. It can't stop a program
 //! that runs as the person: `docs/upload-by-hand.md` names what one could do.
@@ -14,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use betterstudio_adapter_studio::import::arrived::tag;
+use betterstudio_adapter_studio::import::arrived::{Arrival, ArrivedResult, tag};
 use betterstudio_model_file::{
     ItemKind, LeftOut, MAX_FILE_BYTES, ModelFile, ReadError, has_link, read_bytes,
 };
@@ -93,8 +94,28 @@ pub struct Seen {
     pub at: String,
     /// Whether it was ever found whole.
     pub whole: bool,
-    /// The asset IDs of its meshes.
+    /// The asset IDs of its meshes: only those that are in the file, once it was found whole.
     pub meshes: Vec<String>,
+}
+
+impl Seen {
+    /// Notes a look that found this import. Something else can be in its model, and must never be taken
+    /// for it later. So once it was found whole, only the meshes of a whole one are remembered.
+    pub fn remember(&mut self, found: &Arrival) {
+        let is_whole = found.result == ArrivedResult::Arrived;
+        if self.whole && !is_whole {
+            return;
+        }
+        if is_whole && !self.whole {
+            self.meshes.clear();
+            self.whole = true;
+        }
+        for part in &found.parts {
+            if (part.object.is_some() || !is_whole) && !self.meshes.contains(&part.mesh_id) {
+                self.meshes.push(part.mesh_id.clone());
+            }
+        }
+    }
 }
 
 /// A model file as it was read, with its bytes.
@@ -266,7 +287,8 @@ impl Spot {
         self.folder.join(FOLDER).join(&self.key)
     }
 
-    /// What Studio names the model, if the copy for this yes is imported.
+    /// What the person has to name the model in Studio's import window: the name of the copy for this
+    /// yes, without `.glb`. Studio fills in another one.
     pub fn model_name(&self, yes: &Yes) -> String {
         let mut stem: String = self.stem.chars().take(MOST_NAME).collect();
         stem.truncate(stem.floor_char_boundary(MOST_NAME_BYTES));
