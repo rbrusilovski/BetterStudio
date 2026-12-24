@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use betterstudio_adapter_studio::import::arrived::tag;
+use betterstudio_adapter_studio::import::arrived::{Arrival, ArrivedResult, tag};
 use betterstudio_model_file::{
     ItemKind, LeftOut, MAX_FILE_BYTES, ModelFile, ReadError, has_link, read_bytes,
 };
@@ -93,8 +93,28 @@ pub struct Seen {
     pub at: String,
     /// Whether it was ever found whole.
     pub whole: bool,
-    /// The asset IDs of its meshes.
+    /// The asset IDs of its meshes: only those that are in the file, once it was found whole.
     pub meshes: Vec<String>,
+}
+
+impl Seen {
+    /// Notes a look that found this import. Something else can be in its model, and must never be taken
+    /// for it later. So once it was found whole, only the meshes of a whole one are remembered.
+    pub fn remember(&mut self, found: &Arrival) {
+        let is_whole = found.result == ArrivedResult::Arrived;
+        if self.whole && !is_whole {
+            return;
+        }
+        if is_whole && !self.whole {
+            self.meshes.clear();
+            self.whole = true;
+        }
+        for part in &found.parts {
+            if (part.object.is_some() || !is_whole) && !self.meshes.contains(&part.mesh_id) {
+                self.meshes.push(part.mesh_id.clone());
+            }
+        }
+    }
 }
 
 /// A model file as it was read, with its bytes.

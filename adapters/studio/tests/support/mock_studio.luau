@@ -788,6 +788,8 @@ function person.imported_part(name, size, count, id, maps)
 			DoubleSided = false,
 			MeshId = id and `rbxassetid://{id}` or "",
 			TextureID = "",
+			-- As the steps ask for it.
+			Anchored = true,
 		})
 	)
 	if next(maps) then

@@ -224,6 +224,7 @@ impl Tool for ImportByHand {
                     known: &import.known,
                     name: &spot.model_name(&yes),
                     seen: seen.map_or(&[], |seen| &seen.meshes),
+                    seen_whole: seen.is_some_and(|seen| seen.whole),
                     file: &approved.file,
                 };
                 let found = until_cancelled(ctx, NAME, adapter.arrived(sid, sought))
@@ -235,12 +236,7 @@ impl Tool for ImportByHand {
                         whole: false,
                         meshes: Vec::new(),
                     });
-                    seen.whole |= found.result == ArrivedResult::Arrived;
-                    for part in &found.parts {
-                        if !seen.meshes.contains(&part.mesh_id) {
-                            seen.meshes.push(part.mesh_id.clone());
-                        }
-                    }
+                    seen.remember(&found);
                     if yes.import.as_ref() != Some(&import) {
                         note(&spot, &yes, &import)?;
                     }
@@ -260,6 +256,14 @@ impl Tool for ImportByHand {
                 "This import is in the place more than once, with meshes of its own each time, so the \
                  file seems to have been uploaded more than once. Tell the person.",
             );
+        }
+        let loose = answer.found.as_ref().map_or(0, |found| found.not_anchored);
+        if answer.done && loose > 0 {
+            run.warn(&format!(
+                "{loose} of its parts aren't anchored, although the steps ask for it, so they can fall \
+                 or be pushed in a playtest. Ask the person whether they want that. If not, they turn \
+                 Anchored on in Studio's Properties window. That needs no new import."
+            ));
         }
         if let Some(warning) = turn.warning() {
             run.warn(&warning.message);
@@ -524,6 +528,16 @@ impl Asked<'_> {
                      Ask the person to look. {AGAIN}"
                 ),
             ),
+            (ArrivedResult::CantTell(Doubt::NeverWhole), _) => (
+                ByHandResult::CantTell,
+                format!(
+                    "What is in {place} fits this file, and has meshes that were seen in this import. \
+                     But the import was never seen whole under its own name, so some of it may be of \
+                     another one. Ask the person. If it is the model they imported, they name it \
+                     {name:?} again, and you run this again. Never rename it yourself: the check would \
+                     then say what you made it say. {AGAIN}"
+                ),
+            ),
             (ArrivedResult::CantTell(doubt), _) => {
                 (ByHandResult::CantTell, self.not_known(doubt, &name, &place))
             }
@@ -582,7 +596,7 @@ impl Asked<'_> {
                 ),
                 "If Studio is still importing, they wait until it is done".to_string(),
             ),
-            Doubt::NoTag | Doubt::OtherNames => (
+            Doubt::NoTag | Doubt::OtherNames | Doubt::NeverWhole => (
                 format!(
                     "What is new in {place} fits this file, but isn't a model whose name ends as in \
                      {name:?}, so it may be another file that looks like it."

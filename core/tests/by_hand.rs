@@ -340,6 +340,104 @@ fn another_file_is_never_taken_for_this_one() {
     assert_eq!(s.answer()["result"], "gone");
 }
 
+/// Two approved files that look alike, and one is put in the other's model for a while.
+#[test]
+fn what_was_in_its_model_for_a_while_is_never_taken_for_it() {
+    let whole = |first_id| pieces(&model("multi_material_prop"), first_id);
+    let blue = "blue-bs62fb72a5";
+    // Whether this import was looked at before that, and after it, and what came of it.
+    for (before, after, came, at_the_end) in [
+        (true, true, whole(100), "gone"),
+        (true, false, whole(100), "gone"),
+        (false, true, whole(100), "gone"),
+        (false, false, whole(100), "cant_tell"),
+        (true, true, whole(100)[1..].to_vec(), "cant_tell"),
+    ] {
+        let s = Setup::new();
+        s.say_yes();
+        s.answer();
+        let name = s.name();
+        let there = match came.len() {
+            3 => "arrived",
+            _ => "partly_arrived",
+        };
+        s.studio.person::<()>(&import(&name, &came));
+        if before {
+            assert_eq!(s.answer()["result"], there);
+        }
+        s.studio.person::<()>(&import(blue, &whole(200)));
+        s.studio
+            .person::<()>(&format!("workspace['{blue}'].Parent = workspace['{name}']"));
+        assert_eq!(s.answer()["result"], "not_this_file");
+        s.studio
+            .person::<()>(&format!("workspace['{name}']['{blue}'].Parent = workspace"));
+        if after {
+            let result = s.run();
+            let answer = answer(&result);
+            assert_eq!(answer["result"], there, "{answer:#}");
+            assert_eq!(answer["found"]["path"], format!("Workspace.{name}"));
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        }
+        s.studio
+            .person::<()>(&format!("workspace['{name}']:Destroy()"));
+        let answer = s.answer();
+        assert_eq!(answer["result"], at_the_end, "{answer:#}");
+    }
+}
+
+/// Renamed before it was ever seen whole: the person is asked to name it back.
+#[test]
+fn a_model_renamed_too_early_is_told_apart_by_its_name() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let mut late = pieces(&model("multi_material_prop"), 100);
+    let maps: Vec<_> = late.iter().map(|piece| piece.maps).collect();
+    for piece in &mut late {
+        piece.maps = [None; 4];
+    }
+    let name = s.name();
+    s.studio.person::<()>(&import(&name, &late));
+    assert_eq!(s.answer()["result"], "partly_arrived");
+    // Its picture comes late, and by then it has another name.
+    for (piece, maps) in late.iter_mut().zip(maps) {
+        piece.maps = maps;
+    }
+    s.studio
+        .person::<()>(&format!("workspace['{name}']:Destroy()"));
+    s.studio.person::<()>(&import("Mine", &late));
+    let answer = s.answer();
+    assert_eq!(answer["result"], "cant_tell", "{answer:#}");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(summary.contains("never seen whole") && summary.contains(&name));
+    assert!(answer.get("steps").is_none());
+    s.studio
+        .person::<()>(&format!("workspace.Mine.Name = '{name}'"));
+    assert_eq!(s.answer()["result"], "arrived");
+    s.studio
+        .person::<()>(&format!("workspace['{name}'].Name = 'Mine'"));
+    assert_eq!(s.answer()["result"], "arrived");
+}
+
+#[test]
+fn a_prop_that_isnt_anchored_is_pointed_out() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 100);
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "arrived");
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    s.studio.person::<()>(
+        "for _, part in workspace:GetDescendants() do \
+         if part:IsA('MeshPart') then part.Anchored = false end end",
+    );
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "arrived");
+    let said = &result.warnings[0].message;
+    assert!(said.contains("3 of its parts aren't anchored") && said.contains("no new import"));
+}
+
 /// The approved copy, copied back into the project, is another file with a yes of its own.
 #[test]
 fn a_file_named_after_another_import_isnt_that_import() {

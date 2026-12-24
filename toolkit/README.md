@@ -110,7 +110,7 @@ For a prop to keep. Studio's own importer uploads the meshes and pictures, so a 
 | `cant_tell` | Something fits, but doesn't have this import's name, so it may be another file. Or it has the name, but no new mesh, or is inside another model, or too little else could be compared. The answer says which, and what to ask the person. Never rename or move the model yourself |
 | `gone` | It had arrived, and isn't there any more |
 
-The copy to import has a name of its own (`model_name`), and Studio names the model after it. Only a model whose name ends in the same tag, which is in no other model, and whose meshes have Roblox asset IDs that weren't in the place before, counts as arrived. Another prop that comes in the meantime is listed in `also_there` and ends nothing. Once the import was seen, it is known by its meshes, so the person can rename or move it.
+The copy to import has a name of its own (`model_name`), and Studio names the model after it. Only a model whose name ends in the same tag, which is in no other model, and whose meshes have Roblox asset IDs that weren't in the place before, counts as arrived. Another prop that comes in the meantime is listed in `also_there` and ends nothing. Once the import was seen whole, it is known by its own meshes, so the person can rename or move it, and nothing else that was in its model is taken for it. Parts that aren't anchored give a warning.
 
 What else is new is told from what was there when the steps were given. So the place has to stay open from the steps to the check: after that nobody can tell what is new (`place_closed`, `another_studio`). It never moves, changes or deletes a model. What Studio arranged differently from the file, such as names, is listed and is no fault.
 

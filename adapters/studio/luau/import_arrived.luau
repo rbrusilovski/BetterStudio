@@ -189,6 +189,7 @@ for index = params.from + 1, math.min(#parts, params.from + params.page) do
 		size = { part.Size.X, part.Size.Y, part.Size.Z },
 		mesh_id = found.id,
 		triangles = triangles(part, found.id),
+		anchored = part.Anchored,
 		pictures = pictures(part),
 	})
 	if os.clock() - started > params.seconds then

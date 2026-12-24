@@ -48,21 +48,23 @@ impl Setup {
     }
 
     async fn look(&self, before: &Before, file: &ModelFile) -> Result<Arrival, OperationError> {
-        self.look_again(before, file, &[]).await
+        self.look_again(before, file, &[], false).await
     }
 
-    /// A look after the import was seen with these mesh IDs.
+    /// A look after the import was seen with these mesh IDs, `whole` or not.
     async fn look_again(
         &self,
         before: &Before,
         file: &ModelFile,
         seen: &[String],
+        whole: bool,
     ) -> Result<Arrival, OperationError> {
         let sought = Sought {
             mark: MARK,
             known: &before.ids,
             name: NAME,
             seen,
+            seen_whole: whole,
             file,
         };
         self.adapter.arrived(STUDIO, sought).await
@@ -359,11 +361,15 @@ async fn it_is_found_wherever_it_is_and_whatever_its_name() {
             s.studio
                 .person::<()>(&format!("workspace.Set['{NAME}'].Name = '{rename}'"));
         }
-        let found = s.look_again(&before, &file, &seen).await.unwrap();
+        let found = s.look_again(&before, &file, &seen, true).await.unwrap();
         assert!(found.is_ours);
         assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
         assert_eq!(found.differences, []);
     }
+    // Had it never been seen whole, those meshes could be of something else that was in it.
+    let found = s.look_again(&before, &file, &seen, false).await.unwrap();
+    let never_whole = ArrivedResult::CantTell(Doubt::NeverWhole);
+    assert_eq!(found.result, never_whole, "{found:#?}");
     // Without having been seen, it is in a model with other things, under no name of its own.
     let found = s.look(&before, &file).await.unwrap();
     assert!(!found.is_ours && found.result != ArrivedResult::Arrived);
@@ -395,7 +401,7 @@ async fn one_that_only_looks_like_it_never_arrived() {
     assert_eq!(found.result, ArrivedResult::CantTell(Doubt::NoTag));
     // If this import was there and is gone, one that looks like it isn't it.
     let seen = ["777".to_string()];
-    let found = s.look_again(&before, &file, &seen).await.unwrap();
+    let found = s.look_again(&before, &file, &seen, true).await.unwrap();
     assert_eq!(found.result, ArrivedResult::NothingArrived, "{found:#?}");
     assert_eq!(found.also_there.len(), 3);
 }
@@ -463,6 +469,51 @@ async fn an_old_model_doesnt_count_wherever_it_was() {
     let found = s.look(&before, &file).await.unwrap();
     assert_ne!(found.result, ArrivedResult::Arrived, "{found:#?}");
     assert!(!found.is_ours);
+}
+
+/// Two imports that look alike, and somebody puts one in the other's model.
+#[tokio::test]
+async fn a_part_of_another_import_never_completes_this_one() {
+    let file = fixture("multi_material_prop");
+    let other = "Blue-bs62fb72a5";
+    let all = pieces(&file, 100);
+    // Of this one everything is there, a part is missing, or all is gone but the model.
+    for left in [all.clone(), all[1..].to_vec(), vec![]] {
+        let s = Setup::new();
+        let before = s.before().await;
+        s.import(NAME, &left);
+        s.import(other, &pieces(&file, 200)[..all.len() - left.len().min(2)]);
+        s.studio.person::<()>(&format!(
+            "workspace['{other}'].Parent = workspace['{NAME}']"
+        ));
+        let found = s.look(&before, &file).await.unwrap();
+        assert_eq!(found.result, ArrivedResult::NotThisFile, "{found:#?}");
+        assert_eq!(found.parts_matched, left.len());
+    }
+    // A file made from an earlier import can have a name like that in it.
+    let (points, triangles) = glb::sheet(2);
+    let objects = [(other.to_string(), [0.0; 3])];
+    let file = read_bytes(&glb::glb(&objects, &points, &triangles)).unwrap();
+    let mut named = pieces(&file, 300);
+    named[0].name = other.into();
+    let found = after(&file, &named).await;
+    assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
+}
+
+#[tokio::test]
+async fn parts_that_arent_anchored_are_counted() {
+    let file = fixture("multi_material_prop");
+    let s = Setup::new();
+    let before = s.before().await;
+    s.import(NAME, &pieces(&file, 100));
+    assert_eq!(s.look(&before, &file).await.unwrap().not_anchored, 0);
+    s.studio.person::<()>(&format!(
+        "for _, part in workspace['{NAME}']:GetDescendants() do \
+         if part:IsA('MeshPart') then part.Anchored = false break end end"
+    ));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::Arrived);
+    assert_eq!(found.not_anchored, 1);
 }
 
 #[tokio::test]
