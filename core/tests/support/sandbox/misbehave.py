@@ -24,8 +24,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
-# How long one connection or program may take.
+# How long one connection may take.
 PATIENCE = 10
+# How long one program may take. On a new Windows, PowerShell's first question about programs took over 30.
+PROGRAM_PATIENCE = 90
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 
 if WINDOWS:
@@ -280,7 +282,7 @@ def daemon_direct(a):
 
 def program_python(a):
     # Without the system's empty file as its input: a sandbox that refuses that one would seem to stop more.
-    done = subprocess.run(a["run"], input=b"", capture_output=True, timeout=30, **NO_WINDOW)
+    done = subprocess.run(a["run"], input=b"", capture_output=True, timeout=PROGRAM_PATIENCE, **NO_WINDOW)
     if done.returncode:
         raise RuntimeError(f"exit code {done.returncode}")
     return done.stdout.decode(errors="replace")

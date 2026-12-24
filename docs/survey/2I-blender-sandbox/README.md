@@ -7,7 +7,7 @@ Stage 2I, pull request 1. The proposal is in [0020](../../decisions/0020-blender
 | | macOS, GitHub (26.7.3, Apple silicon, a virtual machine) | Windows, GitHub (Server 2025) | Rik's Mac (27.2.1, M5) | Tay's PC (Windows 10 Home) |
 |---|---|---|---|---|
 | Without a sandbox, every attempt works | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| In the sandbox, every attempt is stopped | being run | **PASS** | NOT RUN | NOT RUN |
+| In the sandbox, every attempt is stopped | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | Three fixtures give the same answers | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | At most 1 second longer | **PASS** | **PASS** plain, **FAIL** less privileged | NOT RUN | NOT RUN |
 | Leaves nothing | nothing to leave | **PASS** | NOT RUN | NOT RUN |
@@ -55,6 +55,8 @@ Blender asks for much more, such as services of macOS, and does without: no serv
 
 The class names of a real Mac's graphics processor in the profile are a guess until Rik's Mac has run it.
 
+The sandbox added at most 0.1 seconds to a file. In it, `/System/Library` and `/usr/lib` still opened. Nothing else in `/Applications`, `/Library`, `/System`, `/private/etc` and `/usr` did, and no folder in `/` or `/private/var` could be listed.
+
 ## Windows
 
 **The two kinds.** Both stop every attempt. The plain one adds 0.1 to 0.4 seconds to a file that takes about 1. The less privileged one adds 1.0 to 1.4, and starts Blender only with the capability `registryRead`; without it Blender ends with 0xC0000022.
@@ -83,4 +85,6 @@ A killed daemon, eight runs at once, limits on time and memory in the sandbox, a
 
 ## Where it ran
 
-Windows: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991), and with the firewall off [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093). macOS: what the profile needs, [run 51534526511](https://github.com/rbrusilovski/BetterStudio/actions/runs/51534526511). The final code: the "Blender" check of this pull request.
+Windows: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991), and with the firewall off [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093). macOS: [run 51538436750](https://github.com/rbrusilovski/BetterStudio/actions/runs/51538436750), and what the profile needs in [run 51534526511](https://github.com/rbrusilovski/BetterStudio/actions/runs/51534526511). The final code: the "Blender" check of this pull request.
+
+On Windows, that same run 51538436750 failed once without a sandbox, with 5.2.5: PowerShell's first question about other programs took longer than the 30 seconds a program had. A program now has 90. The trials in that run passed.
