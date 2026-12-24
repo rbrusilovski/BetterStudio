@@ -283,6 +283,18 @@ fn mesh_inspect_says_on_both_sides_which_sandbox_there_was() {
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         std::fs::copy(stand_in, &program).unwrap();
         program
+    } else if cfg!(windows) {
+        // The sandbox may read this folder, as it may Program Files. Not a link, which would open the file it
+        // is linked to as well.
+        let may_read = "*S-1-15-2-2:(OI)(CI)RX";
+        let granted = std::process::Command::new("icacls.exe")
+            .arg(blender.path())
+            .args(["/grant", may_read])
+            .output();
+        assert!(granted.unwrap().status.success());
+        let program = blender.path().join("blender.exe");
+        std::fs::copy(stand_in, &program).unwrap();
+        program
     } else {
         let program = blender.path().join("blender.exe");
         std::fs::hard_link(stand_in, &program).unwrap();

@@ -26,7 +26,7 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
-use super::{Planted, Proof, real_blender, wait_for};
+use super::{Planted, Proof, holds, in_the_products_sandbox, real_blender, wait_for};
 
 const HELD: &str = include_str!("held.py");
 
@@ -356,6 +356,13 @@ fn has_ended(process: &OwnedHandle, most: Duration) -> bool {
     // SAFETY: the handle is open.
     let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), most.as_millis() as u32) };
     waited == WAIT_OBJECT_0
+}
+
+/// Everything outside is closed to it, and ordinary files give the same answers, not much later.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_held_blender_reaches_nothing_outside() {
+    leaves_nothing(|| holds(&in_the_products_sandbox, &[]));
 }
 
 /// Its time, a cancel and its memory end a Blender in the sandbox as they do one without, and nothing stays.
