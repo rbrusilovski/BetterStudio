@@ -5,7 +5,7 @@
 
 use betterstudio_core::ops::asset::unreadable;
 use betterstudio_core::ops::by_hand::can_import;
-use betterstudio_core::ops::by_hand::steps::ACCOUNT;
+use betterstudio_core::ops::by_hand::steps::{ACCOUNT, GUIDE};
 use betterstudio_core::ops::by_hand::yes::{Model, Yeses};
 use betterstudio_core::project::Project;
 use betterstudio_protocol::ErrorCode;
@@ -108,12 +108,16 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     // The very bytes that were shown: the file isn't read again.
     let named = path.relative_string();
     let yes = spot.give(&named, &model).map_err(failure)?;
-    // The person hears the steps from an agent, so this is the only place that shows them the true path.
+    // The person hears the steps from an agent, so this shows them the path without one.
     out.human(&format!(
         "Your yes is noted, and nothing was uploaded. It is for this copy of the file:\n\n\
          {}\n\n\
          Tell your agent to go on: it runs asset.import_by_hand again, and gives you the steps. When \
-         Studio asks for the file, copy the path from here. If your agent names another one, stop.",
+         Studio asks for the file, copy the path from here. If your agent names another one, stop. \
+         In Studio, the model's name is the file's name in that path, without .glb.\n\n\
+         Before you press Import, do the two checks on this page:\n\n\
+         {GUIDE}\n\n\
+         Keep this window open until you are done.",
         spot.shown(&yes)
     ));
     Ok(())
