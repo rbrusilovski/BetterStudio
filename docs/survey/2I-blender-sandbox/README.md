@@ -9,7 +9,7 @@ Stage 2I, pull request 1. The proposal is in [0020](../../decisions/0020-blender
 | Without a sandbox, every attempt works | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | In the proposed sandbox, every attempt is stopped | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | Three fixtures give the same answers | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| At most 1 second longer | **PASS**, at most 0.4 | **PASS**, at most 0.5 | NOT RUN | NOT RUN |
+| At most 1 second longer | **PASS**, at most 0.4 | **PASS**, at most 0.5, but once 1.2 | NOT RUN | NOT RUN |
 | Leaves nothing | nothing to leave | **PASS** | NOT RUN | NOT RUN |
 | An ordinary account | NOT RUN (an administrator) | **PASS**, with 5.3.0 only | NOT RUN | NOT RUN |
 
@@ -74,8 +74,9 @@ Two kinds of AppContainer were tried. The **less privileged** one is proposed. I
 | Titles of other windows, and the screen | **both seen** | stopped, by the window station of its own |
 | Start a program | **works,** but the same sandbox holds it | stopped, by a rule for this |
 | All other attempts | stopped | stopped |
-| Longer than without | up to 0.4 seconds | up to 0.5 seconds |
+| Longer than without | up to 0.5 seconds | up to 0.5 seconds, once 1.2 |
 
+- *The time.* Each number is one measurement, so a busy computer shows. Once, from the ordinary account, one of the three files took 1.8 seconds instead of 0.6, which is over the limit of 1 second more ([run 51576931286](https://github.com/rbrusilovski/BetterStudio/actions/runs/51576931286)). The same file was slow in the plain kind in that run too, and took 0.1 to 0.5 seconds more in all the others.
 - *The two capabilities.* Without `registryRead` Blender ends with 0xC0000022. Without `lpacCom` it takes a second longer to start; twelve others made no difference. `lpacCom` lets it ask Windows' services through COM, which the plain kind may too.
 - *Windows' services.* Two of them could start a program outside the sandbox, and both refused: "access denied", in both kinds. The **management service** said it as soon as Blender tried to connect (0x80070005). The **task scheduler** said it on its local channel (error 5), where all we asked was its version, and Windows didn't let Blender open its pipe. Without a sandbox both work. The scheduler's own library, which a program would normally use, ends with another error (0x800703f0 in the proposed kind), which doesn't show if it asked.
 - *The person's desktop.* Until the last version, Blender got only a desktop of its own, and the test looked for windows from there. When it also tried to open the person's desktop, **it could**, and read the titles and saw the screen ([run 51563277017](https://github.com/rbrusilovski/BetterStudio/actions/runs/51563277017), a FAIL, and [run 51565580073](https://github.com/rbrusilovski/BetterStudio/actions/runs/51565580073)). Four things were tried against that:
