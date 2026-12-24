@@ -44,13 +44,15 @@ Then set up a game folder with `betterstudio connect` in it (it asks before writ
 
 ## Blender
 
-Only the tools that read `.blend` files need it. Install Blender 5.2 or later from [blender.org](https://www.blender.org/download/). BetterStudio finds it in the usual place: `C:\Program Files\Blender Foundation\` on Windows, `/Applications` on macOS. If yours is somewhere else, or you have several and want a certain one, choose it once, in a terminal:
+Only the tools that read `.blend` files need it. Install Blender 5.2 or later from [blender.org](https://www.blender.org/download/). BetterStudio finds it in the usual place: `C:\Program Files\Blender Foundation\` on Windows, `/Applications` on macOS.
+
+**On Windows, Blender has to be in Program Files,** where its installer puts it: BetterStudio runs it in a sandbox, and Windows doesn't let it start there from most other folders. The sandbox keeps a `.blend` made to break Blender away from your files, the network and your other programs. It can still read Windows itself, installed programs and most of the computer's part of the registry and a few keys of yours, ask Windows' own services for something, and give a false answer.
+
+If you have several, or yours is somewhere else on macOS, choose the one you want once, in a terminal:
 
 ```sh
 betterstudio blender use "<path to the Blender program or app>"
 ```
-
-On Windows, Blender has to be in Program Files, where its installer puts it: BetterStudio runs it in a sandbox, and Windows doesn't let it start there from most other folders. The sandbox keeps a `.blend` made to break Blender away from your files, the network and your other programs. It can still read Windows itself and installed programs, and give a false answer.
 
 On macOS, Blender doesn't run in a sandbox yet. There such a file could reach your files and the network, so be careful with files from strangers. Each answer says whether there was a sandbox (`sandbox`). [`toolkit/README.md`](../toolkit/README.md) says what is protected, and how Blender is chosen and run.
 

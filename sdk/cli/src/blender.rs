@@ -63,7 +63,20 @@ fn run(out: Output, args: &BlenderUseArgs) -> Result<(), FrontDoorError> {
         found.name,
         file.display()
     ));
+    if cfg!(windows) && !is_in_program_files(&shown) {
+        out.human(
+            "This one isn't in Program Files. Windows usually doesn't let BetterStudio's sandbox start it there, \
+             and then the tools refuse to run it. If they do, install Blender in Program Files, where its \
+             installer puts it.",
+        );
+    }
     Ok(())
+}
+
+/// Whether a program on Windows is where every AppContainer may read, on whatever drive that is.
+fn is_in_program_files(program: &str) -> bool {
+    let folder = program.split('\\').nth(1).unwrap_or_default();
+    ["program files", "program files (x86)"].contains(&folder.to_lowercase().as_str())
 }
 
 fn ask_version(program: &str) -> Result<Version, FrontDoorError> {
@@ -79,4 +92,25 @@ fn ask_version(program: &str) -> Result<Version, FrontDoorError> {
         _ => None,
     }
     .ok_or_else(|| FrontDoorError::invalid("it doesn't answer as Blender; nothing was changed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_program_files_is_program_files() {
+        for (program, expected) in [
+            (
+                r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe",
+                true,
+            ),
+            (r"D:\program files (x86)\blender.exe", true),
+            (r"C:\Tools\Program Files\blender.exe", false),
+            (r"C:\Program Files of mine\blender.exe", false),
+            (r"C:\blender.exe", false),
+        ] {
+            assert_eq!(is_in_program_files(program), expected, "{program}");
+        }
+    }
 }

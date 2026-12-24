@@ -12,8 +12,8 @@
 //! process, which is there for this alone.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io;
+use std::fs::File;
+use std::io::{self, Seek, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::ExitCode;
@@ -78,6 +78,10 @@ const MAKE_AND_NAME: u32 = 0x0008 | 0x0002;
 /// Windows gives each (WINSTA_ACCESSGLOBALATOMS), and read its name (WINSTA_READATTRIBUTES). Measured with
 /// 5.2.5: without either of the first two, Windows ends it before it starts; without the third, it takes 0.9
 /// seconds longer; no other made a difference. So not the clipboard, which every run could read.
+///
+/// All of this sign-in's runs share the station, and so do ordinary programs with a sandbox of their own, such as
+/// browsers. The rights are of whoever made it first. If that was another program, they can be wider than these,
+/// and nothing checks that.
 const STATION: &str = "0x20022";
 
 /// PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT, which makes it a less privileged one.
@@ -98,17 +102,33 @@ pub fn start_if_asked() -> Option<ExitCode> {
     let mut next = || args.next().unwrap_or_default();
     let (profile, word, folder, program) = (next(), next(), next(), next());
     let more: Vec<OsString> = args.collect();
-    let started = start(&profile, Path::new(&folder), &program, &more).and_then(|blender| {
+    // Only ever a new file, so this argument can't be used to overwrite another. Without one the daemon hears
+    // that this broke down.
+    let Ok(mut word) = File::create_new(word) else {
+        return Some(ExitCode::FAILURE);
+    };
+    let started = sid_of(&profile).and_then(|sid| {
+        let desktop = own_desktop(sid).map_err(because("it got no desktop of its own"))?;
+        let blender = start(
+            sid,
+            desktop,
+            &AS_DECIDED,
+            Path::new(&folder),
+            &program,
+            &more,
+        )?;
         blender.is_held()?;
         // Before it runs, so that this is there however it ends.
-        fs::write(&word, STARTED)?;
+        word.write_all(STARTED.as_bytes())?;
         blender.run()
     });
     match started {
         // Not every code of Windows fits in an `ExitCode`.
         Ok(code) => std::process::exit(code.cast_signed()),
         Err(err) => {
-            let _ = fs::write(&word, err.to_string());
+            let _ = word.set_len(0);
+            let _ = word.rewind();
+            let _ = word.write_all(err.to_string().as_bytes());
             Some(ExitCode::FAILURE)
         }
     }
@@ -132,6 +152,7 @@ fn unless_zero(result: i32) -> io::Result<()> {
 struct Started {
     process: HANDLE,
     thread: HANDLE,
+    /// The AppContainer it has to be in, and the capabilities it may have there.
     container: PSID,
     capabilities: [PSID; 2],
 }
@@ -143,23 +164,46 @@ impl Drop for Started {
     }
 }
 
-fn start(
-    profile: &OsStr,
-    folder: &Path,
-    program: &OsStr,
-    args: &[OsString],
-) -> io::Result<Started> {
+/// The SID of a profile's AppContainer.
+fn sid_of(profile: &OsStr) -> io::Result<PSID> {
     let mut sid = ptr::null_mut();
     // SAFETY: the name ends in a zero, and `sid` is a place for the result.
     worked(unsafe { DeriveAppContainerSidFromAppContainerName(wide(profile).as_ptr(), &mut sid) })
         .map_err(because("Windows doesn't know its profile"))?;
-    let capabilities = [capability(CAPABILITIES[0])?, capability(CAPABILITIES[1])?];
-    let mut desktop = own_desktop(sid).map_err(because("it got no desktop of its own"))?;
+    Ok(sid)
+}
 
-    let mut enabled = capabilities.map(|sid| SID_AND_ATTRIBUTES {
-        Sid: sid,
-        Attributes: SE_GROUP_ENABLED as u32,
+/// What a program in the AppContainer may do.
+struct Rights {
+    capabilities: &'static [&'static str],
+    less_privileged: bool,
+    may_start_programs: bool,
+}
+
+/// Decision 0020, rule 4. Only a test asks for others, to see [`Started::is_held`] refuse them.
+const AS_DECIDED: Rights = Rights {
+    capabilities: &CAPABILITIES,
+    less_privileged: true,
+    may_start_programs: false,
+};
+
+/// Starts Blender in the AppContainer `sid` and on `desktop`, stopped before its first instruction.
+fn start(
+    sid: PSID,
+    mut desktop: Vec<u16>,
+    rights: &Rights,
+    folder: &Path,
+    program: &OsStr,
+    args: &[OsString],
+) -> io::Result<Started> {
+    let enabled = rights.capabilities.iter().map(|name| {
+        Ok(SID_AND_ATTRIBUTES {
+            Sid: capability(name)?,
+            Attributes: SE_GROUP_ENABLED as u32,
+        })
     });
+    let mut enabled = enabled.collect::<io::Result<Vec<_>>>()?;
+    let capabilities = [capability(CAPABILITIES[0])?, capability(CAPABILITIES[1])?];
     let container = SECURITY_CAPABILITIES {
         AppContainerSid: sid,
         Capabilities: enabled.as_mut_ptr(),
@@ -203,16 +247,20 @@ fn start(
             handles.as_ptr().cast(),
             size_of_val(&handles),
         )?;
-        set(
-            PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
-            ptr::from_ref(&NO_CHILD).cast(),
-            size_of_val(&NO_CHILD),
-        )?;
-        set(
-            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-            ptr::from_ref(&LESS_PRIVILEGED).cast(),
-            size_of_val(&LESS_PRIVILEGED),
-        )?;
+        if !rights.may_start_programs {
+            set(
+                PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                ptr::from_ref(&NO_CHILD).cast(),
+                size_of_val(&NO_CHILD),
+            )?;
+        }
+        if rights.less_privileged {
+            set(
+                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                ptr::from_ref(&LESS_PRIVILEGED).cast(),
+                size_of_val(&LESS_PRIVILEGED),
+            )?;
+        }
         let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -506,6 +554,74 @@ fn command_line(program: &[u16], args: &[OsString]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether a program that Windows started with these rights passes for one that is held. It never runs.
+    fn passes(rights: &Rights) -> Result<(), String> {
+        let profile = super::super::Profile::new().unwrap();
+        let sid = sid_of(profile.name.as_ref()).unwrap();
+        let program = OsStr::new(r"C:\Windows\System32\cmd.exe");
+        let folder = Path::new(r"C:\Windows\System32");
+        let started = start(sid, wide(""), rights, folder, program, &[]).unwrap();
+        started.is_held().map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn a_program_that_is_held_less_than_decided_is_refused() {
+        assert_eq!(passes(&AS_DECIDED), Ok(()));
+        let more = "Windows gives Blender more rights in it than it was asked to";
+        for (rights, expected) in [
+            (
+                Rights {
+                    less_privileged: false,
+                    ..AS_DECIDED
+                },
+                "Windows didn't put Blender in a less privileged AppContainer",
+            ),
+            (
+                Rights {
+                    may_start_programs: true,
+                    ..AS_DECIDED
+                },
+                more,
+            ),
+            (
+                Rights {
+                    capabilities: &["registryRead", "lpacCom", "internetClient"],
+                    ..AS_DECIDED
+                },
+                more,
+            ),
+        ] {
+            assert_eq!(passes(&rights), Err(expected.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_program_outside_an_appcontainer_or_in_another_is_refused() {
+        let profile = super::super::Profile::new().unwrap();
+        let other = super::super::Profile::new().unwrap();
+        let [sid, other] = [&profile, &other].map(|one| sid_of(one.name.as_ref()).unwrap());
+        let program = OsStr::new(r"C:\Windows\System32\cmd.exe");
+        let folder = Path::new(r"C:\Windows\System32");
+        let mut in_another = start(other, wide(""), &AS_DECIDED, folder, program, &[]).unwrap();
+        in_another.container = sid;
+        let said = in_another.is_held().unwrap_err().to_string();
+        assert!(said.contains("more rights"), "{said}");
+
+        // This program itself is in none. `ManuallyDrop`, because dropping it would end it.
+        let outside = std::mem::ManuallyDrop::new(Started {
+            // SAFETY: the call only gives a number that means this process.
+            process: unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() },
+            thread: ptr::null_mut(),
+            container: sid,
+            capabilities: in_another.capabilities,
+        });
+        let said = outside.is_held().unwrap_err().to_string();
+        assert!(
+            said.contains("didn't put Blender in an AppContainer"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn a_program_gets_each_argument_as_it_was_given() {

@@ -1959,12 +1959,12 @@ fn a_file_without_a_scene_of_its_own_gets_no_made_up_one() {
 
 // ---- with a real Blender
 
-/// A project with the files `support/mesh_files.py` makes.
 /// As a person's computer has it: a real Blender in the system's own sandbox, if it has one.
 fn with_real_blender() -> World {
     World::new(Some(&real_blender())).held_by(Sandbox::of_this_system)
 }
 
+/// A project with the files `support/mesh_files.py` makes.
 fn real_world() -> World {
     let program = real_blender();
     // On a new computer, Blender's first start fills a list of its own assets. Several first starts at once can
@@ -2504,10 +2504,14 @@ fn real_the_systems_sandbox_changes_no_answer() {
             } else {
                 errors.pointer_mut("/0/details")
             };
-            // An error of a file that never got to Blender has none.
             let said = said.and_then(Value::as_object_mut);
-            if let Some(sandbox) = said.and_then(|said| said.remove("sandbox")) {
-                assert_eq!(sandbox, json!(label), "{name}");
+            match said.and_then(|said| said.remove("sandbox")) {
+                Some(sandbox) => assert_eq!(sandbox, json!(label), "{name}"),
+                // An error of a file that never got to Blender has none.
+                None => assert!(
+                    result.output.is_none(),
+                    "{name}: an answer without its label"
+                ),
             }
             json!([name, answer, errors, warnings])
         };

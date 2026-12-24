@@ -8,9 +8,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/blender.yml
+      - toolkit/Cargo.toml
       - toolkit/src/blend/**
       - toolkit/src/blender/**
       - toolkit/src/process/**
+      - core/src/bin/betterstudio-daemon.rs
       - core/src/tools/blend_files.rs
       - core/src/tools/blender.rs
       - core/src/tools/mesh_*.rs

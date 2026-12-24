@@ -26,8 +26,8 @@ use std::thread;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, GetLastError, LocalFree, STATUS_ACCESS_DENIED,
-    STATUS_DLL_INIT_FAILED, STATUS_DLL_NOT_FOUND,
+    ERROR_ALREADY_EXISTS, GetLastError, LocalFree, STATUS_ACCESS_DENIED, STATUS_DLL_INIT_FAILED,
+    STATUS_DLL_NOT_FOUND,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS,
@@ -40,10 +40,10 @@ use windows_sys::Win32::Security::{
     CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, FreeSid, OBJECT_INHERIT_ACE, PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SYNCHRONIZE,
+    DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
+use windows_sys::Win32::System::Threading::CreateMutexW;
 
 use super::super::folder;
 use super::super::private_folder;
@@ -235,7 +235,7 @@ impl Profile {
         let number = RandomState::new().build_hasher().finish();
         let name = format!("{PROFILE}{number:016x}");
         // First of all, so that nobody finds the profile without it.
-        let in_use = mutex(&name)?;
+        let in_use = claim(&name)?.ok_or_else(|| io::Error::other("its name is taken"))?;
         let wide_name = wide(&name);
         let mut sid = Sid(ptr::null_mut());
         // SAFETY: the name ends in a zero, no capability is named, and `sid` is a place for the result.
@@ -278,7 +278,9 @@ impl Profile {
             let name = entry.file_name();
             if let Some(name) = name.to_str()
                 && name.starts_with(PROFILE)
-                && !is_in_use(name)
+                && let Ok(Some(_claimed)) = claim(name)
+                // Another run may have cleared it since the folder was read.
+                && fs::symlink_metadata(entry.path()).is_ok()
             {
                 let _ = delete(&self.all, name);
             }
@@ -298,12 +300,17 @@ impl Drop for Profile {
     }
 }
 
-/// Deletes a profile. Whatever ran in it may have left links in its folder, so that is emptied first in a way
-/// that follows none. If that fails, all of it stays.
+/// Deletes a profile. Whatever ran in it may have left links in its folder, or a link in its place, so the
+/// folder goes first, in a way that follows none. An empty one takes its place at once: it is by the folder that
+/// the next run finds a profile that is still there. If anything in it can't be deleted, the profile stays.
 fn delete(all: &Path, name: &str) -> io::Result<()> {
-    for entry in fs::read_dir(all.join(name)).into_iter().flatten() {
-        folder::remove(&entry?.path())?;
+    let its_own = all.join(name);
+    match folder::remove(&its_own) {
+        // A try before this one came that far.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        done => done?,
     }
+    fs::create_dir(its_own)?;
     // SAFETY: the name ends in a zero.
     worked(unsafe { DeleteAppContainerProfile(wide(name).as_ptr()) })
 }
@@ -333,27 +340,18 @@ fn mutex_name(profile: &str) -> Vec<u16> {
     wide(format!(r"Global\{profile}"))
 }
 
-fn mutex(profile: &str) -> io::Result<OwnedHandle> {
+/// Takes a profile's name, for as long as what this gives is there. `None` if its daemon, or another one that
+/// clears it, has it.
+fn claim(profile: &str) -> io::Result<Option<OwnedHandle>> {
     // SAFETY: the name ends in a zero. What comes back is a new handle that nothing else owns.
     unsafe {
         let made = CreateMutexW(ptr::null(), 0, mutex_name(profile).as_ptr());
+        let was_there = GetLastError() == ERROR_ALREADY_EXISTS;
         if made.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(OwnedHandle::from_raw_handle(made))
-    }
-}
-
-/// Whether its daemon is still there. In doubt, it is.
-fn is_in_use(profile: &str) -> bool {
-    // SAFETY: the name ends in a zero, and the handle is closed once.
-    unsafe {
-        let found = OpenMutexW(SYNCHRONIZE, 0, mutex_name(profile).as_ptr());
-        if found.is_null() {
-            return GetLastError() != ERROR_FILE_NOT_FOUND;
-        }
-        CloseHandle(found);
-        true
+        let made = OwnedHandle::from_raw_handle(made);
+        Ok((!was_there).then_some(made))
     }
 }
 
