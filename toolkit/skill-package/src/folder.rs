@@ -59,7 +59,7 @@ pub(crate) fn package_folder(folder: &Path) -> Result<PathBuf, Refused> {
 /// else, because what we would call broken may be right in the newer format. A file that can't be
 /// read or parsed says nothing here.
 pub(crate) fn refuse_newer(folder: &Path) -> Result<(), Refused> {
-    type Parse = fn(&'static str, &str) -> Result<Document, Refused>;
+    type Parse = fn(&str, &str) -> Result<Document, Refused>;
     let files: [(_, Parse); 2] = [
         (MANIFEST_FILE, Document::from_toml),
         (LICENSES_FILE, Document::from_json),

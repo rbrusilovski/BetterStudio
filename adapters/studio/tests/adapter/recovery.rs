@@ -185,6 +185,34 @@ async fn recovery_write_that_lands_after_the_first_readback_is_settled_by_the_se
     finish(a, &log).await;
 }
 
+/// The last readback counts (decision 0010 rule 13), also when a value is still at its baseline in
+/// both: the first one finds Reflectance as it was sent, and a person sets it back before the
+/// second.
+#[tokio::test]
+async fn recovery_goes_by_the_second_readback_when_the_two_differ() {
+    let log = LogDir::new();
+    let person = |n, value| format!("person_edit_at={n}:{ROUND_TRIP}:Reflectance={value}");
+    let scenario = format!(
+        "write_dies_before_apply,restart_same_id,{},{}",
+        person(1, 0.5),
+        person(2, 0.75)
+    );
+    let a = adapter(&scenario, &log);
+    // Both edits happen in the first server too, so its third read has the write's baseline.
+    read(&a).await;
+    read(&a).await;
+    let first = read(&a).await;
+    let mut request = transparency(0.5);
+    let reflectance = ("Reflectance".to_string(), PropertyValue::Number(0.5));
+    request.properties.extend([reflectance]);
+    let r = a.set_properties(&request, Some(&first.revision), false);
+    let r = r.await.into_result(false);
+    assert_eq!(readbacks_after_the_write(&log), 2);
+    assert_eq!(states(&r), [ChangeState::Unknown; 2], "{r:#?}");
+    assert_eq!(recovery(&r)["reason"], "not_landed_yet", "{r:#?}");
+    finish(a, &log).await;
+}
+
 #[tokio::test]
 async fn recovery_write_dies_before_apply_stays_unknown_and_in_doubt() {
     // R3 as decision 0010 rule 13 now says (D4): two readbacks at the baseline prove nothing,

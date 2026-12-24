@@ -1,4 +1,4 @@
-//! `skill.toml`, `licenses.json` and the lock file as one kind of tree, and taking it apart field
+//! `skill.toml`, `licenses.json`, the lock file and a project's changes as one kind of tree, and taking it apart field
 //! by field. Written by hand rather than derived, because a derived error repeats what the file
 //! says.
 
@@ -53,12 +53,12 @@ pub(crate) enum Value {
 
 /// A file taken apart.
 pub(crate) struct Document {
-    file: &'static str,
+    file: String,
     root: Value,
 }
 
 impl Document {
-    pub fn from_toml(file: &'static str, text: &str) -> Result<Self, Refused> {
+    pub fn from_toml(file: &str, text: &str) -> Result<Self, Refused> {
         let read = || {
             let lines = Lines::of(text);
             match DeTable::parse(text) {
@@ -75,10 +75,13 @@ impl Document {
         let root = root
             .map_err(|err| Refused::unreadable(Some(file), &err))?
             .map_err(|line| broken(file, line, "isn't valid TOML, or gives a field twice"))?;
-        Ok(Self { file, root })
+        Ok(Self {
+            file: file.into(),
+            root,
+        })
     }
 
-    pub fn from_json(file: &'static str, text: &str) -> Result<Self, Refused> {
+    pub fn from_json(file: &str, text: &str) -> Result<Self, Refused> {
         let line = Cell::new(1);
         let mut json = serde_json::Deserializer::from_reader(ByLine {
             left: text.as_bytes(),
@@ -95,19 +98,22 @@ impl Document {
             };
             broken(file, Some(err.line()), message)
         })?;
-        Ok(Self { file, root })
+        Ok(Self {
+            file: file.into(),
+            root,
+        })
     }
 
     /// The top table, once its `format_version` is one we read. That is looked at first, so a
     /// newer file is called newer and not broken.
     pub fn open(self, found: &mut Findings) -> Result<(Reader, Table), Refused> {
+        let Value::Table(entries) = self.root else {
+            return Err(broken(&self.file, None, "must be a table of fields"));
+        };
         let reader = Reader(RefCell::new(Places {
             file: self.file,
             lines: BTreeMap::new(),
         }));
-        let Value::Table(entries) = self.root else {
-            return Err(broken(self.file, None, "must be a table of fields"));
-        };
         let mut top = Table {
             field: String::new(),
             line: None,
@@ -327,7 +333,7 @@ impl Table {
         self.entries.sort_by_key(|(_, node)| node.line);
         for (_, node) in self.entries {
             found.add(Finding {
-                file: Some(reader.0.borrow().file.into()),
+                file: Some(reader.0.borrow().file.clone()),
                 line: Some(node.line),
                 field: (!self.field.is_empty()).then(|| self.field.clone()),
                 message: "has a field the format doesn't know".into(),
@@ -340,14 +346,14 @@ impl Table {
 /// The line of every field that was read, for what is said about the file later.
 #[derive(Debug, Clone)]
 pub(crate) struct Places {
-    file: &'static str,
+    file: String,
     lines: BTreeMap<String, usize>,
 }
 
 impl Places {
     pub fn finding(&self, field: &str, message: String) -> Finding {
         Finding {
-            file: Some(self.file.into()),
+            file: Some(self.file.clone()),
             line: self.line(field),
             field: Some(field.into()),
             message,

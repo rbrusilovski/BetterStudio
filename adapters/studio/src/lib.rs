@@ -91,9 +91,13 @@ pub struct StudioAdapter {
     skip_value_precheck: std::sync::atomic::AtomicBool,
 }
 
-/// How long a script read may still take once the daemon has been asked to stop. The daemon gives its
-/// requests 10 s then (decision 0006 rule 5), so its caller still gets an answer.
-const TIME_AFTER_STOP: Duration = Duration::from_secs(8);
+/// How long a read or an edit may still wait for Studio once the daemon has been asked to stop. The
+/// daemon gives its requests 10 s then (decision 0006 rule 5), so its caller still gets an answer.
+pub(crate) const TIME_AFTER_STOP: Duration = Duration::from_secs(8);
+
+/// How long the checks before an edit may still take then. An edit that hasn't passed them by that
+/// time isn't sent; for one that has, Studio has the rest of [`TIME_AFTER_STOP`] to answer.
+pub(crate) const SEND_AFTER_STOP: Duration = Duration::from_secs(5);
 
 impl StudioAdapter {
     /// An adapter with this connection configuration. Starts nothing.
@@ -217,13 +221,13 @@ impl StudioAdapter {
             .await;
     }
 
-    /// Returns once the daemon has been stopping for [`TIME_AFTER_STOP`].
-    async fn stopped_long_enough(&self) {
+    /// Returns once the daemon has been stopping for `long`.
+    pub(crate) async fn stopping_for(&self, long: Duration) {
         let mut stopping = self.winding_down.subscribe();
         // An error would mean the sender is gone, but this adapter owns it.
         let since = stopping.wait_for(Option::is_some).await.map(|since| *since);
         if let Ok(Some(since)) = since {
-            tokio::time::sleep_until((since + TIME_AFTER_STOP).into()).await;
+            tokio::time::sleep_until((since + long).into()).await;
         }
     }
 
@@ -231,12 +235,12 @@ impl StudioAdapter {
     /// [`TIME_AFTER_STOP`]: `capability_unavailable`, `daemon_stopping`.
     pub fn read_before_the_daemon_stops<T>(
         &self,
-        studio_id: &str,
+        studio_id: Option<&str>,
         read: impl Future<Output = Result<T, OperationError>>,
     ) -> impl Future<Output = Result<T, OperationError>> {
         self.unless(
             async move {
-                self.stopped_long_enough().await;
+                self.stopping_for(TIME_AFTER_STOP).await;
                 Err(errors::read_cut_short(studio_id))
             },
             read,

@@ -539,10 +539,10 @@ fn instance(ctx: &Context<'_>, item: &Tested, revision: &Revision) -> Look {
         return Look::Unconfirmed(Reason::NotTracked);
     };
     let host = ctx.daemon().studio();
-    match host.run(
-        host.adapter()
-            .still_at(studio_id, path, unique_id, revision),
-    ) {
+    let adapter = host.adapter();
+    let look = async { Ok(adapter.still_at(studio_id, path, unique_id, revision).await) };
+    let look = adapter.read_before_the_daemon_stops(Some(studio_id), look);
+    match host.run(look).and_then(|look| look) {
         Ok(StillAt::Same) => Look::Same,
         Ok(StillAt::Moved) => Look::Stale(StaleReason::ChangedOutside),
         Ok(StillAt::Gone) => Look::Stale(StaleReason::Gone),

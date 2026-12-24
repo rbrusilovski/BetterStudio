@@ -55,6 +55,11 @@ impl Copies {
         self.folder.join(id.as_str()).join(sha256)
     }
 
+    /// A copy's folder, from the project's.
+    pub fn name(id: &SkillId, pin: &Pin) -> String {
+        format!("{CONFIG_DIR}/{FOLDER}/{id}/{}", pin.sha256)
+    }
+
     fn list(&self, id: &SkillId, sha256: &str) -> PathBuf {
         self.folder
             .join(id.as_str())
@@ -90,8 +95,9 @@ impl Copies {
     pub fn read(&self, id: &SkillId, pin: &Pin, shipped: Option<&Package>) -> Result<Package, Bad> {
         let copy = self.copy(id, &pin.sha256);
         let what = format!(
-            "the copy of `{id}` {} in {CONFIG_DIR}/{FOLDER}/{id}/{}",
-            pin.version, pin.sha256
+            "the copy of `{id}` {} in {}",
+            pin.version,
+            Self::name(id, pin)
         );
         match files::is_there(&copy) {
             Ok(true) => {}
@@ -170,8 +176,11 @@ impl Copies {
             new.finish(&copy)?;
             Ok(aside)
         };
-        let aside = write()
-            .map_err(|err| failed(&format!("the copy of `{id}` couldn't be written"), &err))?;
+        let what = format!(
+            "the copy of `{id}` {} couldn't be written, so the project's skills stay as they were",
+            pin.version
+        );
+        let aside = write().map_err(|err| failed(&what, &err))?;
         // The disk says what it has, not we.
         match self.read(id, pin, None) {
             Ok(_) => Ok(Put {

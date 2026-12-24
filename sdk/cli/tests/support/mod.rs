@@ -778,6 +778,21 @@ impl Drop for Started<'_> {
     }
 }
 
+/// Runs `args` and stops the daemon once Studio's server has been asked for its open Studios `n`
+/// times, which it doesn't answer the last time.
+pub fn stopped_while_listing(n: usize, args: &[&str]) -> Run {
+    let env = Env::with_scenario(&format!("normal,never_answer={n}:list_roblox_studios"));
+    let daemon = Foreground::start(&env);
+    let going = env.start(args);
+    let deadline = Instant::now() + TIMEOUT;
+    while env.fake.count("tools/call list_roblox_studios") < n {
+        assert!(Instant::now() < deadline, "{:#?}", env.fake.lines());
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    daemon.stop();
+    going.end()
+}
+
 /// The fake server's request log, in a temporary folder. Kills every fake it lists that is still
 /// running when dropped.
 pub struct FakeLog {
@@ -1054,6 +1069,19 @@ pub fn skills_of_our_own(env: &mut Env) -> TempDir {
     env.set("HOME", &home);
     env.set("USERPROFILE", &home);
     dir
+}
+
+/// Adds a later version of one of [`skills_of_our_own`], before the daemon starts: the same package
+/// with another version number.
+pub fn a_later_version(skills: &TempDir, name: &str, old: &str, new: &str) {
+    let skills = skills.path().join("skills");
+    let folder = skills.join(format!("{name}-{new}"));
+    copy_folder(&skills.join(name), &folder);
+    let toml = std::fs::read_to_string(folder.join("skill.toml")).unwrap();
+    let line = format!("\nversion = \"{old}\"\n");
+    assert!(toml.contains(&line), "{toml}");
+    let toml = toml.replace(&line, &format!("\nversion = \"{new}\"\n"));
+    std::fs::write(folder.join("skill.toml"), toml).unwrap();
 }
 
 /// Makes a home folder that holds only the person's choice of a Blender that is gone. So a test gives

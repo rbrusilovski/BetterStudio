@@ -301,7 +301,7 @@ impl Readback {
     pub fn read(host: &StudioHost, studio_id: &str, studio_path: &str) -> Self {
         let adapter = host.adapter();
         let read = adapter.read_script_source(studio_id, studio_path);
-        let read = match host.run(adapter.read_before_the_daemon_stops(studio_id, read)) {
+        let read = match host.run(adapter.read_before_the_daemon_stops(Some(studio_id), read)) {
             Ok(read) => read,
             Err(err) => return Readback::Failed(err),
         };

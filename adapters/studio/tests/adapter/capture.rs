@@ -4,14 +4,17 @@
 //! Nearly every test ends by checking that the camera is where it started: that must hold however a
 //! capture ends.
 
+use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode};
+use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode, Viewport};
 use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::test_support::{call, connection, cut_next_call, linger};
 use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 
 use crate::support::{
     LogDir, STUDIO, adapter, adapter_with_timeout, fixtures, patient_config, world_config,
@@ -141,13 +144,193 @@ async fn a_picture_from_the_camera_asked_for_and_the_persons_camera_goes_back() 
 async fn a_playtest_is_seen_as_its_player_sees_it() {
     let log = LogDir::new();
     let a = adapter("playtest=already", &log);
-    for request in [here(), aside()] {
-        let shot = take(&a, &request).await.unwrap();
-        assert_eq!(shot.mode, Mode::Play);
-    }
-    assert_eq!(log.count("picture Client"), 2);
-    assert!(moved_and_back(&log));
+    let shot = take(&a, &here()).await.unwrap();
+    assert_eq!(shot.mode, Mode::Play);
+    assert_eq!(log.count("picture Client"), 1);
     a.shutdown().await;
+}
+
+/// Real Studio takes the camera back there, so it isn't tried.
+#[tokio::test]
+async fn another_camera_in_a_playtest_is_refused_before_anything_runs() {
+    let log = LogDir::new();
+    let err = fails("playtest=already", &aside(), &log).await;
+    assert_eq!(reason(&err), "camera_in_playtest");
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert!(!err.retriable && !maybe_moved(&err));
+    assert!(err.message.contains("Leave out `camera`"), "{err:?}");
+    assert_eq!(log.count("tools/call execute_luau"), 0);
+    assert_eq!(log.count("tools/call screen_capture"), 0);
+}
+
+/// Judged on real Studio's own pictures: the white one it gave with a script tab in front, and ones
+/// that show the view.
+#[tokio::test]
+async fn a_hidden_views_picture_shows_nothing() {
+    let log = LogDir::new();
+    let a = adapter("capture=hidden", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    let err = shot.check(STUDIO).unwrap_err();
+    assert_eq!(reason(&err), "blank_picture");
+    assert!(err.retriable && err.message.contains("make it bigger"));
+    let viewport = &err.details.as_ref().unwrap()["viewport"];
+    assert_eq!(
+        *viewport,
+        serde_json::json!({ "width": 1280.0, "height": 720.0 })
+    );
+    a.shutdown().await;
+
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for real in [
+        "adapters/studio/tests/fixtures/pictures/real.jpg",
+        "docs/survey/2E-local-build/results-macos/1-build.jpg",
+        "docs/survey/2E-local-build/results-macos/4-edit.jpg",
+        "docs/survey/2E-local-build/results-macos/4-playtest-built-by-client.jpg",
+    ] {
+        let shot = Captured {
+            picture: std::fs::read(repo.join(real)).unwrap(),
+            ..shot.clone()
+        };
+        assert!(shot.check(STUDIO).is_ok(), "{real}, from real Studio");
+    }
+}
+
+/// `shot` with another picture, of a view of `width` by `height`.
+fn pictured(shot: &Captured, picture: DynamicImage, (width, height): (f64, f64)) -> Captured {
+    let mut bytes = Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, ImageFormat::Png).unwrap();
+    Captured {
+        picture: bytes.into_inner(),
+        viewport: Viewport { width, height },
+        ..shot.clone()
+    }
+}
+
+/// Nearly white, a little shaded: one flat colour to the check, but not mostly exactly one.
+fn shaded(width: u32, height: u32) -> RgbImage {
+    RgbImage::from_fn(width, height, |x, y| {
+        Rgb([(250 + (x / 40 + y / 40) % 5) as u8; 3])
+    })
+}
+
+/// How real Studio draws its cube in a small view isn't known. This is the worst that `CUBE` allows
+/// for: three times as big as in the real picture, whose view was 848 by 670, in every other view.
+/// The rest is a little shaded, so that only leaving out the corner can tell.
+#[tokio::test]
+async fn a_hidden_view_shows_nothing_at_any_size() {
+    let log = LogDir::new();
+    let a = adapter("capture=hidden", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    let real = image::load_from_memory(&shot.picture).unwrap();
+    let as_it_was = pictured(&shot, real.clone(), (848.0, 670.0)).check(STUDIO);
+    assert_eq!(reason(&as_it_was.unwrap_err()), "blank_picture");
+    let cube = real.crop_imm(real.width() - 170, 0, 170, 196);
+
+    for view in [
+        (361.0, 300.0),
+        (300.0, 361.0),
+        (330.0, 863.0),
+        (640.0, 370.0),
+        (800.0, 330.0),
+        (848.0, 670.0),
+        (2732.0, 2160.0),
+    ] {
+        // Studio's pictures are 1080 high.
+        let width = (1080.0 * view.0 / view.1) as u32;
+        let grown = |side: u32| (f64::from(side) * 3.0 * 670.0 / view.1) as u32;
+        let cube = cube.resize_exact(grown(170), grown(196), FilterType::Triangle);
+        let mut picture = shaded(width, 1080);
+        let left = i64::from(width) - i64::from(cube.width());
+        image::imageops::overlay(&mut picture, &cube.into_rgb8(), left, 0);
+        let err = pictured(&shot, picture.into(), view).check(STUDIO);
+        assert_eq!(reason(&err.unwrap_err()), "blank_picture", "{view:?}");
+    }
+}
+
+/// Too small is a view that is small both ways. Found only after the camera was moved, it is a failure
+/// and no refusal, and the camera goes back.
+#[tokio::test]
+async fn a_view_is_too_small_only_both_ways() {
+    let log = LogDir::new();
+    let a = adapter("capture=narrow_view,capture=real", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    assert!(shot.check(STUDIO).is_ok());
+
+    for (scenario, code) in [
+        ("capture=small_view", ErrorCode::CapabilityUnavailable),
+        ("capture=shrinks", ErrorCode::Internal),
+    ] {
+        let log = LogDir::new();
+        let err = fails(scenario, &aside(), &log).await;
+        assert_eq!((err.code, reason(&err)), (code, "view_too_small"));
+        assert_eq!(err.details.as_ref().unwrap()["viewport"]["width"], 360.0);
+        assert!(err.retriable && !maybe_moved(&err), "{err:?}");
+        assert_eq!(log.count("tools/call screen_capture"), 0);
+        assert_eq!(moved_and_back(&log), scenario == "capture=shrinks");
+    }
+}
+
+/// Leaving out the corner costs no more good pictures than it must.
+#[tokio::test]
+async fn a_shown_view_passes_wherever_something_shows_outside_the_corner() {
+    let log = LogDir::new();
+    let a = adapter("capture=real", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    let real = image::load_from_memory(&shot.picture).unwrap();
+    for view in [(361.0, 300.0), (300.0, 361.0), (330.0, 863.0)] {
+        let shown = pictured(&shot, real.clone(), view).check(STUDIO);
+        assert!(shown.is_ok(), "{view:?}: {shown:?}");
+    }
+
+    for (place, x, y, shows) in [
+        ("top left", 100, 100, true),
+        ("bottom left", 100, 900, true),
+        ("bottom right", 1200, 900, true),
+        ("top right", 1200, 100, false),
+    ] {
+        // A plain wall, a little shaded. One of exactly one colour is refused.
+        let mut picture = shaded(1366, 1080);
+        let thing = RgbImage::from_pixel(60, 60, Rgb([90; 3]));
+        image::imageops::overlay(&mut picture, &thing, x, y);
+        let shown = pictured(&shot, picture.into(), (848.0, 670.0)).check(STUDIO);
+        assert_eq!(shown.is_ok(), shows, "{place}: {shown:?}");
+    }
+}
+
+/// The cube and the notice as big as real Studio drew them on a view of 848 by 670, in smaller ones
+/// too.
+#[tokio::test]
+async fn a_hidden_view_with_a_plugins_notice_on_it_shows_nothing() {
+    let log = LogDir::new();
+    let a = adapter("capture=hidden_notice", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    let made = image::load_from_memory(&shot.picture).unwrap();
+    let cube = made.crop_imm(1200, 0, 166, 192);
+    let notice = made.crop_imm(806, 895, 560, 185);
+    for view in [
+        (848.0, 670.0),
+        (1919.0, 1079.0),
+        (361.0, 300.0),
+        (296.0, 371.0),
+        (330.0, 863.0),
+    ] {
+        let width = (1080.0 * view.0 / view.1) as u32;
+        let mut picture = RgbImage::from_pixel(width, 1080, Rgb([25, 26, 31]));
+        for (drawn, at_the_bottom) in [(&cube, false), (&notice, true)] {
+            let sized = |side: u32| (f64::from(side) * 670.0 / view.1) as u32;
+            let (wide, high) = (sized(drawn.width()), sized(drawn.height()));
+            let drawn = drawn.resize_exact(wide, high, FilterType::Triangle);
+            let top = if at_the_bottom { 1080 - high } else { 0 };
+            let left = i64::from(width) - i64::from(wide);
+            image::imageops::overlay(&mut picture, &drawn.into_rgb8(), left, i64::from(top));
+        }
+        let err = pictured(&shot, picture.into(), view).check(STUDIO);
+        assert_eq!(reason(&err.unwrap_err()), "blank_picture", "{view:?}");
+    }
 }
 
 #[tokio::test]
@@ -158,6 +341,7 @@ async fn without_a_view_to_show_it_refuses_and_takes_no_picture() {
         ("playtest=silent", "studio_busy"),
         ("capture=other_view", "other_view"),
         ("capture=not_drawing", "not_drawing"),
+        ("capture=small_view", "view_too_small"),
         ("capture=no_camera", "no_camera"),
         ("capture=frames_unknown", "drawing_unknown"),
     ] {
@@ -305,14 +489,12 @@ async fn a_studio_that_forgets_the_move_is_never_said_to_have_its_camera_back() 
 
 #[tokio::test]
 async fn a_playtest_that_ends_before_the_first_look_is_a_refusal_that_says_so() {
-    for request in [here(), aside()] {
-        let log = LogDir::new();
-        let scenario = "playtest=already,capture=play_ends_early";
-        let err = fails(scenario, &request, &log).await;
-        assert_eq!(reason(&err), "view_changed", "{err:?}");
-        assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
-        assert!(err.retriable && !maybe_moved(&err));
-    }
+    let log = LogDir::new();
+    let scenario = "playtest=already,capture=play_ends_early";
+    let err = fails(scenario, &here(), &log).await;
+    assert_eq!(reason(&err), "view_changed", "{err:?}");
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert!(err.retriable && !maybe_moved(&err));
 }
 
 /// Nothing that fails after the camera was moved, or a picture asked for, reads as a refusal: then
@@ -328,7 +510,6 @@ async fn a_failure_halfway_is_never_a_refusal() {
         ("capture=ignores_aim", aside()),
         ("capture=error", here()),
         ("playtest=already,capture=play_ends", here()),
-        ("playtest=already,capture=play_ends", aside()),
     ] {
         let log = LogDir::new();
         let err = fails(scenario, &request, &log).await;
@@ -336,7 +517,7 @@ async fn a_failure_halfway_is_never_a_refusal() {
         assert!(err.retriable, "{scenario}: {err:?}");
         if scenario.ends_with("play_ends") {
             assert_eq!(reason(&err), "view_changed");
-            assert!(!maybe_moved(&err), "its camera went with it: {err:?}");
+            assert!(!maybe_moved(&err), "{err:?}");
         } else if request.camera.is_some() && scenario != "capture=ignores_aim" {
             assert!(!maybe_moved(&err), "{scenario}: {err:?}");
             assert!(never_moved(&log) || moved_and_back(&log), "{scenario}");

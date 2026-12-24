@@ -275,17 +275,32 @@ impl StudioAdapter {
     /// [`ProbeReport::add_studio`]); when there is no use in making it, it says why.
     pub async fn probe_without_luau(&self, studio_id: Option<&str>) -> ProbeReport {
         let connection = self.connection();
-        let server = match connection.server_info().await {
-            Ok(info) => info,
-            Err(e) => return Self::probe_unreachable(&e, studio_id),
+        let reached = async {
+            Ok(match connection.server_info().await {
+                Ok(server) => connection.contract().await.map(|c| (server, c)),
+                Err(e) => Err(e),
+            })
         };
-        let contract = match connection.contract().await {
-            Ok(c) => c,
-            Err(e) => return Self::probe_unreachable(&e, studio_id),
+        let not_connected = UnavailableReason::NotConnected;
+        let reached = self.read_before_the_daemon_stops(studio_id, reached);
+        let (server, contract) = match reached.await {
+            Ok(Ok(reached)) => reached,
+            Ok(Err(e)) => {
+                let os = matches!(e, CallError::Unsupported);
+                let reason = if os {
+                    UnavailableReason::Os
+                } else {
+                    not_connected
+                };
+                return Self::probe_unreachable(&errors::from_call_error(&e), reason, studio_id);
+            }
+            Err(e) => return Self::probe_unreachable(&e, not_connected, studio_id),
         };
 
         let instances = if contract.allows(Feature::ProbeInstances) {
-            self.list_instances(studio_id).await
+            let list = async { Ok(self.list_instances(studio_id).await) };
+            let list = self.read_before_the_daemon_stops(studio_id, list);
+            list.await.unwrap_or_else(ProbePart::err)
         } else {
             ProbePart::err(errors::feature_off(Feature::ProbeInstances, &contract))
         };
@@ -332,7 +347,9 @@ impl StudioAdapter {
                 .filter(asked)
                 .filter(|s| s.has_fixture_copy_open())
                 .collect();
-            if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
+            if instances.value.is_none() {
+                Some(UnavailableReason::NotConnected)
+            } else if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
                 Some(UnavailableReason::Busy)
             } else if copies.is_empty() {
                 Some(UnavailableReason::NotAFixture)
@@ -359,13 +376,11 @@ impl StudioAdapter {
     }
 
     /// The probe when the server can't be reached at all: every part carries the same error.
-    fn probe_unreachable(e: &CallError, studio_id: Option<&str>) -> ProbeReport {
-        let error = errors::from_call_error(e);
-        let reason = if matches!(e, CallError::Unsupported) {
-            UnavailableReason::Os
-        } else {
-            UnavailableReason::NotConnected
-        };
+    fn probe_unreachable(
+        error: &OperationError,
+        reason: UnavailableReason,
+        studio_id: Option<&str>,
+    ) -> ProbeReport {
         ProbeReport {
             server: ProbePart::err(error.clone()),
             contract: ProbePart::err(error.clone()),
@@ -438,7 +453,9 @@ impl StudioAdapter {
 
     /// One Studio's build, place and fixture marker, through one `execute_luau` call in Edit.
     pub async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
-        self.details_as(None, studio_id).await
+        let details = async { Ok(self.details_as(None, studio_id).await) };
+        let details = self.read_before_the_daemon_stops(Some(studio_id), details);
+        details.await.unwrap_or_else(ProbePart::err)
     }
 
     /// [`Self::studio_details`], for whoever `held` that Studio, or else beside everyone's calls.

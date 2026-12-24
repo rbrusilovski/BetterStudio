@@ -1,4 +1,4 @@
-//! Reads and checks a skill package and a project's lock file (roadmap 2B). The format is
+//! Reads and checks a skill package, a project's lock file and its own changes to a skill (roadmap 2B). The format is
 //! [decision 0019](../../../docs/decisions/0019-skill-package-and-lock.md) and its
 //! [format page](../../../docs/survey/2B-skill-format/README.md); this crate only follows them.
 //!
@@ -8,12 +8,15 @@
 //!   limits, the entry page's headings, and the operations its pages name. A version the lock file
 //!   already names is never refused for these.
 //! - [`LockFile::parse`] reads a lock file, all or nothing.
+//! - [`Overrides::read`] reads a project's own changes to a skill, and [`Overrides::check`] compares
+//!   them with one version of it.
 //!
 //! **Nothing here follows, runs or trusts a package.** A [`Refused`] names the file, the line and
 //! the field, but never repeats a value: until a person approves a package, none of its text may
 //! reach an agent (0019 rule 6), and an error is a way to reach one. There is one exception, which
 //! the format page describes: a refusal may name a file whose path has the form a package allows,
-//! marked as the package's own name. Any other file is given by its number.
+//! marked as the package's own name. Any other file is given by its number. A project's own changes
+//! are no package's: what is said about them names the parts they are for.
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
@@ -29,6 +32,7 @@ mod forms;
 mod licenses;
 mod lock;
 mod manifest;
+mod overrides;
 mod package;
 mod text;
 pub mod tokens;
@@ -47,6 +51,7 @@ pub use forms::{SkillId, SkillVersion};
 pub use licenses::Source;
 pub use lock::{LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, Origin, Pin};
 pub use manifest::{Manifest, NeededSkill, Part, PartKind, SkillTool, Stage};
+pub use overrides::{NOTES_TOKENS, OVERRIDES_FOLDER, Overrides};
 pub use package::Package;
 
 /// The only `format_version` this crate reads, in every file of the format.

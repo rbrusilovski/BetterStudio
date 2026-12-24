@@ -289,20 +289,35 @@ fn circles_are_refused_and_never_followed() {
     }
 }
 
-/// A long chain is followed without running out of room, and quickly.
+/// A long chain is followed without running out of room, and four times the length takes about four
+/// times as long. It isn't held to a number of seconds, because a slow computer fails that.
 #[test]
 fn a_chain_of_two_hundred_skills_is_fine() {
     let name = |nth: usize| format!("link-{nth}");
-    let makes: Vec<Make> = (0..200)
-        .map(|nth| match nth {
-            0 => make(&name(0), "1.0.0"),
-            _ => make(&name(nth), "1.0.0").needs(&name(nth - 1), "1.0.0", "2.0.0", false),
-        })
-        .collect();
-    let world = merged(&makes.iter().collect::<Vec<_>>());
-    let started = std::time::Instant::now();
-    assert_eq!(world.open(&name(199)).unwrap().packages.len(), 200);
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    let link = |nth| match nth {
+        0 => make(&name(0), "1.0.0"),
+        _ => make(&name(nth), "1.0.0").needs(&name(nth - 1), "1.0.0", "2.0.0", false),
+    };
+    let chains = [50, 200].map(|length| {
+        let makes: Vec<Make> = (0..length).map(link).collect();
+        let world = merged(&makes.iter().collect::<Vec<_>>());
+        let last = name(length - 1);
+        // The first time writes the copies, which takes as long as the disk wants.
+        assert_eq!(world.open(&last).unwrap().packages.len(), length);
+        (world, last)
+    });
+    // In turns, and the fastest of each, so that what else the computer does counts for little.
+    let mut fastest = [std::time::Duration::MAX; 2];
+    for _ in 0..5 {
+        for (fastest, (world, last)) in fastest.iter_mut().zip(&chains) {
+            let started = std::time::Instant::now();
+            world.open(last).unwrap();
+            *fastest = started.elapsed().min(*fastest);
+        }
+    }
+    let [short, long] = fastest;
+    // With the square of the length it would be 16 times as long.
+    assert!(long < short * 9, "{short:?} for 50, {long:?} for 200");
 }
 
 #[test]
@@ -554,20 +569,21 @@ fn refusal(world: &World, name: &str) -> String {
     message
 }
 
-/// The needed version could only come if another one went, and nobody knows whether that could be
-/// undone: another skill waits for approval, or the one that would go is a person's own.
+/// The needed version is an update away, which another skill can go with. If the one that is there is
+/// a person's own, nothing changes it into BetterStudio's.
 #[test]
 fn nothing_has_to_go_for_a_needed_skill() {
     let user = make("user", "1.0.0").needs("base", "2.0.0", "3.0.0", false);
     let other = make("other", "1.0.0").needs("base", "1.0.0", "3.0.0", false);
     let bases = [make("base", "1.0.0"), make("base", "2.0.0")];
-    let there = "and this project has 1.0.0. Changing that is an update, which this BetterStudio \
-                 can't do yet";
+    let there =
+        "and this project has 1.0.0. Do this first: `betterstudio skills update base@2.0.0`";
     let world = world(&[&other, &user, &bases[0], &bases[1]]);
     let old = Some(version("1.0.0"));
     world.store().install(&id("base"), old, false).unwrap();
     world.install("other").unwrap();
-    assert!(refusal(&world, "user").ends_with(there));
+    let message = refusal(&world, "user");
+    assert!(message.ends_with(there), "{message}");
 
     // The project's own `base`, with an ID that BetterStudio has too by now.
     let mut world = support::world(&[&user]);
