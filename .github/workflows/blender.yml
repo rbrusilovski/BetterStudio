@@ -47,10 +47,11 @@ jobs:
             blenders: |
               5.2 Blender5.2/blender-5.2.5-macos-arm64.dmg 3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4
               5.3 Blender5.3/blender-5.3.0-macos-arm64.dmg 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720
-          - os: windows-latest
+          # TEMPORARY: a second kind of Mac, for a better chance to get one. Windows passed at e279f39.
+          - os: macos-15
             blenders: |
-              5.2 Blender5.2/blender-5.2.5-windows-x64.zip 1fad54a676c3bb08fdcb5a2ae1eaaf02f8c492af02bd5ca292bcdbb28b6bb29a
-              5.3 Blender5.3/blender-5.3.0-windows-x64.zip 3ac567a63d59d9934f7b9213bfb27ba05760e1fb366f8f55c381573ec3eabfa8
+              5.2 Blender5.2/blender-5.2.5-macos-arm64.dmg 3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4
+              5.3 Blender5.3/blender-5.3.0-macos-arm64.dmg 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720
     defaults:
       run:
         shell: bash
