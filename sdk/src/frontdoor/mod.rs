@@ -401,6 +401,9 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
             "skills_change"
         });
     }
+    if name.starts_with("knowledge.") {
+        return (descriptor.side_effects == SideEffects::ReadOnly).then_some("knowledge");
+    }
     if descriptor.tool.is_some() {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("tools");
     }
@@ -412,9 +415,6 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     }
     if name.starts_with("evidence.") {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("evidence");
-    }
-    if name.starts_with("knowledge.") {
-        return (descriptor.side_effects == SideEffects::ReadOnly).then_some("knowledge");
     }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
@@ -568,6 +568,7 @@ mod tests {
             ("sync.write_script", ChangesProject, Some("script_change")),
             ("sync.delete_script", ChangesProject, None),
             ("evidence.list", ReadOnly, Some("evidence")),
+            ("knowledge.check", ReadOnly, Some("knowledge")),
             ("knowledge.lookup", ReadOnly, Some("knowledge")),
             ("knowledge.search", ReadOnly, Some("knowledge")),
             ("knowledge.fetch", ChangesDaemon, None),

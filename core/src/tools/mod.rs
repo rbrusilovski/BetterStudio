@@ -351,7 +351,7 @@ impl ToolRun<'_> {
                 stdout: finished.stdout,
                 stderr: finished.stderr,
             }),
-            Ended::Exited(status) if let Some(how) = ended_from_outside(status) => {
+            Ended::Exited(status) if let Some(how) = process::ended_from_outside(status) => {
                 Err(OperationError {
                     retriable: true,
                     ..broke("program_killed", how.into())
@@ -411,35 +411,6 @@ impl ToolRun<'_> {
                 )
             }),
         }
-    }
-}
-
-/// What to say of a program that was ended from outside, if it was. BetterStudio's own kills don't end up
-/// as an exit, and a program that breaks down ends by other signals than these.
-fn ended_from_outside(status: std::process::ExitStatus) -> Option<&'static str> {
-    #[cfg(unix)]
-    {
-        const SIGHUP: i32 = 1;
-        const SIGINT: i32 = 2;
-        const SIGQUIT: i32 = 3;
-        const SIGKILL: i32 = 9;
-        const SIGTERM: i32 = 15;
-        match std::os::unix::process::ExitStatusExt::signal(&status)? {
-            SIGKILL => Some(
-                "was killed by something else on this computer, most likely because its memory ran \
-                 out. Close other programs, or try again later",
-            ),
-            SIGHUP | SIGINT | SIGQUIT | SIGTERM => Some(
-                "was stopped by something else on this computer, which says nothing against what it \
-                 was given. Try again",
-            ),
-            _ => None,
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = status;
-        None
     }
 }
 
@@ -571,6 +542,27 @@ fn check_text(field: &str, text: &str, most: usize) -> Result<(), OperationError
     if text.is_empty() || text.len() > most || text.chars().any(char::is_control) {
         let problem = format!("must be 1 to {most} bytes with no control characters");
         return Err(bad_value(field, &problem));
+    }
+    Ok(())
+}
+
+/// A tool has no revision to compare (decision 0005 rule 2), and a repeat with a key would get the
+/// first answer, however old.
+pub(crate) fn refuse_what_no_tool_takes(ctx: &Context<'_>) -> Result<(), OperationError> {
+    if ctx.request().expected_revision.is_some() {
+        return Err(refuse_field(
+            "expected_revision",
+            "not_taken",
+            " can't be given to a tool: there is no revision to compare it with",
+        ));
+    }
+    if ctx.request().idempotency_key.is_some() {
+        return Err(refuse_field(
+            "idempotency_key",
+            "not_taken",
+            " can't be given to a tool: a repeat would get the first answer, even if something \
+             changed since",
+        ));
     }
     Ok(())
 }
@@ -895,23 +887,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
     ) -> Result<Outcome<ToolOutput<T::Output>>, OperationError> {
         let ends = ends_after(self.info.time_seconds);
         let project = ctx.project_session()?.project();
-        // A tool has no revision to compare (decision 0005 rule 2), and a repeat with a key would
-        // get the first answer, however old.
-        if ctx.request().expected_revision.is_some() {
-            return Err(refuse_field(
-                "expected_revision",
-                "not_taken",
-                " can't be given to a tool: there is no revision to compare it with",
-            ));
-        }
-        if ctx.request().idempotency_key.is_some() {
-            return Err(refuse_field(
-                "idempotency_key",
-                "not_taken",
-                " can't be given to a tool: a repeat would get the first answer, even if something \
-                 changed since",
-            ));
-        }
+        refuse_what_no_tool_takes(ctx)?;
         self.tool.check(&input)?;
         let files = self
             .tool

@@ -42,6 +42,8 @@ Read-only commands (they change nothing and never start the daemon):
   knowledge search <question>  Find what the accepted Roblox docs, and what BetterStudio
                          measured in Studio, say about a plain question
   knowledge read <page>  Read a page that a search found
+  knowledge check <file>  Find made-up, misplaced and outdated Roblox names in a script,
+                         without running it
   knowledge status       Show this computer's knowledge snapshot and check it for damage
   knowledge leaks        Look for text copied from the snapshot before you commit or publish
   daemon status          Show whether the daemon runs, its version and who is connected
@@ -295,6 +297,11 @@ pub enum KnowledgeCommand {
     /// [read-only] Read a page of this computer's snapshot, a part at a time. Exits 7 without a
     /// usable snapshot.
     Read(ReadArgs),
+    /// [read-only] Find the uses of Roblox's API in one Luau script that are mistakes or outdated
+    /// by this computer's snapshot: names that are made up or on the wrong type. The script is
+    /// never run, and what its text can't settle is called unsure. Uses no internet. Exits 0
+    /// whatever it finds, 2 for a file it can't check, and 7 without a usable snapshot.
+    Check(CheckArgs),
     /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
     /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1
     /// when there is none or it is damaged.
@@ -349,6 +356,17 @@ pub struct ReadArgs {
     #[arg(value_name = "PAGE")]
     pub page: String,
     /// Where to begin, in characters.
+    #[arg(long, value_name = "N")]
+    pub from: Option<u32>,
+}
+
+/// `knowledge check`'s arguments.
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// The script's file.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+    /// Which finding to begin with, to see more of them.
     #[arg(long, value_name = "N")]
     pub from: Option<u32>,
 }

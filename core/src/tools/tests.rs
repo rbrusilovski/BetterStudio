@@ -251,7 +251,7 @@ fn a_tool_says_what_it_needs_changes_and_may_use() {
     assert!(output["answer"].is_object() && output["saved"].is_object());
     // An operation that isn't a tool says nothing new, but for the two that run one for a skill.
     for d in Registry::builtin().list() {
-        let is_tool = d.name.as_str().starts_with("asset.");
+        let is_tool = d.name.as_str().starts_with("asset.") || d.name.as_str() == "knowledge.check";
         assert_eq!(d.is_a_tool(), is_tool, "{}", d.name);
         let runs_one = ["skills.run", "skills.run_change"].contains(&d.name.as_str());
         let listed = serde_json::to_value(&d).unwrap();

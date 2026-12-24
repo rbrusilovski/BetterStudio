@@ -248,6 +248,9 @@ fn script_write(content: &str, revision: &str) -> Case {
     case
 }
 
+/// A script with a mistake by the made-up reference.
+const WRONG: &str = "local widget: Widgit = make()\n";
+
 /// Cuts the end off a made-up knowledge snapshot.
 fn damage(place: &Place) {
     let mut entries = std::fs::read_dir(place.root()).unwrap();
@@ -717,6 +720,13 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         );
         let said = got["errors"][0]["message"].as_str().unwrap();
         assert!(said.contains("betterstudio knowledge fetch"), "{said}");
+        let check = |input| Case::new("knowledge.check", input);
+        let case = check(json!({ "text": WRONG }));
+        let got = sides.compare(&case, false, "no snapshot", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "no_snapshot",
+            "{got}"
+        );
         World::new().fetch(&knowledge).unwrap();
         for (names, status) in [
             (&["Widget"][..], "found"),
@@ -780,7 +790,40 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             let got = sides.compare(&wrong, false, "a wrong request", c).await;
             assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
         }
+        // One script, by its file and as text (roadmap 2F, check 10).
+        std::fs::write(folder.join("wrong.luau"), WRONG).unwrap();
+        for input in [json!({ "path": "wrong.luau" }), json!({ "text": WRONG })] {
+            let got = sides.compare(&check(input), false, "a script", c).await;
+            assert_eq!(got["status"], "succeeded", "{got}");
+            assert_eq!(got["output"]["snapshot"]["studio_build"], "0.1.2.3");
+            assert_eq!(got["output"]["findings"][0]["reason"], "made_up", "{got}");
+            let file = folder.join("wrong.luau");
+            let run = env.cli(&["knowledge", "check", "--json", file.to_str().unwrap()]);
+            assert_eq!(run.code, 0, "{run:?}");
+            assert_eq!(run.json(), got["output"]);
+        }
+        for (input, code) in [
+            (json!({}), "invalid_request"),
+            (
+                json!({ "path": "wrong.luau", "text": WRONG }),
+                "invalid_request",
+            ),
+            (json!({ "path": "nowhere.luau" }), "invalid_request"),
+            (json!({ "path": "../wrong.luau" }), "path_outside_project"),
+            (json!({ "text": WRONG, "from": 99 }), "invalid_request"),
+        ] {
+            let got = sides
+                .compare(&check(input), false, "a script it can't check", c)
+                .await;
+            assert_eq!(got["errors"][0]["code"], code, "{got}");
+        }
         damage(&knowledge);
+        let case = check(json!({ "text": WRONG }));
+        let got = sides.compare(&case, false, "damaged", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "damaged_snapshot",
+            "{got}"
+        );
         let got = sides.compare(&ask("a widget"), false, "damaged", c).await;
         assert_eq!(
             got["errors"][0]["details"]["reason"], "damaged_snapshot",

@@ -561,6 +561,7 @@ mod tests {
             ("asset.import", true),
             // It prepares a person's own import, which uploads.
             ("asset.import_by_hand", false),
+            ("knowledge.check", true),
             ("mesh.inspect", true),
             ("rig.inspect", true),
             ("studio.capture", true),

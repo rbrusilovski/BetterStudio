@@ -6,6 +6,7 @@
 //! - [`place`]: where the snapshot lives, and how a new one replaces the old one.
 //! - [`store`]: the snapshot itself, and reading it.
 //! - [`lookup`]: what the engine reference says about an exact name.
+//! - [`check`]: which uses of Roblox's API in a script are mistakes, by that reference.
 //! - [`search`]: what the sources and our own findings say about a plain question.
 //! - [`leaks`]: looks for text from the snapshot in places it must never reach.
 //!
@@ -20,6 +21,7 @@
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 pub mod archive;
+pub mod check;
 pub mod download;
 pub mod error;
 pub mod fetch;
