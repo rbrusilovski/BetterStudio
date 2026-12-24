@@ -104,6 +104,15 @@ pub fn from_call_error(e: &CallError) -> OperationError {
     }
 }
 
+/// Whether `e` says that `tool` was asked of Studio and gave no answer in time. Running out of time
+/// before asking, or while starting the server, says nothing about Studio.
+pub fn went_unanswered(e: &OperationError, tool: StudioTool) -> bool {
+    let detail = |name: &str| e.details.as_ref().and_then(|d| d.get(name));
+    e.code == ErrorCode::Timeout
+        && detail("after_ms").is_some()
+        && detail("stage").and_then(Value::as_str) == Some(&stage_name(Stage::Call(tool)))
+}
+
 /// What the adapter knows about the request a reply answers, for the error's details.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReplyContext<'a> {
@@ -1269,6 +1278,32 @@ mod tests {
             expected: Some(Revision::parse("studio:0123:1").unwrap()),
             current: Some(Revision::parse("studio:0123:5").unwrap()),
         }
+    }
+
+    /// A server that is slow to start, a list that is late, and time that ran out before the question
+    /// say nothing about the Studio.
+    #[test]
+    fn only_silence_to_the_tool_asked_counts_as_unanswered() {
+        let luau = StudioTool::ExecuteLuau;
+        let after = Duration::from_secs(20);
+        let counts = |e: CallError| went_unanswered(&from_call_error(&e), luau);
+        assert!(counts(CallError::Timeout {
+            stage: Stage::Call(luau),
+            after
+        }));
+        for stage in [
+            Stage::Launch,
+            Stage::Initialize,
+            Stage::ListTools,
+            Stage::Call(StudioTool::ListRobloxStudios),
+        ] {
+            assert!(!counts(CallError::Timeout { stage, after }), "{stage}");
+        }
+        let stage = Stage::Call(luau);
+        assert!(!counts(CallError::NoTimeLeft { stage }));
+        let detail = String::new();
+        assert!(!counts(CallError::Disconnected { stage, detail }));
+        assert!(!went_unanswered(&studio_busy("s"), luau));
     }
 
     #[test]

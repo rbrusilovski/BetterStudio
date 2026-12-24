@@ -150,6 +150,8 @@
 //! missing), `other_silent` (the second of `two_studios` doesn't, with another place open),
 //! `loading` (its place is still opening, as recorded in roadmap 0.2, case B), `other_loading`
 //! (the second's is), `unsaid` (made up: the list leaves out whether the place is on Roblox),
+//! `other_unsaid` (it does so for the second), `other_in_edit` (the second has a copy open in Edit
+//! mode, whatever the first does), `freezes` (`frozen`, from the second list in this process on),
 //! `person_plays` (a person presses Play right after the probe template answered) and
 //! `person_starting` (a person's own start is still going when the start comes), `never_starts`,
 //! `start_hangs` and `start_dies` (Studio carries the start out, but its answer never comes, or
@@ -1208,7 +1210,7 @@ impl Fake {
                 for field in ["id", "name"] {
                     silent[field] = studio[field].clone();
                 }
-                if self.playtest("frozen") {
+                if self.playtest("frozen") || self.playtest("freezes") {
                     silent.as_object_mut().unwrap().remove("responsive");
                 }
                 *studio = silent;
@@ -1226,6 +1228,13 @@ impl Fake {
                 if self.playtest("other_silent") {
                     studios[1] =
                         json!({ "id": STUDIO_ID_2, "name": "MyGame", "responsive": false });
+                }
+                if self.playtest("other_unsaid") {
+                    let other = studios[1].as_object_mut().unwrap();
+                    other.remove("persistedToCloud");
+                }
+                if self.playtest("other_in_edit") {
+                    studios[1]["mode"] = json!("Edit");
                 }
                 if self.playtest("other_loading") {
                     studios[1] = json!({ "id": STUDIO_ID_2, "name": null, "mode": "Unavailable" });
@@ -1625,7 +1634,9 @@ impl Fake {
         let late_in_a_start = self
             .changing
             .is_some_and(|(start, until)| start && until <= now_ms() + self.options.start_ms / 2);
-        late_in_a_start || self.playtest("silent") || self.playtest("frozen")
+        let lists = self.tool_calls.get("list_roblox_studios");
+        let froze = self.playtest("freezes") && lists.is_some_and(|n| *n > 1);
+        late_in_a_start || froze || self.playtest("silent") || self.playtest("frozen")
     }
 
     /// Studio begins a start or a stop, which takes `start_ms` or `stop_ms`.

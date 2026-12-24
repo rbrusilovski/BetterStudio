@@ -4,7 +4,8 @@
 //! instances, and per operation `ready`, `unavailable` (with the reason) or `needs_approval`.
 //! With a `studio_id` it also reads that Studio's build, place name, data model and fixture
 //! marker, through one `execute_luau` call: the probe's only cost in Studio (one undo waypoint).
-//! Without one it sends no `execute_luau`. Each part carries its own error, so the probe answers
+//! Without one, or when that Studio isn't listed or is listed as not answering, it sends no
+//! `execute_luau`. Each part carries its own error, so the probe answers
 //! even when parts of it fail (§13.6).
 
 use std::time::Instant;
@@ -82,7 +83,7 @@ pub struct StudioInstance {
     /// The place's name, if Studio gave one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Studio's mode (`Edit`, `Play`, `Unavailable` …), as Studio gave it.
+    /// Studio's mode (`Edit`, `Play`, `Unavailable` …), as Studio gave it for the list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Ready, still starting, or not answering.
@@ -227,8 +228,23 @@ fn status(operation: &str, reason: Option<UnavailableReason>) -> OperationStatus
 
 impl ProbeReport {
     /// Adds what the named Studio's own Luau said of it. Only that shows whether the place has the
-    /// fixture's marker, so tests may turn out not to run there after all.
-    pub fn add_studio(&mut self, studio: ProbePart<StudioDetails>) {
+    /// fixture's marker, so tests may turn out not to run there after all. And if that Studio left
+    /// the Luau unanswered, it froze after it was listed: nothing is ready there.
+    pub fn add_studio(&mut self, studio_id: &str, studio: ProbePart<StudioDetails>) {
+        if (studio.error.as_ref())
+            .is_some_and(|e| errors::went_unanswered(e, StudioTool::ExecuteLuau))
+        {
+            let listed = self.instances.value.iter_mut().flatten();
+            for instance in listed.filter(|s| s.studio_id == studio_id) {
+                instance.state = InstanceState::NotAnswering;
+                instance.answers = false;
+            }
+            for op in &mut self.operations {
+                if op.operation != OPERATIONS[0] && op.reason != Some(UnavailableReason::Contract) {
+                    *op = status(&op.operation, Some(UnavailableReason::Busy));
+                }
+            }
+        }
         let mut operations = self.operations.iter_mut();
         if let Some(tests) = operations.find(|op| op.operation == OPERATIONS[3])
             && matches!(
@@ -285,7 +301,7 @@ impl StudioAdapter {
         if let Some(id) = studio_id
             && report.studio.is_none()
         {
-            report.add_studio(self.studio_details(id).await);
+            report.add_studio(id, self.studio_details(id).await);
         }
         report
     }

@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::args::{ConnectArgs, MaxAccess};
 use crate::daemon::{address, ensure_daemon};
-use crate::doctor::WAIT_FOR_STUDIO;
+use crate::doctor::{PROBE_WAIT, WAIT_FOR_STUDIO};
 use crate::output::{Output, client_name};
 
 /// `betterstudio connect`.
@@ -296,7 +296,8 @@ async fn call(
     input: serde_json::Value,
 ) -> Result<betterstudio_protocol::OperationResult, FrontDoorError> {
     let request = client.request(name, 1, input);
-    let result = client.call(&request).await.map_err(|err| cut_off(&err))?;
+    let answer = client.call_raw_within(&request, PROBE_WAIT).await;
+    let result = answer.map_err(|err| cut_off(&err))?.result;
     if result.status != Status::Succeeded {
         let first = result.errors.first();
         return Err(FrontDoorError {
