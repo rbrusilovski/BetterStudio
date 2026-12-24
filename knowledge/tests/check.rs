@@ -470,6 +470,13 @@ properties:
       write: PluginSecurity
     tags:
       - Deprecated
+  - name: Vault.OldMotto
+    type: int
+    security:
+      read: None
+      write: PluginSecurity
+    tags:
+      - Deprecated
   - name: Vault.Keeper
     description: |
       It can only be used on the client.
@@ -547,6 +554,39 @@ callbacks:
     tags: []
 ";
 
+/// It and the class below it have a name that only plugins may set.
+const SHED: &str = "\
+name: Shed
+type: class
+inherits:
+  - Thing
+tags: []
+properties:
+  - name: Shed.Recipe
+    type: string
+    security:
+      read: None
+      write: PluginSecurity
+    tags: []
+";
+
+const HUT: &str = "\
+name: Hut
+type: class
+inherits:
+  - Thing
+tags: []
+properties:
+  - name: Hut.Recipe
+    type: string
+    security:
+      read: None
+      write: None
+    capabilities:
+      - PluginOrOpenCloud
+    tags: []
+";
+
 /// Its text says itself where it works.
 const CELLAR: &str = "\
 name: Cellar
@@ -590,6 +630,10 @@ const BENCH: &str = "\
 name: bench
 type: library
 tags: []
+properties:
+  - name: bench.height
+    type: number
+    tags: []
 functions:
   - name: bench.ring
     parameters: []
@@ -673,6 +717,8 @@ impl Shop {
             ("classes/Yard", YARD),
             ("classes/Vault", VAULT),
             ("classes/Cellar", CELLAR),
+            ("classes/Shed", SHED),
+            ("classes/Hut", HUT),
             ("datatypes/Hue", HUE),
             ("libraries/coroutine", COROUTINE),
             ("datatypes/Span", SPAN),
@@ -1799,9 +1845,34 @@ fn what_only_plugins_may_use_depends_on_the_kind_of_script() {
     let old = "local v: Vault = ... print(v.OldAlarm)";
     assert_eq!(shop.found(old), ["1:30 deprecated v.OldAlarm"]);
     assert_eq!(shop.found_as(server, old), ["1:30 plugin_only v.OldAlarm"]);
-    let says = |kind| shop.check_as(kind, old).findings.remove(0).says;
-    assert!(says(None).contains("deprecated. Only plugins may use"));
-    assert!(!says(Some(ScriptKind::Plugin)).contains("plugins"));
+    let says = |kind, script| shop.check_as(kind, script).findings.remove(0).says;
+    assert!(says(None, old).contains("deprecated. Only plugins may use"));
+    assert!(!says(Some(ScriptKind::Plugin), old).contains("plugins"));
+    // Everybody may read this one.
+    let sets = "local v: Vault = ... v.OldMotto = 1";
+    assert!(says(None, sets).contains("deprecated. Only plugins may set"));
+    let reads = "local v: Vault = ... print(v.OldMotto)";
+    assert!(!says(None, reads).contains("plugins"));
+    // Nobody is asked for what they have given.
+    let module = says(Some(ScriptKind::Module), script);
+    assert!(module.contains("Only plugins") && !module.contains("`kind`"));
+}
+
+/// `Recipe` is only on classes below this one, and closed on each of them.
+#[test]
+fn a_name_that_every_class_below_closes_says_so() {
+    let shop = Shop::new();
+    let sets = "local thing: Thing = ... thing.Recipe = 1";
+    for kind in EVERY_KIND {
+        let found = shop.check_as(kind, sets).findings.remove(0);
+        assert_eq!(found.reason, Reason::MaybeSubclass);
+        let says = found.says.contains("Only plugins may set");
+        assert_eq!(says, kind != Some(ScriptKind::Plugin), "{found:?}");
+    }
+    // One of them can be read by everybody.
+    let reads = "local thing: Thing = ... print(thing.Recipe)";
+    let found = shop.check(reads).findings.remove(0);
+    assert!(!found.says.contains("every script"), "{found:?}");
 }
 
 /// Check 5: some names say `None` for their security, and a capability closes them.
@@ -1843,10 +1914,16 @@ fn a_capability_can_leave_a_name_to_plugins() {
     }
     let found = shop.check_as(Some(ScriptKind::Server), script).findings;
     assert!(found[0].says.contains("the capability `PluginOrOpenCloud`"));
-    assert!(
-        found[3].says.contains("whether only reading it"),
-        "{found:?}"
-    );
+    let reads = "local v: Vault = ... print(v.Plan)";
+    for kind in EVERY_KIND
+        .into_iter()
+        .filter(|kind| *kind != Some(ScriptKind::Plugin))
+    {
+        let says = shop.check_as(kind, reads).findings.remove(0).says;
+        // It is never surer for want of a kind, and no kind makes it a mistake.
+        assert!(says.contains("whether only reading it"), "{says}");
+        assert_eq!(says.contains("`kind`"), kind.is_none(), "{says}");
+    }
 }
 
 /// A plugin's scripts can be named like a game's, and right code is never a mistake.
@@ -1863,15 +1940,25 @@ fn a_files_name_is_no_proof_that_a_script_is_not_a_plugins() {
     };
     for name in ["Door.server.luau", "Door.client.luau", "Door.luau"] {
         let found = by_name(name);
-        let reasons: Vec<Reason> = found.iter().map(|found| found.reason).collect();
-        let [read_only, rest @ ..] = &reasons[..] else {
-            panic!("{found:?}")
+        let reasons = |of: &str| {
+            let mut found = found.iter();
+            let one = found.find(|found| found.written == of).unwrap();
+            (one.reason, one.says.clone())
         };
-        assert_eq!(*read_only, Reason::ReadOnly);
-        assert_eq!(rest, [Reason::MaybeNotAllowed; 3], "{name}");
-        let is_told = found[1].says.contains("Only its file's name says");
-        assert_eq!(is_told, name != "Door.luau", "{found:?}");
-        assert!(found[1].says.contains("Give its `kind`"), "{found:?}");
+        for of in ["v:Audit", "v:Rebuild"] {
+            let (reason, says) = reasons(of);
+            assert_eq!(reason, Reason::MaybeNotAllowed, "{name}");
+            let is_told = says.contains("Only its file's name says");
+            assert_eq!(is_told, name != "Door.luau", "{says}");
+            assert!(says.contains("Give its `kind`"), "{says}");
+        }
+        // This isn't what only plugins may do.
+        let lease = match name {
+            "Door.luau" => Reason::MaybeNotAllowed,
+            _ => Reason::NotForScripts,
+        };
+        assert_eq!(reasons("v.Lease").0, lease, "{name}");
+        assert_eq!(reasons("v.Weight").0, Reason::ReadOnly);
     }
     let found = by_name("Door.plugin.luau");
     assert_eq!(found.len(), 2, "{found:?}");
@@ -1914,7 +2001,7 @@ fn a_side_that_only_the_text_names_is_unsure() {
     assert!(
         says.contains(
             "only works on the server, and by its file's name this script runs on the client."
-        ),
+        ) && says.contains("`plugin`"),
         "{says}"
     );
     // It is still known what comes after it.
@@ -1943,6 +2030,7 @@ fn setting_what_is_in_a_library_is_unsure() {
             "if not bench.ring then bench.ring = print end",
             &["1:30 maybe_read_only bench.ring"],
         ),
+        ("bench.height = 1", &["1:7 maybe_read_only bench.height"]),
         ("Span.none = 1", &["1:6 maybe_read_only Span.none"]),
         ("Span.between = 1", &["1:6 maybe_read_only Span.between"]),
     ]);
@@ -1962,6 +2050,13 @@ fn setting_a_datatypes_property_is_only_right_where_the_reference_shows_it() {
         // Nothing can be put in when it is made, so it has to be set.
         ("local span = Span.new() span.Width = 2", &[]),
     ]);
+    // Some can be set, so this never says that it is an error.
+    let hue = shop
+        .check("local hue = Hue.new(1) hue.Warmth = 2")
+        .findings
+        .remove(0);
+    assert!(hue.says.contains("doesn't say whether"), "{hue:?}");
+    assert!(!hue.says.contains("error"), "{hue:?}");
 }
 
 /// Decision 0009 rule 4.

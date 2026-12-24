@@ -19,6 +19,8 @@ pub(super) struct Against {
     pub mark: String,
     /// Where it works, by that sentence.
     pub works_on: Option<Side>,
+    /// Whether it is only read, and nothing says that a script it is closed to fails then.
+    pub may_be_read: bool,
 }
 
 /// Which side of a running game.
@@ -51,6 +53,7 @@ pub(super) fn against(
             reason,
             mark: mark.into(),
             works_on: None,
+            may_be_read: false,
         }))
     };
     let owner = names.get(at).owner;
@@ -93,19 +96,24 @@ pub(super) fn against(
             };
             return found(reason, level_here);
         }
-        // The reference doesn't say whether a plugin has the others.
-        _ if is_the_games => return found(Reason::NotForScripts, level_here),
+        // The reference has no word that a plugin has the others, so a file's name is enough here.
+        _ if runs_on(kind).is_some() => return found(Reason::NotForScripts, level_here),
         _ => return found(Reason::MaybeNotAllowed, level_here),
     }
     match closing_capability(snapshot, names, at, sets)? {
         None => {}
         Some(PLUGIN_CAPABILITY) if is_a_plugins => {}
-        // Reading a property that needs it isn't known to fail, unless Roblox's text says so.
-        Some(PLUGIN_CAPABILITY)
-            if is_the_games
-                && (sets || is == "method" || reading_fails(&text_of(snapshot, names, at)?)) =>
-        {
-            return found(Reason::PluginOnly, PLUGIN_CAPABILITY);
+        Some(PLUGIN_CAPABILITY) => {
+            let fails = sets || is == "method" || reading_fails(&text_of(snapshot, names, at)?);
+            return Ok(Some(Against {
+                reason: match is_the_games && fails {
+                    true => Reason::PluginOnly,
+                    false => Reason::MaybeNotAllowed,
+                },
+                mark: PLUGIN_CAPABILITY.into(),
+                works_on: None,
+                may_be_read: !fails,
+            }));
         }
         Some(needed) => return found(Reason::MaybeNotAllowed, needed),
     }
@@ -128,6 +136,7 @@ pub(super) fn against(
         reason: Reason::MaybeWrongSide,
         mark: sentence,
         works_on: Some(side),
+        may_be_read: false,
     }))
 }
 
@@ -147,7 +156,7 @@ const OPEN: &str = "None";
 pub(super) const NOT_SCRIPTABLE: &str = "NotScriptable";
 
 /// In place of a mark: what is part of a library, or of a datatype itself and not of its values.
-pub(super) const OF_A_LIBRARY: &str = "";
+pub(super) const OF_A_LIBRARY: &str = "library";
 
 /// The capability that plugins have and a game's scripts can't get.
 pub(super) const PLUGIN_CAPABILITY: &str = "PluginOrOpenCloud";

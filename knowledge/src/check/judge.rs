@@ -174,6 +174,13 @@ pub(super) enum About {
     Entry(At),
     /// Using or setting something in the reference, which this kind of script may not.
     Use { of: At, sets: bool },
+    /// A name that only classes below this one have.
+    Below {
+        class: At,
+        /// How to ask the lookup for it.
+        asked: String,
+        sets: bool,
+    },
     /// Something the reference can't settle about this member of a type.
     Type {
         /// The type.
@@ -998,7 +1005,11 @@ impl<'a> Judge<'a> {
             outdated &= self.is_deprecated(*hit)?;
         }
         if outdated {
-            self.report(id, Reason::Deprecated, About::Entry(hits[0]), at_text);
+            let about = match against {
+                Some((of, Reason::MaybeNotAllowed)) => About::Use { of, sets },
+                _ => About::Entry(hits[0]),
+            };
+            self.report(id, Reason::Deprecated, about, at_text);
         } else if let Some(found) = against {
             not_allowed(self, found);
         } else {
@@ -1405,13 +1416,9 @@ impl<'a> Judge<'a> {
             owner != *at && self.above(owner).contains(&class)
         };
         if !exact && self.names.called(name).iter().any(below) {
-            let on = Some(class);
-            self.report(
-                id,
-                Reason::MaybeSubclass,
-                About::Missing { on, asked },
-                at_text,
-            );
+            let sets = usage == Use::Set;
+            let about = About::Below { class, asked, sets };
+            self.report(id, Reason::MaybeSubclass, about, at_text);
             return Ok(Ty::Unknown);
         }
         // An object can have a child with any name, and that is what the name gives then.

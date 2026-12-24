@@ -98,14 +98,14 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 | `outdated` | `deprecated` | It has Roblox's `Deprecated` tag. A message alone doesn't count. Roblox's own message, when there is one, is in `roblox_says`. |
 | `unsure` | `unknown_type` | The text doesn't say what this is a member of. |
 | | `maybe_child` | No member has this name, but a child of the object can have it. |
-| | `maybe_subclass` | Classes below this one have it, and the object can be one of those. |
+| | `maybe_subclass` | Classes below this one have it, and the object can be one of those. When none of them has it for every script, `says` tells that too. |
 | | `built_name` | The name is put together while the script runs. |
 | | `maybe_wrong_sign` | A method called with `.`, and its first argument may or may not be what it is called on. |
 | | `type_or_value` | The reference has it on a datatype's values and the script asks the datatype itself, such as `Datatype.Property`, or the other way round. |
 | | `not_set_here` | A global that neither the reference has nor the script sets. |
 | | `only_mentioned` | An enum, one of its items or a type that Roblox's reference itself uses, such as `Enum.KeyCode.Unknown`, but has no entry for. So nobody can look up what it is. |
 | | `inheritance_unknown` | Only after `remove-engine-data`: the class itself doesn't have it, and what it inherits isn't known. |
-| | `maybe_not_allowed` | Not every script may use it, and nobody knows whether this one may: only plugins may, and nobody has said what kind of script this is. The same goes for a property that a game's script only reads and that needs `PluginOrOpenCloud`, and for what needs a capability that Roblox doesn't explain. Also reading a property that scripts don't have (`NotScriptable`), because a child can have its name. |
+| | `maybe_not_allowed` | Not every script may use it, and nobody knows whether this one may: only plugins may, and nobody has said what kind of script this is. The same goes for a property that a game's script only reads and that needs `PluginOrOpenCloud`, unless Roblox's text says that reading it fails, as it does of `Script.Source`, and for what needs a capability that Roblox doesn't explain. Also reading a property that scripts don't have (`NotScriptable`), because a child can have its name. |
 | | `maybe_read_only` | Setting a property of a datatype. The reference has no field for whether that works. It is only taken as right for a datatype that nothing can be given when it is made. Also setting what is in a library, such as `table.find`: that fails wherever it runs, but code for where it is missing never runs. |
 | | `maybe_wrong_side` | Roblox's text says that it only works on the client or on the server, and this script runs on the other side, or nobody knows where. The sentence is in `roblox_says`. |
 
@@ -115,7 +115,7 @@ Who may use a name depends on the script. The kind is `server`, `client`, `modul
 
 1. What whoever asks says counts first: `kind`, or `--kind` on the command line.
 2. Otherwise the file's name says it, by [decision 0009](../docs/decisions/0009-script-sync.md) rule 4: `.server` and `.legacy` are `server`, `.client` and `.local` are `client`, `.plugin` is `plugin`, and any other `.luau` or `.lua` file is a `module`.
-3. A plugin's scripts can be named like a game's. So `.server` and `.client` only tell where a script runs, and what only plugins may use stays `unsure`. The finding says so. Only a `kind` that is given makes it a mistake.
+3. A plugin's scripts can be named like a game's. So `.server` and `.client` only tell where a script runs, and what only plugins may use stays `unsure`. The finding says so. Only a `kind` that is given makes it a mistake. For a security level that isn't a plugin's either, the name is enough.
 
 A module runs where it is required, and that can be in a plugin or on either side. So for a `module`, and when the kind isn't known, what only some may use is `unsure` and never a mistake. **Give the kind whenever you know it, above all for a plugin's script and for a script given as text.** What no script may do is a mistake for every kind.
 

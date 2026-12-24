@@ -813,8 +813,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
                 json!({ "path": "sets.server.luau" }),
                 &[][..],
                 "server",
-                // A plugin's script can have that name too.
-                "maybe_not_allowed",
+                "not_for_scripts",
             ),
             (
                 json!({ "path": "sets.server.luau", "kind": "plugin" }),

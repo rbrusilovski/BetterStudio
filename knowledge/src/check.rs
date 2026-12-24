@@ -645,7 +645,16 @@ impl Reference {
                 );
                 told.link = Some(self.link(*of)?);
             }
-            About::Entry(at) => self.tell_entry(found.reason, *at, kind, &mut told)?,
+            About::Entry(at) => self.tell_entry(found.reason, *at, &mut told)?,
+            About::Use { of, sets } if found.reason == Reason::Deprecated => {
+                self.tell_entry(found.reason, *of, &mut told)?;
+                let against = access::against(&self.snapshot, names, *of, *sets, kind)?;
+                if let Some(against) = against {
+                    told.says.push(' ');
+                    let says = says_not_allowed(&names.ask(*of), *sets, kind, &against);
+                    told.says.push_str(&says);
+                }
+            }
             About::Use { of, sets } => self.tell_use(*of, *sets, kind, &mut told)?,
             About::Missing { on, asked } => {
                 told.link = Some(match on {
@@ -654,12 +663,52 @@ impl Reference {
                 });
                 self.tell_missing(found.reason, *on, asked, &mut told);
             }
+            About::Below { class, asked, sets } => {
+                told.link = Some(self.link(*class)?);
+                self.tell_missing(found.reason, Some(*class), asked, &mut told);
+                if let Some((at, against)) = self.closed_below(asked, *sets, kind)? {
+                    let says = says_not_allowed(&names.ask(at), *sets, kind, &against);
+                    told.says.push_str(" None of them is for every script. ");
+                    told.says.push_str(&says);
+                }
+            }
         }
         Ok(told)
     }
 
+    /// What stands against a name that only classes below another have, when something does on each
+    /// of them: on the one with the least against it.
+    fn closed_below(
+        &self,
+        asked: &str,
+        sets: bool,
+        script: KnownKind,
+    ) -> Result<Option<(At, Against)>> {
+        let mut least: Option<(At, Against)> = None;
+        for at in self.names.resolve(asked).on_subclasses {
+            let against = access::against(&self.snapshot, &self.names, at, sets, script)?;
+            let is_closed = |against: &Against| {
+                let closes = [
+                    Reason::PluginOnly,
+                    Reason::NotForScripts,
+                    Reason::MaybeNotAllowed,
+                ];
+                closes.contains(&against.reason)
+            };
+            let Some(against) = against.filter(is_closed) else {
+                return Ok(None);
+            };
+            if (least.as_ref())
+                .is_none_or(|(_, one)| one.reason.verdict() < against.reason.verdict())
+            {
+                least = Some((at, against));
+            }
+        }
+        Ok(least)
+    }
+
     /// About a name that is in the reference.
-    fn tell_entry(&self, reason: Reason, at: At, script: KnownKind, told: &mut Told) -> Result<()> {
+    fn tell_entry(&self, reason: Reason, at: At, told: &mut Told) -> Result<()> {
         let names: &Names = &self.names;
         let ask = names.ask(at);
         let kind = names.get(at).kind.replace('_', " ");
@@ -675,13 +724,7 @@ impl Reference {
                     .roblox_says
                     .take()
                     .map(|says| short(&says, MOST_QUOTED));
-                let mut says = format!("Roblox marks the {kind} `{ask}` as deprecated.");
-                let against = access::against(&self.snapshot, names, at, false, script)?;
-                if let Some(against) = against.filter(|it| it.reason == Reason::MaybeNotAllowed) {
-                    says.push(' ');
-                    says.push_str(&says_not_allowed(&ask, false, script, &against));
-                }
-                says
+                format!("Roblox marks the {kind} `{ask}` as deprecated.")
             }
             Reason::NotAService => {
                 format!("`{ask}` is a class in Roblox's reference for this build, but no service.")
@@ -764,11 +807,18 @@ impl Reference {
                     _ => "on the server",
                 };
                 let runs = match (access::runs_on(script), script.said) {
-                    (None, _) => "it isn't known where this script runs. Give its `kind`, unless \
+                    (None, Some(_)) => "a module runs wherever it is required".into(),
+                    (None, None) => {
+                        "it isn't known where this script runs. Give its `kind`, unless \
                                   it is a module"
-                        .into(),
+                            .into()
+                    }
                     (side, None) => {
-                        format!("by its file's name this script runs {}", place(side))
+                        format!(
+                            "by its file's name this script runs {}. If it is a plugin's, give \
+                             `plugin` as its `kind`",
+                            place(side)
+                        )
                     }
                     (side, _) => format!("this script runs {}", place(side)),
                 };
@@ -940,7 +990,6 @@ fn says_not_allowed(ask: &str, sets: bool, script: KnownKind, against: &Against)
         false => format!("by Roblox's reference it needs the capability `{mark}`"),
     };
     let is_for_plugins = [access::PLUGIN_CAPABILITY, "PluginSecurity"].contains(&mark.as_str());
-    let is_the_games = script.is_the_games();
     match against.reason {
         Reason::PluginOnly => format!(
             "Only plugins may {does} `{ask}`: {because}. In a game's script this is an error."
@@ -957,25 +1006,37 @@ fn says_not_allowed(ask: &str, sets: bool, script: KnownKind, against: &Against)
             "Scripts can't read the property `{ask}`: {because}. This is only right if a child of \
              the object has that name."
         ),
-        _ if is_for_plugins && is_the_games => format!(
-            "By Roblox's reference `{ask}` needs the capability `{mark}`, which plugins have and a \
-             game's scripts don't. It doesn't say whether only reading it is an error."
-        ),
+        _ if against.may_be_read => {
+            let for_a_plugins = match script.said {
+                None => " For a plugin's script, give `plugin` as its `kind`.",
+                Some(_) => "",
+            };
+            format!(
+                "By Roblox's reference `{ask}` needs the capability `{mark}`, which plugins have \
+                 and a game's scripts don't. It doesn't say whether only reading it is an error.\
+                 {for_a_plugins}"
+            )
+        }
         _ if is_for_plugins => {
-            let is_by_name = [ScriptKind::Server, ScriptKind::Client].map(Some);
-            let what_then = match script.said.is_none() && is_by_name.contains(&script.by_name) {
-                true => {
+            let what_then = match (script.said, access::runs_on(script)) {
+                // Only a module, because the others are certain.
+                (Some(_), _) => "So this is only right if a plugin uses this module.",
+                (None, Some(_)) => {
                     "Only its file's name says that this is a game's script, and a plugin's can be \
                      named like that too. Give its `kind` to settle that: `plugin`, `server` or \
                      `client`."
                 }
-                false => {
+                (None, None) => {
                     "It isn't known whether this script is part of one. Give its `kind` to settle \
                      that."
                 }
             };
             format!("Only plugins may {does} `{ask}`: {because}. {what_then}")
         }
+        _ if is_level => format!(
+            "A game's scripts may not {does} `{ask}`: {because}. It isn't known whether a plugin's \
+             may."
+        ),
         _ => format!("Not every script may {does} `{ask}`: {because}."),
     }
 }
