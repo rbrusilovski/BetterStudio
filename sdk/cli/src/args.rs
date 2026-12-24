@@ -296,7 +296,8 @@ pub enum KnowledgeCommand {
     /// usable snapshot.
     Read(ReadArgs),
     /// [read-only] Find the uses of Roblox's API in one Luau script that are mistakes or outdated
-    /// by this computer's snapshot: names that are made up or on the wrong type. The script is
+    /// by this computer's snapshot: names that are made up, on the wrong type, or not for this kind
+    /// of script. The script is
     /// never run, and what its text can't settle is called unsure. Uses no internet. Exits 0
     /// whatever it finds, 2 for a file it can't check, and 7 without a usable snapshot.
     Check(CheckArgs),
@@ -364,9 +365,37 @@ pub struct CheckArgs {
     /// The script's file.
     #[arg(value_name = "FILE")]
     pub file: PathBuf,
+    /// What kind of script it is. Without this, the file's name tells, as far as it does. Say so
+    /// for a plugin's script: some names are only for those.
+    #[arg(long, value_name = "KIND", value_enum)]
+    pub kind: Option<CheckKind>,
     /// Which finding to begin with, to see more of them.
     #[arg(long, value_name = "N")]
     pub from: Option<u32>,
+}
+
+/// The kinds of script, by what they may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CheckKind {
+    /// A Script that runs on the server
+    Server,
+    /// A LocalScript, or a Script that runs on the client
+    Client,
+    /// A ModuleScript, which runs wherever it is required
+    Module,
+    /// Any script of a Studio plugin
+    Plugin,
+}
+
+impl From<CheckKind> for betterstudio_knowledge::check::ScriptKind {
+    fn from(kind: CheckKind) -> Self {
+        match kind {
+            CheckKind::Server => Self::Server,
+            CheckKind::Client => Self::Client,
+            CheckKind::Module => Self::Module,
+            CheckKind::Plugin => Self::Plugin,
+        }
+    }
 }
 
 /// The parts of a lookup that can be long.

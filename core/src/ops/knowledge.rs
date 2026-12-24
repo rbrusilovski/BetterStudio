@@ -14,7 +14,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use betterstudio_knowledge::check::{self, Checked, Failed, Input};
+use betterstudio_knowledge::check::{self, Checked, Failed, Input, KnownKind};
 use betterstudio_knowledge::error::Error;
 use betterstudio_knowledge::lookup::{Lookup, Query, Reader, Refused};
 use betterstudio_knowledge::place::Place;
@@ -152,7 +152,9 @@ impl Handler for KnowledgeCheck {
             name: "knowledge.check",
             version: 1,
             description: "Finds made-up, misplaced and outdated Roblox names in one Luau script, \
-                          without running it. Give its path in the project or its text. A finding \
+                          and names it may not use, without running it. Give its path in the \
+                          project or its text, and `kind` where the file's name doesn't tell it, \
+                          above all for a plugin. A finding \
                           is a mistake, outdated or unsure: unsure means that the text can't \
                           settle it, so don't change the script for that alone. No finding \
                           doesn't show that the script works.",
@@ -180,12 +182,19 @@ impl Handler for KnowledgeCheck {
         let ends = Instant::now() + Duration::from_secs(check::MOST_SECONDS.into());
         tools::refuse_what_no_tool_takes(ctx)?;
         let _place = (self.runs).take(ctx.project_session()?.project_id(), ends, ctx.stop)?;
-        let script = match (input.path, input.text) {
+        let (script, kind) = match (input.path, input.text) {
             (Some(path), None) => {
                 let path = ctx.resolve_path(&path)?;
-                check::read(path.path()).map_err(refuse)?
+                let script = check::read(path.path()).map_err(refuse)?;
+                (script, KnownKind::of_file(input.kind, path.path()))
             }
-            (None, Some(text)) => text,
+            (None, Some(text)) => (
+                text,
+                KnownKind {
+                    said: input.kind,
+                    by_name: None,
+                },
+            ),
             _ => {
                 return Err(refuse(Refused::Query(
                     "give either the script's `path` or its `text`".into(),
@@ -194,7 +203,7 @@ impl Handler for KnowledgeCheck {
         };
         let from = input.from.unwrap_or(0) as usize;
         let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
-        check::check_apart(&place, &script, from, ctx.stop)
+        check::check_apart(&place, &script, kind, from, ctx.stop)
             .map(Outcome::output)
             .map_err(|failed| match failed {
                 Failed::Refused(refused) => refuse(refused),

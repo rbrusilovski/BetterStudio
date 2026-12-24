@@ -18,13 +18,13 @@ use betterstudio_toolkit::process::{self, Ended, Limits, Over, Stop};
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
-use super::Checked;
+use super::{Checked, KnownKind, ScriptKind};
 use crate::error::{Error, ErrorKind};
 use crate::lookup::{Reader, Refused};
 use crate::place::Place;
 
-/// The argument that makes the program a checker. The snapshot's folder, the script's and the first
-/// finding to show come after it.
+/// The argument that makes the program a checker. The snapshot's folder, the script's, what is known of
+/// its kind and the first finding to show come after it.
 const CHECK: &str = "check-a-script-for-betterstudio";
 
 /// The longest a check may take, in seconds. Then it is stopped, so that there is an answer within 5.
@@ -69,8 +69,14 @@ enum Said {
 }
 
 /// Checks `script` by the snapshot in `place`, as [`Reader::check`] does, in a program of its own.
-/// `from` is the first finding to show, and `stop` ends it early.
-pub fn check(place: &Place, script: &str, from: usize, stop: &Stop) -> Result<Checked, Failed> {
+/// `kind` is what is known of its kind, `from` the first finding to show, and `stop` ends it early.
+pub fn check(
+    place: &Place,
+    script: &str,
+    kind: KnownKind,
+    from: usize,
+    stop: &Stop,
+) -> Result<Checked, Failed> {
     let ends = Instant::now() + Duration::from_secs(MOST_SECONDS.into());
     if script.len() > super::LONGEST_SCRIPT {
         return Err(Failed::Refused(super::too_long()));
@@ -92,7 +98,7 @@ pub fn check(place: &Place, script: &str, from: usize, stop: &Stop) -> Result<Ch
             ),
         )
     })?;
-    let finished = start(place, &folder, from, ends, stop).map_err(|err| {
+    let finished = start(place, &folder, (kind, from), ends, stop).map_err(|err| {
         not_started(
             "checker_not_started",
             format!(
@@ -189,6 +195,9 @@ fn told(finished: process::Finished) -> Result<Checked, Failed> {
 const UPDATED: &str = "If BetterStudio was just updated, restart its daemon: `betterstudio daemon \
      stop`";
 
+/// How a kind that isn't known is passed on.
+const UNKNOWN: &str = "unknown";
+
 /// The script's file, in a folder of its own.
 const FILE: &str = "script.luau";
 
@@ -201,12 +210,15 @@ fn private_copy(script: &str) -> io::Result<TempDir> {
 fn start(
     place: &Place,
     folder: &TempDir,
-    from: usize,
+    (kind, from): (KnownKind, usize),
     ends: Instant,
     stop: &Stop,
 ) -> io::Result<process::Finished> {
     let mut command = Command::new(process::this_program()?);
     command.arg(CHECK).arg(place.root()).arg(folder.path());
+    for kind in [kind.said, kind.by_name] {
+        command.arg(kind.map_or(UNKNOWN, ScriptKind::as_str));
+    }
     command.arg(from.to_string());
     let limits = Limits {
         ends,
@@ -224,6 +236,11 @@ pub fn check_if_asked() -> Option<ExitCode> {
         return None;
     }
     let (place, folder) = (args.next()?, PathBuf::from(args.next()?));
+    let (said, by_name) = (args.next()?, args.next()?);
+    let kind = KnownKind {
+        said: said.to_str().and_then(ScriptKind::named),
+        by_name: by_name.to_str().and_then(ScriptKind::named),
+    };
     let from = args.next()?.to_str()?.parse().ok()?;
     // Whoever started this ends it in time, unless something killed them first.
     thread::spawn(|| {
@@ -232,7 +249,7 @@ pub fn check_if_asked() -> Option<ExitCode> {
     });
     // Its own thread, because how much stack the first one has differs between systems.
     let checking = thread::spawn(move || -> io::Result<()> {
-        let said = say(place.into(), &folder.join(FILE), from)?;
+        let said = say(place.into(), &folder.join(FILE), kind, from)?;
         serde_json::to_writer(io::stdout().lock(), &said).map_err(io::Error::from)
     });
     Some(match checking.join() {
@@ -241,7 +258,7 @@ pub fn check_if_asked() -> Option<ExitCode> {
     })
 }
 
-fn say(place: PathBuf, file: &Path, from: usize) -> io::Result<Said> {
+fn say(place: PathBuf, file: &Path, kind: KnownKind, from: usize) -> io::Result<Said> {
     let script = fs::read_to_string(file)?;
     // Whoever started this takes the folder away. If something kills them, no copy is left in it.
     let _ = fs::remove_file(file);
@@ -249,7 +266,7 @@ fn say(place: PathBuf, file: &Path, from: usize) -> io::Result<Said> {
     crate::testing::misbehave(&script);
     let checked = Place::at(place)
         .map_err(Refused::Snapshot)
-        .and_then(|place| Reader::default().check(&place, &script, from));
+        .and_then(|place| Reader::default().check(&place, &script, kind, from));
     Ok(match checked {
         Ok(checked) => Said::Checked(Box::new(checked)),
         Err(Refused::Query(message)) => Said::Query(message),

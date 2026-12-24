@@ -1,7 +1,8 @@
 //! Checking a script: which of its uses of Roblox's API are mistakes or outdated by the engine
 //! reference, and which nobody can judge from the text (roadmap 2F). The script is never run.
 //!
-//! - `script` reads the text, `judge` says what each name is, by asking the lookup.
+//! - `script` reads the text, `judge` says what each name is, by asking the lookup, and `access`
+//!   who may use it and where.
 //! - [`Reference::check`] puts the answer together, in at most [`MOST_TOKENS`].
 //! - [`check_apart`] does all of that in a program of its own, with limits. **Use this one for a
 //!   script that anybody else wrote:** the others can take all the time, memory and stack there is.
@@ -9,11 +10,13 @@
 //! **What a script says is data.** Its own words are only in `written`. Sentences in an answer hold
 //! names from the reference, never the script's.
 
+mod access;
 mod apart;
 mod judge;
 mod script;
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read as _;
 use std::path::Path;
@@ -55,9 +58,85 @@ pub struct Input {
     /// The script itself, 1 MB at most.
     #[serde(default)]
     pub text: Option<String>,
+    /// What kind of script it is. Without it, the file's name tells, as far as it does. Say so for a
+    /// plugin's script: some names are only for those.
+    #[serde(default)]
+    pub kind: Option<ScriptKind>,
     /// The first finding to show, as an answer's `more` gives it.
     #[serde(default)]
     pub from: Option<u32>,
+}
+
+/// What kind of script it is, which decides what it may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptKind {
+    /// A `Script` that runs on the server.
+    Server,
+    /// A `LocalScript`, or a `Script` that runs on the client.
+    Client,
+    /// A `ModuleScript`. It runs wherever it is required, so what only some may use is `unsure`.
+    Module,
+    /// Any script of a Studio plugin.
+    Plugin,
+}
+
+impl ScriptKind {
+    /// The kind's name, as it is asked for.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Client => "client",
+            Self::Module => "module",
+            Self::Plugin => "plugin",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        [Self::Server, Self::Client, Self::Module, Self::Plugin]
+            .into_iter()
+            .find(|kind| kind.as_str() == name)
+    }
+}
+
+/// What is known of the kind of a script before it is read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KnownKind {
+    /// What whoever asks says it is.
+    pub said: Option<ScriptKind>,
+    /// What its file's name says.
+    pub by_name: Option<ScriptKind>,
+}
+
+impl KnownKind {
+    /// For the script in `file`. Script Sync and Rojo name files alike as far as this goes (decision
+    /// 0009 rule 4); `.local` and `.legacy` are Script Sync's alone.
+    pub fn of_file(said: Option<ScriptKind>, file: &Path) -> Self {
+        let name = file.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        let stem = (name.strip_suffix(".luau")).or_else(|| name.strip_suffix(".lua"));
+        let by_name = stem.map(|stem| match stem.rsplit_once('.') {
+            Some((_, "server" | "legacy")) => ScriptKind::Server,
+            Some((_, "client" | "local")) => ScriptKind::Client,
+            Some((_, "plugin")) => ScriptKind::Plugin,
+            _ => ScriptKind::Module,
+        });
+        Self { said, by_name }
+    }
+
+    /// The kind to judge `script` by. A plugin's scripts are named like a game's, so a name is no
+    /// proof for one that uses `plugin`.
+    fn of(self, script: &Script, text: &str) -> Option<ScriptKind> {
+        let has_plugin = || {
+            let mut nodes = script.nodes.iter();
+            !script.own_globals.contains("plugin")
+                && nodes.any(|node| {
+                    matches!(node.kind, script::Kind::Global)
+                        && &text[node.name.clone()] == "plugin"
+                })
+        };
+        let by_name = |kind| kind == ScriptKind::Plugin || !has_plugin();
+        self.said.or(self.by_name.filter(|kind| by_name(*kind)))
+    }
 }
 
 /// The script in `file`, or why it can't be checked. Nothing that is said names the file's folder.
@@ -124,6 +203,14 @@ pub enum Reason {
     NotAService,
     /// Mistake: a member of a list that Roblox gives, not of something in that list.
     OnAList,
+    /// Mistake: only plugins may use it, and this is a script of the game.
+    PluginOnly,
+    /// Mistake: only Roblox's own scripts may use it, or none at all.
+    NotForScripts,
+    /// Mistake: it can be read, and the script sets it.
+    ReadOnly,
+    /// Mistake: a class of which no script can create an object.
+    NotCreatable,
     /// Outdated: it has Roblox's `Deprecated` tag.
     Deprecated,
     /// Unsure: the text doesn't say what this is a member of.
@@ -146,6 +233,13 @@ pub enum Reason {
     OnlyMentioned,
     /// Unsure: the class itself doesn't have it, and what it inherits isn't known.
     InheritanceUnknown,
+    /// Unsure: not every script may use it, and the text doesn't say whether this one may.
+    MaybeNotAllowed,
+    /// Unsure: the reference doesn't say whether this can be set.
+    MaybeReadOnly,
+    /// Unsure: Roblox's text says that it only works on the client or on the server, and this script
+    /// runs on the other side, or nobody knows where.
+    MaybeWrongSide,
 }
 
 impl Reason {
@@ -157,7 +251,11 @@ impl Reason {
             | Self::WrongSign
             | Self::NotAMethod
             | Self::NotAService
-            | Self::OnAList => Verdict::Mistake,
+            | Self::OnAList
+            | Self::PluginOnly
+            | Self::NotForScripts
+            | Self::ReadOnly
+            | Self::NotCreatable => Verdict::Mistake,
             Self::Deprecated => Verdict::Outdated,
             Self::UnknownType
             | Self::MaybeChild
@@ -167,8 +265,19 @@ impl Reason {
             | Self::TypeOrValue
             | Self::NotSetHere
             | Self::OnlyMentioned
-            | Self::InheritanceUnknown => Verdict::Unsure,
+            | Self::InheritanceUnknown
+            | Self::MaybeNotAllowed
+            | Self::MaybeReadOnly
+            | Self::MaybeWrongSide => Verdict::Unsure,
         }
+    }
+
+    /// Whether it is unsure who may use a name or where, and not what the name is.
+    fn is_about_use(self) -> bool {
+        matches!(
+            self,
+            Self::MaybeNotAllowed | Self::MaybeReadOnly | Self::MaybeWrongSide
+        )
     }
 
     fn is_unsure(self) -> bool {
@@ -183,6 +292,9 @@ pub struct Checked {
     pub snapshot: SnapshotUsed,
     /// The result in a few sentences.
     pub says: String,
+    /// The kind of script it was judged as. Left out when nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ScriptKind>,
     /// How many uses of Roblox's API could be judged.
     pub judged: u32,
     /// How many couldn't, or can't be told from the script's own.
@@ -241,7 +353,7 @@ pub struct Finding {
     /// Names that are only spelled alike.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub close_names: Vec<String>,
-    /// Roblox's message about what is deprecated.
+    /// Roblox's message about what is deprecated, or its sentence on where something works.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roblox_says: Option<String>,
     /// Where the reference says it. Left out when it rests on the script alone.
@@ -261,13 +373,14 @@ impl Reader {
         &self,
         place: &Place,
         script: &str,
+        kind: KnownKind,
         from: usize,
     ) -> std::result::Result<Checked, Refused> {
         if script.len() > LONGEST_SCRIPT {
             return Err(too_long());
         }
         let reference = self.open(place).map_err(Refused::Snapshot)?;
-        reference.check(script, from)
+        reference.check(script, kind, from)
     }
 }
 
@@ -280,15 +393,21 @@ struct Group {
 
 impl Reference {
     /// Checks `script`. `from` is the first finding to show.
-    pub fn check(&self, script: &str, from: usize) -> std::result::Result<Checked, Refused> {
+    pub fn check(
+        &self,
+        script: &str,
+        kind: KnownKind,
+        from: usize,
+    ) -> std::result::Result<Checked, Refused> {
         // Studio leaves a byte order mark out too, so columns are counted without it.
         let text = script.strip_prefix('\u{feff}').unwrap_or(script);
         let read = script::read(text).map_err(|_| {
             Refused::Query("this computer couldn't start reading the script".into())
         })?;
+        let kind = kind.of(&read, text);
         let lines = Lines::of(text);
         let (groups, judged, unsure) = self
-            .groups(text, &read, &lines)
+            .groups(text, &read, &lines, kind)
             .map_err(Refused::Snapshot)?;
         if from > 0 && from >= groups.len() {
             return Err(Refused::Query(format!(
@@ -296,7 +415,8 @@ impl Reference {
                 groups.len()
             )));
         }
-        self.answer_check(text, &read, &lines, &groups, (judged, unsure), from)
+        let script = (text, &read, kind);
+        self.answer_check(script, &lines, &groups, (judged, unsure), from)
             .map_err(Refused::Snapshot)
     }
 
@@ -306,8 +426,9 @@ impl Reference {
         text: &str,
         script: &Script,
         lines: &Lines,
+        kind: Option<ScriptKind>,
     ) -> Result<(Vec<Group>, usize, usize)> {
-        let judged = judge::judge(&self.snapshot, &self.names, text, script)?;
+        let judged = judge::judge(&self.snapshot, &self.names, text, script, kind)?;
         let mut all = judged.found;
         all.sort_by_key(|found| (found.at, found.reason));
         let mut groups: Vec<Group> = Vec::new();
@@ -339,8 +460,7 @@ impl Reference {
 
     fn answer_check(
         &self,
-        text: &str,
-        script: &Script,
+        (text, script, kind): (&str, &Script, Option<ScriptKind>),
         lines: &Lines,
         groups: &[Group],
         (judged, unsure): (usize, usize),
@@ -358,6 +478,7 @@ impl Reference {
         let mut answer = Checked {
             snapshot: self.used()?,
             says: self.sums_up(groups, judged, unsure, &unread),
+            kind,
             judged: number(judged),
             not_judged: number(unsure),
             unread,
@@ -372,7 +493,7 @@ impl Reference {
         };
         let mut left = (MOST_TOKENS - WRAPPING).saturating_sub(cost(&answer));
         for group in &groups[from..] {
-            let finding = self.finding(text, lines, group, &link)?;
+            let finding = self.finding((text, kind), lines, group, &link)?;
             // In a list, every line of it is further in.
             let costs = cost(&finding) + FINDING_LINES;
             if costs > left && !answer.findings.is_empty() {
@@ -469,10 +590,16 @@ impl Reference {
         says
     }
 
-    fn finding(&self, text: &str, lines: &Lines, group: &Group, whole: &str) -> Result<Finding> {
+    fn finding(
+        &self,
+        (text, kind): (&str, Option<ScriptKind>),
+        lines: &Lines,
+        group: &Group,
+        whole: &str,
+    ) -> Result<Finding> {
         let found = &group.first;
         let (line, column) = lines.place(text, found.at);
-        let told = self.tell(found, whole)?;
+        let told = self.tell(found, kind, whole)?;
         Ok(Finding {
             verdict: found.reason.verdict(),
             reason: found.reason,
@@ -490,7 +617,7 @@ impl Reference {
     }
 
     /// Says why, with what the reference has on it.
-    fn tell(&self, found: &Found, whole: &str) -> Result<Told> {
+    fn tell(&self, found: &Found, kind: Option<ScriptKind>, whole: &str) -> Result<Told> {
         let names: &Names = &self.names;
         let mut told = Told::default();
         match &found.about {
@@ -522,6 +649,7 @@ impl Reference {
                 told.link = Some(self.link(*of)?);
             }
             About::Entry(at) => self.tell_entry(found.reason, *at, &mut told)?,
+            About::Use { of, sets } => self.tell_use(*of, *sets, kind, &mut told)?,
             About::Missing { on, asked } => {
                 told.link = Some(match on {
                     Some(on) => self.link(*on)?,
@@ -555,14 +683,20 @@ impl Reference {
             Reason::NotAService => {
                 format!("`{ask}` is a class in Roblox's reference for this build, but no service.")
             }
+            Reason::NotCreatable => {
+                let service = match names.is_service(at) {
+                    true => " It is a service, so the game has the only one.",
+                    false => "",
+                };
+                format!(
+                    "`{ask}` is a class that no script can create: Roblox's reference marks it \
+                     `NotCreatable`.{service}"
+                )
+            }
             Reason::NotAMethod => {
                 format!(
-                    "`{ask}` is there, but it is no method, so `:` can't call it: it is {} {kind}.",
-                    if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
-                        "an"
-                    } else {
-                        "a"
-                    }
+                    "`{ask}` is there, but it is no method, so `:` can't call it: it is {}.",
+                    with_article(&kind)
                 )
             }
             Reason::TypeOrValue => match kind.as_str() {
@@ -589,6 +723,78 @@ impl Reference {
                     _ => format!("`{ask}` is there, but it is called with `.`, not with `:`."),
                 }
             }
+        };
+        Ok(())
+    }
+
+    /// About a name that this script may not use, or not set.
+    fn tell_use(
+        &self,
+        at: At,
+        sets: bool,
+        script: Option<ScriptKind>,
+        told: &mut Told,
+    ) -> Result<()> {
+        let names: &Names = &self.names;
+        let ask = names.ask(at);
+        let kind = names.get(at).kind.replace('_', " ");
+        told.link = Some(self.link(at)?);
+        let Some(against) = access::against(&self.snapshot, names, at, sets, script)? else {
+            return Err(damaged("an entry changed while it was read"));
+        };
+        let mark = &against.mark;
+        let does = if sets { "set" } else { "use" };
+        told.says = match against.reason {
+            Reason::PluginOnly => format!(
+                "Only plugins may {does} `{ask}`: Roblox's reference marks it `{mark}`. In a \
+                 game's script this is an error."
+            ),
+            Reason::NotForScripts => format!(
+                "No {} may {does} `{ask}`: Roblox's reference marks it `{mark}`.",
+                match mark.as_str() {
+                    "RobloxScriptSecurity" | "RobloxEngineSecurity" => "script but Roblox's own",
+                    access::NOT_SCRIPTABLE | "NotAccessibleSecurity" => "script",
+                    _ => "script of a game",
+                }
+            ),
+            Reason::ReadOnly if mark.is_empty() => {
+                format!("`{ask}` can't be set: it is {}.", with_article(&kind))
+            }
+            Reason::ReadOnly => format!(
+                "`{ask}` can be read, but no script can set it: Roblox's reference marks it \
+                 `{mark}`."
+            ),
+            Reason::MaybeReadOnly => format!(
+                "Roblox's reference doesn't say whether `{ask}` can be set. The values of most \
+                 datatypes can't be changed; then a new one has to be made."
+            ),
+            Reason::MaybeWrongSide => {
+                told.roblox_says = Some(short(mark, MOST_QUOTED));
+                match script {
+                    Some(ScriptKind::Client | ScriptKind::Server) => format!(
+                        "By Roblox's text, `{ask}` only works on the other side than where this \
+                         script runs."
+                    ),
+                    _ => format!(
+                        "By Roblox's text, `{ask}` only works on the client or only on the server, \
+                         and it isn't known where this script runs. Give its \
+                         `kind`, unless it is a module."
+                    ),
+                }
+            }
+            _ => match mark.as_str() {
+                access::NOT_SCRIPTABLE => format!(
+                    "Scripts can't read the property `{ask}`: Roblox's reference marks it \
+                     `{mark}`. This is only right if a child of the object has that name."
+                ),
+                "PluginSecurity" => format!(
+                    "Only plugins may {does} `{ask}`: Roblox's reference marks it `{mark}`. It \
+                     isn't known whether this script is part of one. Give its `kind` to settle that."
+                ),
+                _ => format!(
+                    "Not every script may {does} `{ask}`: Roblox's reference marks it `{mark}`."
+                ),
+            },
         };
         Ok(())
     }
@@ -740,6 +946,14 @@ impl Reference {
     }
 }
 
+fn with_article(kind: &str) -> String {
+    let article = match kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        true => "an",
+        false => "a",
+    };
+    format!("{article} {kind}")
+}
+
 /// Each piece of code in `text`, with what stands before and after it.
 fn in_code(text: &str) -> Vec<(&str, &str, &str)> {
     let ticks: Vec<usize> = text.match_indices('`').map(|(at, _)| at).collect();
@@ -778,12 +992,15 @@ fn not_checked(has_engine_data: bool) -> Vec<String> {
     let mut all = vec![
         "whether an object, child or service is there when the script runs",
         "how many arguments a call has, and their types",
-        "who may use a name and where: security, read-only, client or server",
+        "whether the code around a use lets it run only where it works",
         "what `require` gives, and other scripts",
         "Luau's own rules, and the script's logic, style and speed",
     ];
     if !has_engine_data {
-        all.push("what is outdated, because this snapshot has no engine data");
+        all.push(
+            "what is outdated, and who may use or set a name, because this snapshot has no engine \
+             data",
+        );
     }
     all.into_iter().map(String::from).collect()
 }

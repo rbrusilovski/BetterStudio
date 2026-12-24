@@ -230,6 +230,12 @@ print(widget.Glossy)
     ] {
         assert!(text.contains(said), "{said:?} isn't in:\n{text}");
     }
+    assert!(text.contains("Judged as: module"), "{text}");
+    let (_, text) = run(b"print(plugin)", &[]);
+    assert!(
+        text.contains("Judged as: not known, --kind can tell"),
+        "{text}"
+    );
     let (exit, text) = run(script.as_bytes(), &["--from", "1"]);
     assert!(exit == 0 && !text.contains("mistake ("), "{text}");
     // What it couldn't read is never a clean result.
