@@ -168,5 +168,11 @@ mod tests {
                 d.version.get()
             );
         }
+        // `connect` and `doctor` ask for the probe without reading its descriptor first.
+        let probe = operations
+            .iter()
+            .find(|d| d.name.as_str() == "studio.probe");
+        let wait = betterstudio_sdk::frontdoor::read_timeout(probe);
+        assert_eq!(crate::doctor::PROBE_WAIT, wait);
     }
 }

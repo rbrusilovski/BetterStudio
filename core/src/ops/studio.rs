@@ -99,7 +99,7 @@ impl StudioHost {
 #[serde(deny_unknown_fields)]
 pub struct ProbeInput {
     /// A Studio from an earlier probe, to also read its build, place and fixture marker. Costs
-    /// one undo waypoint in that Studio.
+    /// one undo waypoint in that Studio, unless it isn't listed or is listed as not answering.
     #[serde(default)]
     pub studio_id: Option<String>,
 }
@@ -124,7 +124,8 @@ impl Handler for StudioProbe {
             duration: DurationClass::Seconds,
             cost: "Starts Studio's MCP server if it isn't running. With a studio_id, one \
                    execute_luau call, which adds one undo waypoint in that Studio and waits its \
-                   turn behind any live edit there, at most 10 s; without, none.",
+                   turn behind any live edit there, at most 10 s; none without one, or when that \
+                   Studio isn't listed or is listed as not answering.",
             needs_editor: false,
             deadline_seconds: Some(30),
         }
@@ -145,13 +146,14 @@ impl Handler for StudioProbe {
         {
             // Reading a Studio's build runs Luau in it, so that call takes the Studio's turn (0014
             // rule 4). The rest of the probe doesn't.
-            report.add_studio(match ctx.edit_turn(studio_id) {
+            let details = match ctx.edit_turn(studio_id) {
                 Ok(turn) => {
                     warnings.extend(turn.warning());
                     host.run(adapter.studio_details(studio_id))?
                 }
                 Err(why) => ProbePart::err(why),
-            });
+            };
+            report.add_studio(studio_id, details);
         }
         Ok(Outcome {
             warnings,
