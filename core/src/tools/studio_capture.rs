@@ -84,7 +84,7 @@ impl Tool for StudioCapture {
                           scripts can change the view.",
             duration: DurationClass::Seconds,
             cost: "Two execute_luau calls, or four with a camera, and one more if an answer is \
-                   lost; each adds one undo waypoint in that Studio and empties its Redo. Waits its turn behind the live edits, test runs and other captures \
+                   lost; they empty that Studio's Redo. Waits its turn behind the live edits, test runs and other captures \
                    there, at most a third of its time.",
             needs: &[(
                 STUDIO,
@@ -93,9 +93,9 @@ impl Tool for StudioCapture {
             changes: &[
                 (
                     "undo_waypoints",
-                    "Studio's undo history gets one step for each execute_luau call: two, or four \
-                     with a camera, and one more if an answer is lost. They change nothing in the \
-                     place, but whatever the person could still Redo is lost.",
+                    "Whatever the person could still Redo in Studio is lost. The undo history may \
+                     get an \"Assistant\" step that changes nothing: on a Mac there was none, or \
+                     one for a whole series of calls. On Windows nobody has counted.",
                 ),
                 (
                     "camera_moved",
