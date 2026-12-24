@@ -263,7 +263,7 @@ const MEANINGS: [(&str, &str); 3] = [
     ("camera_moved", "the person's view moves for a moment"),
     (
         "undo_waypoints",
-        "empties Studio's Redo, no undo step was seen on a Mac",
+        "empties Studio's Redo, may add an empty undo step",
     ),
 ];
 
@@ -706,7 +706,7 @@ mod tests {
              studio (Roblox Studio open): rig.inspect, studio.capture\n\
              can leave behind: camera_moved (the person's view moves for a moment): studio.capture; \
              saved_answers: all; \
-             undo_waypoints (empties Studio's Redo, no undo step was seen on a Mac): \
+             undo_waypoints (empties Studio's Redo, may add an empty undo step): \
              rig.inspect\n"
         );
     }

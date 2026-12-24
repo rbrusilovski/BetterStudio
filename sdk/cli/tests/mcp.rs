@@ -804,7 +804,7 @@ fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
                 }
                 for meaning in [
                     "studio (Roblox Studio open): ",
-                    "undo_waypoints (empties Studio's Redo, no undo step was seen on a Mac): ",
+                    "undo_waypoints (empties Studio's Redo, may add an empty undo step): ",
                     // With no Studio open nothing ran, unlike with any other not_connected.
                     "not_connected with details.reason studio_not_listed or launch_failed: refused",
                 ] {

@@ -140,7 +140,7 @@ Before 2a, note the newest few steps in Studio's undo history (the arrow beside 
 
 | # | Do this | Expect |
 |---|---|---|
-| 2a | Run it with `here.json` | `succeeded`; the file in `output.answer.picture.file.path` opens and shows the 3D view. No new undo step on macOS; on Windows, note how many |
+| 2a | Run it with `here.json` | `succeeded`; the file in `output.answer.picture.file.path` opens and shows the 3D view. Note how many undo steps are new, and their names: none or one "Assistant" step on macOS |
 | 2b | Run it with `aside.json` | `succeeded`, from that camera; yours is back. Undo steps as in 2a |
 | 2c | Run it with `aside.json` and press Ctrl-C as soon as the view jumps. If it ends first, try again | `cancelled`; your camera is back, or the message says it may not be |
 | 2d | Press Play, then run it with `here.json`, then with `aside.json`. Look at the undo history after you press Stop | First: `mode` is `play`. Say whether undo steps were added. Second: exit 7, `camera_in_playtest`, not retriable, it says to leave out `camera`, and the view doesn't move |

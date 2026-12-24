@@ -450,8 +450,9 @@ impl Tool for AssetCheck {
             needs: NEEDS,
             changes: &[(
                 "undo_waypoints",
-                "Whatever the person could still Redo in Studio is lost. No undo step was seen on a \
-                 Mac; on Windows nobody has counted.",
+                "Whatever the person could still Redo in Studio is lost. The undo history may get an \
+                 \"Assistant\" step that changes nothing: on a Mac there was none, or one for \
+                 a whole series of calls. On Windows nobody has counted.",
             )],
             time_seconds: 90,
             file_bytes: IMPORT.file_bytes,
