@@ -10,7 +10,7 @@
 //! What a source says is in `quote`, and its titles and headings are in `title`. Both are data,
 //! whatever they say.
 //!
-//! - [`Reader::search`] answers a [`Question`] in at most [`MOST_TOKENS`].
+//! - [`Reader::search`] answers a [`Question`] in at most [`MOST_TOKENS`](crate::lookup::MOST_TOKENS).
 //! - [`Reader::read_page`] gives the rest of a page.
 
 mod findings;
@@ -28,8 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::lookup::{
-    MOST_TOKENS, Reader, Reference, Refused, SnapshotUsed, Source, Status, Stream, WRAPPING, cost,
-    fitting, source_of,
+    Reader, Reference, Refused, SnapshotUsed, Source, Status, Stream, cost, fitting, source_of,
 };
 use crate::place::Place;
 use crate::store::{StoredRecord, damaged, unreadable};
@@ -426,12 +425,18 @@ impl Reference {
             sources,
             snapshot: self.used()?,
         };
-        let room = (MOST_TOKENS - WRAPPING).saturating_sub(cost(&answer));
-        // Whatever stands around it, each answer gets further.
-        let mut stream = Stream::new(from, room.max(LEAST_QUOTE));
-        answer.quote = stream.text(&page.text).unwrap_or_default();
-        answer.more = stream.rest().map(number);
-        Ok(answer)
+        let mut room = self.most.saturating_sub(cost(&answer));
+        loop {
+            // Whatever stands around it, each answer gets further.
+            let mut stream = Stream::new(from, room.max(LEAST_QUOTE));
+            answer.quote = stream.text(&page.text).unwrap_or_default();
+            answer.more = stream.rest().map(number);
+            let over = cost(&answer).saturating_sub(self.most);
+            if room <= LEAST_QUOTE || over == 0 {
+                return Ok(answer);
+            }
+            room = room.saturating_sub(over);
+        }
     }
 
     fn search(&self, question: &Question, findings: &Findings) -> Result<SearchAnswer> {
@@ -628,7 +633,7 @@ impl Reference {
                 _ => Fits::Found,
             };
             answer.says = says(&answer, &plan, &found.words, &found.unknown);
-            if cost(&answer) <= MOST_TOKENS - WRAPPING {
+            if cost(&answer) <= self.most {
                 return Ok(answer);
             }
             if room > LEAST_QUOTE {

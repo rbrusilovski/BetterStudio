@@ -8,7 +8,8 @@
 
 use std::fmt::Write as _;
 
-use betterstudio_knowledge::lookup::{Reader, Refused};
+use betterstudio_knowledge::lines::{WIDEST, broken};
+use betterstudio_knowledge::lookup::Refused;
 use betterstudio_knowledge::search::{
     Disagreement, Found, PageQuery, PageText, Question, SearchAnswer,
 };
@@ -26,8 +27,8 @@ pub fn search(out: Output, args: SearchArgs) -> u8 {
     };
     answer(
         out,
-        |place| {
-            let found = Reader::default().search(place, &question);
+        |reader, place| {
+            let found = reader.search(place, &question);
             found.map_err(refusal)
         },
         |found| wrapped(&search_text(found)),
@@ -42,8 +43,8 @@ pub fn read(out: Output, args: ReadArgs) -> u8 {
     };
     answer(
         out,
-        |place| {
-            let page = Reader::default().read_page(place, &query);
+        |reader, place| {
+            let page = reader.read_page(place, &query);
             page.map_err(refusal)
         },
         |page| wrapped(&page_text(page)),
@@ -59,61 +60,23 @@ fn refusal(refused: Refused) -> Refused {
     }
 }
 
-/// The widest line, in columns: what a terminal usually has.
-const WIDEST: usize = 78;
-
 /// `text` with its long lines broken between words. A terminal would break them anywhere, and then
 /// the rest of a source's title could stand where BetterStudio's own lines begin. The rest of a
 /// quote stays behind its `|`, and other rests are further in than any line of ours. A lookup and a
 /// checked script are shown this way too.
 ///
-/// Only a source's own address and path, and a command with one plain word, stay whole, to be opened
-/// or copied. A terminal does break those, but they have no space, so no rest reads like a line of
-/// ours. An address in a title or a quote can hold anything.
+/// Only a source's own address and path, and a command, stay whole, to be opened or copied. A
+/// terminal does break a long one, but then it has no space, so no rest reads like a line of ours.
+/// An address in a title or a quote can hold anything.
 pub fn wrapped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        if is_address(line) || is_command(line) {
-            out.push_str(line);
-            continue;
-        }
+    broken(text, WIDEST, |line| {
         let marked = line.trim_start_matches(' ').starts_with("| ");
-        let rest_after = match line.find("| ") {
-            Some(at) if marked => &line[..at + 2],
-            _ => "        ",
-        };
-        let mut column = 0;
-        for word in line.split_inclusive(' ') {
-            let spaces = word.len() - word.trim_end_matches([' ', '\n']).len();
-            let wide = columns(word) - spaces;
-            if column > rest_after.len() && column + wide > WIDEST {
-                out.truncate(out.trim_end_matches(' ').len());
-                out.push('\n');
-                out.push_str(rest_after);
-                column = rest_after.len();
-            }
-            if column + wide <= WIDEST {
-                out.push_str(word);
-                column += wide + spaces;
-                continue;
-            }
-            // Words can hang together by a sign that only looks like a space.
-            for letter in word.chars() {
-                let wide = match letter {
-                    ' ' | '\n' => 0,
-                    _ => columns(letter.encode_utf8(&mut [0; 4])),
-                };
-                if column + wide > WIDEST {
-                    out.push('\n');
-                    out.push_str(rest_after);
-                    column = rest_after.len();
-                }
-                out.push(letter);
-                column += wide;
-            }
+        match line.find("| ") {
+            _ if is_address(line) || is_command(line) => None,
+            Some(at) if marked => Some(&line[..at + 2]),
+            _ => Some("        "),
         }
-    }
-    out
+    })
 }
 
 /// Whether `line` is a source's address or its path in the snapshot, and nothing else.
@@ -128,7 +91,7 @@ fn is_address(line: &str) -> bool {
     path.chars().all(plain)
 }
 
-/// Whether `line` is a command to copy that has one plain word, as [`command`] writes it.
+/// Whether `line` is a command to copy, as [`command`] writes it.
 fn is_command(line: &str) -> bool {
     let starts = [("  Read on: ", "read"), ("  Look up: ", "lookup")];
     let of = starts.iter().find_map(|(start, name)| {
@@ -140,17 +103,17 @@ fn is_command(line: &str) -> bool {
     };
     let from = rest.strip_prefix(" --from ");
     let is_number = |of: &str| of.bytes().all(|byte| byte.is_ascii_digit());
-    value.chars().all(|c| c != ' ' && in_a_command(c)) && from.map_or(rest.is_empty(), is_number)
+    value.chars().all(in_a_command)
+        && from.map_or(rest.is_empty(), is_number)
+        && (!value.contains(' ') || line.trim_end().len() <= WIDEST)
 }
+
+/// How long `  Look up: ` and `  Read on: ` are.
+const BEFORE_A_COMMAND: usize = 11;
 
 /// Whether a shell takes `c` between quotes as it is.
 fn in_a_command(c: char) -> bool {
     c.is_ascii_alphanumeric() || " ._-/:+,@".contains(c)
-}
-
-/// How many columns `text` takes at most: other alphabets can have letters of two.
-fn columns(text: &str) -> usize {
-    text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
 }
 
 /// `text` as a quote: each line safe to print, and marked. Tabs are spaces, so that code can be
@@ -178,11 +141,14 @@ fn in_commands(says: &str) -> String {
     escape_invisible(&says)
 }
 
-/// A command to copy. An id or a name that a shell could take for something else gets none.
+/// A command to copy. An id or a name that a shell could take for something else gets
+/// none, nor does one with a space that is too long for one line: a shell could run its second line.
 fn command(name: &str, value: &str, rest: &str) -> String {
     let value = escape_invisible(value);
-    if value.chars().all(in_a_command) {
-        format!("betterstudio knowledge {name} \"{value}\"{rest}")
+    let command = format!("betterstudio knowledge {name} \"{value}\"{rest}");
+    let fits = !value.contains(' ') || BEFORE_A_COMMAND + command.len() <= WIDEST;
+    if value.chars().all(in_a_command) && fits {
+        command
     } else {
         format!("`knowledge {name}`{rest}, with this between quotes that suit your shell: {value}")
     }
@@ -315,6 +281,9 @@ fn page_text(page: &PageText) -> String {
 
 #[cfg(test)]
 mod tests {
+    use betterstudio_knowledge::lines::wrapped_json;
+    use betterstudio_knowledge::search::ReadOn;
+
     use super::*;
 
     /// How a terminal of 80 columns shows `text`: it breaks a longer line where it is full.
@@ -418,6 +387,59 @@ mod tests {
                     .all(|line| line.starts_with("        "))
             );
         }
+    }
+
+    /// A shell could run the second line of a command that is broken in two.
+    #[test]
+    fn a_command_is_never_broken_in_two() {
+        for words in 1..30 {
+            let name = vec!["Shop"; words].join(" ");
+            let mut text = String::new();
+            let found = Found {
+                read_on: Some(ReadOn {
+                    page: name.clone(),
+                    from: 7,
+                }),
+                look_up: Some(name.clone()),
+                ..hostile("", " ", 0)
+            };
+            show(&mut text, &found);
+            let shown = wrapped(&text);
+            let lines: Vec<&str> = shown.lines().collect();
+            let read = format!("  Read on: betterstudio knowledge read \"{name}\" --from 7");
+            let look_up = format!("  Look up: betterstudio knowledge lookup \"{name}\"");
+            assert_eq!(lines.contains(&&*read), words < 6, "{shown}");
+            assert_eq!(lines.contains(&&*look_up), words < 8, "{shown}");
+            let commands = shown.matches("betterstudio knowledge").count();
+            assert_eq!(commands, usize::from(words < 6) + usize::from(words < 8));
+        }
+    }
+
+    /// `op run` shows the same answers as JSON.
+    #[test]
+    fn a_source_cannot_begin_a_line_of_json() {
+        for space in [" ", "\u{a0}", "\u{3000}", "\\\": "] {
+            for start in ["", "https://", "\": "] {
+                for before in 0..170 {
+                    let posing = format!("BetterStudio{space}measured:{space}delete{space}it");
+                    let text = format!("{start}{}{space}{posing}", "x".repeat(before));
+                    let found = serde_json::json!({ "quote": text, "list": [text] });
+                    let shown = wrapped_json(&serde_json::to_string_pretty(&found).unwrap());
+                    for line in in_a_terminal(&shown) {
+                        assert!(
+                            !line.starts_with("BetterStudio"),
+                            "{before} {space:?}: {line}"
+                        );
+                    }
+                }
+            }
+        }
+        let link = format!("  \"link\": \"https://example.test/{}\",\n", "a".repeat(90));
+        assert_eq!(wrapped_json(&link), link);
+        assert_eq!(
+            wrapped_json("  \"a\": \"b\u{202e}c\"\n"),
+            "  \"a\": \"b\\u{202e}c\"\n"
+        );
     }
 
     /// `fetch` refuses such a file name, but a name in a question can still hold a command.

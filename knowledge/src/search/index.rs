@@ -63,12 +63,10 @@ const OTHER_SIDE: f64 = 0.5;
 const MOST_WORDS: usize = 40;
 /// A misspelled word is only read as one that is in the sources at least this often.
 const COMMON: u32 = 20;
-/// Of two words that it could be, one that is on this many times fewer pages is most likely
-/// misspelled itself.
+/// Of two words that it could be, one that is on no more pages than this, and on this many times
+/// fewer than the other, is most likely misspelled itself.
+const RARE: u32 = 3;
 const RARE_BESIDE: u32 = 20;
-/// When a question gives nothing, a word on fewer of Roblox's pages than this may be misspelled
-/// there too.
-const RARE_PAGES: usize = 3;
 /// Two words of a question are also looked for as one when Roblox writes them so this often.
 const WRITTEN_AS_ONE: u32 = 3;
 /// Two words with a capital are the name of something else, such as `Open Cloud`, when this many of
@@ -224,20 +222,20 @@ pub(crate) struct Index {
     /// How much the title of each of BetterStudio's own passages says. They stand first in
     /// `passages`.
     titles: Vec<f64>,
-    /// Every word that Roblox wrote. No other source decides what is written as one, or how a word
-    /// is spelled that is like one of these.
-    robloxs: Vocabulary,
-    /// The words of everyone else.
-    others: Vocabulary,
+    /// Every word in the sources.
+    vocabulary: Vocabulary,
 }
 
 type Vocabulary = HashMap<String, Known>;
 
 /// How much a word is used.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct Known {
     times: u32,
-    /// On how many pages.
+    /// How often in Roblox's words alone, so that no other page decides what is written as one.
+    by_roblox: u32,
+    /// On how many pages. All that one other source than Roblox has count as one, so that it can't
+    /// make a word common.
     pages: u32,
     /// The last passage it was in, while the pages are counted.
     last: usize,
@@ -445,7 +443,7 @@ impl Index {
         read_pages(snapshot, &mut passages).map_err(unreadable)?;
         read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
         let db = Connection::open_in_memory().map_err(unreadable)?;
-        let (robloxs, others) = fill(&db, &passages).map_err(unreadable)?;
+        let vocabulary = fill(&db, &passages).map_err(unreadable)?;
         let mut entries: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, passage) in passages.iter().enumerate() {
             if let Spot::Entry { name, .. } = &passage.spot {
@@ -457,8 +455,7 @@ impl Index {
             passages,
             entries,
             titles: Vec::new(),
-            robloxs,
-            others,
+            vocabulary,
         };
         for passage in &index.passages[..ours] {
             let rows = index.rows(&passage.title.join(" "), &mut Hits::default(), false)?;
@@ -482,24 +479,21 @@ impl Index {
         page: usize,
     ) -> Result<Hits> {
         let found = self.search_once(question, named, &other_side, page, false)?;
-        let pages = |hits: &Hits| {
-            let pages = hits.hits.iter().map(|hit| &self.passages[hit.at].spot);
-            let pages = pages.filter(|spot| !spot.is_ours());
-            pages.count()
-        };
-        if !found.weak && pages(&found) >= FEW {
+        if !found.hits.is_empty() {
             return Ok(found);
         }
-        // A page or two with the same misspelled word mustn't hide what was meant.
+        // Pages with the same misspelled word mustn't hide what was meant. An answer that has
+        // something stays as it is, though: a rare word is most often spelled right.
         let doubted = self.search_once(question, named, &other_side, page, true)?;
-        let better = doubted.read_as.len() > found.read_as.len()
-            && !doubted.weak
-            && (found.weak || pages(&doubted) > pages(&found));
-        Ok(if better { doubted } else { found })
+        Ok(if doubted.hits.is_empty() {
+            found
+        } else {
+            doubted
+        })
     }
 
-    /// With `doubt`, a word that only a page or two have is also looked for as the common one that
-    /// it is most like.
+    /// With `doubt`, a word that the sources have is also looked for as the more common one that it
+    /// is most like. That only adds to what it brings.
     fn search_once(
         &self,
         question: &str,
@@ -776,7 +770,7 @@ impl Index {
                 let Some(both) = joined(first, last, hyphens.contains(&second)) else {
                     continue;
                 };
-                let written = self.robloxs.get(&both).map_or(0, |known| known.times);
+                let written = self.vocabulary.get(&both).map_or(0, |of| of.by_roblox);
                 if written >= WRITTEN_AS_ONE {
                     as_one.push(both);
                 }
@@ -785,19 +779,19 @@ impl Index {
             for both in as_one {
                 shares = self.either(shares, self.shares(&[both])?);
             }
-            if !self.is_known(&shares, doubt) {
-                match self.correction(&asked).filter(|word| *word != asked) {
+            let is_unknown = shares.by_passage.is_empty();
+            if is_unknown || doubt {
+                match self.correction(&asked) {
                     Some(word) => {
                         let corrected = self.shares(&[word.to_string()])?;
                         found.read_as.push((asked.clone(), word.to_string()));
-                        // Whoever wrote it this way too can still be meant.
-                        shares = if shares.by_passage.is_empty() {
+                        shares = if is_unknown {
                             corrected
                         } else {
                             self.either(shares, corrected)
                         };
                     }
-                    None if shares.by_passage.is_empty() => found.unknown.push(asked.clone()),
+                    None if is_unknown => found.unknown.push(asked.clone()),
                     None => {}
                 }
             }
@@ -807,37 +801,22 @@ impl Index {
         Ok(rows)
     }
 
-    /// Whether a word that these passages have can be taken as spelled right. With `doubt`, not
-    /// when only a page or two of Roblox's and one other source have it: they can have it wrong.
-    fn is_known(&self, shares: &Shares, doubt: bool) -> bool {
-        if !doubt {
-            return !shares.by_passage.is_empty();
-        }
-        let (mut pages, mut sources) = (HashSet::new(), HashSet::new());
-        for at in shares.by_passage.keys() {
-            let passage = &self.passages[*at];
-            match (&passage.spot, passage.words.as_str()) {
-                (Spot::Finding(_) | Spot::Disagreement(_), _) => return true,
-                (spot, "roblox") => pages.insert(spot.page()),
-                (spot, _) => sources.insert(spot.page().split(':').next()),
-            };
-        }
-        pages.len() >= RARE_PAGES || sources.len() > 1
-    }
-
     /// The common word that is most likely meant by a misspelled one: the closest, but not one that
-    /// is rare beside another close one, which is most likely misspelled too. A word that only
-    /// others than Roblox use is meant when nothing of Roblox's is close.
+    /// is rare beside another close one, which is most likely misspelled too. A word that the
+    /// sources have is only read as a more common one.
     fn correction(&self, asked: &str) -> Option<&str> {
-        [&self.robloxs, &self.others].into_iter().find_map(|words| {
-            let common = words.iter().filter(|(_, known)| known.times >= COMMON);
-            let common = common.map(|(word, known)| (word.as_str(), known.pages));
-            let close = near::closest(asked, common);
-            let most = close.iter().map(|(_, pages)| *pages).max()?;
-            let mut close = close.into_iter();
-            let word = close.find(|(_, pages)| pages.saturating_mul(RARE_BESIDE) >= most);
-            word.map(|(word, _)| word)
-        })
+        let common = self.vocabulary.iter();
+        let common = common.filter(|(word, known)| known.times >= COMMON && *word != asked);
+        let common = common.map(|(word, known)| (word.as_str(), known.pages));
+        let close = near::closest(asked, common);
+        let most = close.iter().map(|(_, pages)| *pages).max()?;
+        let mut close = close.into_iter();
+        let (word, pages) =
+            close.find(|(_, pages)| *pages > RARE || pages.saturating_mul(RARE_BESIDE) >= most)?;
+        let asked = self.vocabulary.get(asked);
+        asked
+            .is_none_or(|asked| pages > asked.pages)
+            .then_some(word)
     }
 
     /// How else the sources may write a word: `DataStore` as `data store`, `built` as `build`,
@@ -942,11 +921,13 @@ impl Index {
             .iter()
             .map(|pair| [pair.first.to_lowercase(), pair.second.to_lowercase()])
             .collect();
+        let firsts = pairs.iter().map(|pair| pair.first);
+        let firsts = firsts.chain(small.iter().map(|small| &*small[0])).collect();
         let mut pages: Vec<HashSet<&str>> = vec![HashSet::new(); pairs.len()];
         let mut in_small = pages.clone();
         for (at, asked) in to_read {
             let passage = &self.passages[at];
-            let inside = inside_a_sentence(&passage.text);
+            let inside = inside_a_sentence(&passage.text, &firsts);
             for number in asked {
                 let (pair, small) = (&pairs[number], &small[number]);
                 let page = passage.spot.page();
@@ -1063,13 +1044,17 @@ pub(crate) struct Pair<'a> {
     pub with_a_type: bool,
 }
 
-/// Each two words that follow each other inside a sentence of `text`, by the first of them.
-fn inside_a_sentence(text: &str) -> HashMap<&str, Vec<&str>> {
+/// Each two words that follow each other inside a sentence of `text`, by the first of them, where
+/// that is one of `firsts`.
+fn inside_a_sentence<'a>(text: &'a str, firsts: &HashSet<&str>) -> HashMap<&'a str, Vec<&'a str>> {
     let pieces: Vec<&str> = text.split_whitespace().collect();
     let mut inside: HashMap<&str, Vec<&str>> = HashMap::new();
     for three in pieces.windows(3) {
         if three[0].ends_with(|c: char| c.is_lowercase() || c == ',') {
             let first = three[1].trim_start_matches(|c: char| !c.is_alphanumeric());
+            if !firsts.contains(first) {
+                continue;
+            }
             let second = three[2].split(|c: char| !c.is_alphanumeric()).next();
             let after = inside.entry(first).or_default();
             let second = second.unwrap_or_default();
@@ -1122,9 +1107,9 @@ fn indexed(passage: &Passage) -> (String, String) {
     (title, said(&passage.text))
 }
 
-/// Puts the passages in the search, and gives the words that Roblox wrote and those of the others.
-fn fill(db: &Connection, passages: &[Passage]) -> rusqlite::Result<(Vocabulary, Vocabulary)> {
-    let (mut robloxs, mut others) = (HashMap::new(), HashMap::new());
+/// Puts the passages in the search, and gives their words.
+fn fill(db: &Connection, passages: &[Passage]) -> rusqlite::Result<Vocabulary> {
+    let mut vocabulary = Vocabulary::new();
     db.execute_batch(
         "CREATE VIRTUAL TABLE f USING fts5(title, body, content='', tokenize='porter unicode61');
          BEGIN",
@@ -1132,27 +1117,30 @@ fn fill(db: &Connection, passages: &[Passage]) -> rusqlite::Result<(Vocabulary, 
     let mut add = db.prepare("INSERT INTO f(rowid, title, body) VALUES (?1, ?2, ?3)")?;
     for (at, passage) in passages.iter().enumerate() {
         let (title, body) = indexed(passage);
-        let vocabulary = match passage.words.as_str() {
-            "roblox" => &mut robloxs,
-            _ => &mut others,
+        let is_robloxs = passage.words == "roblox";
+        // Everything of one source, or for Roblox's, of one page follows each other.
+        let of = |passage: &Passage| -> String {
+            let page = passage.spot.page();
+            match passage.words == "roblox" {
+                true => page.into(),
+                false => page.split(':').next().unwrap_or_default().into(),
+            }
         };
+        let here = of(passage);
         for word in words(&title).chain(words(&body)) {
-            let known = vocabulary.entry(word).or_insert(Known {
-                times: 0,
-                pages: 0,
-                last: at,
-            });
-            // The passages of one page follow each other.
-            let same_page = passages[known.last].spot.page() == passage.spot.page();
-            known.pages += u32::from(known.times == 0 || !same_page);
+            let known = vocabulary.entry(word).or_default();
+            let is_new =
+                known.times == 0 || (known.last != at && of(&passages[known.last]) != here);
+            known.pages += u32::from(is_new);
             known.times += 1;
+            known.by_roblox += u32::from(is_robloxs);
             known.last = at;
         }
         add.execute((i64::try_from(at).unwrap_or(i64::MAX), title, body))?;
     }
     drop(add);
     db.execute_batch("COMMIT")?;
-    Ok((robloxs, others))
+    Ok(vocabulary)
 }
 
 /// What one repository puts in the index. The time and the memory that a question takes follow
@@ -1180,7 +1168,8 @@ pub(crate) fn sizes(snapshot: &Snapshot, names: &Names) -> Result<BTreeMap<Strin
         let (size, different) = sizes.entry(source.into()).or_default();
         let (title, body) = indexed(passage);
         size.parts += 1;
-        size.bytes += title.len() + body.len();
+        // Some of it is read again as it is written.
+        size.bytes += title.len() + body.len().max(passage.text.len());
         for word in words(&title).chain(words(&body)) {
             size.words += 1;
             different.insert(crate::leaks::hash(&word));
@@ -1296,14 +1285,13 @@ mod tests {
             })
             .collect();
         let db = Connection::open_in_memory().unwrap();
-        let (robloxs, others) = fill(&db, &passages).unwrap();
+        let vocabulary = fill(&db, &passages).unwrap();
         Index {
             db,
             passages,
             entries: HashMap::new(),
             titles: Vec::new(),
-            robloxs,
-            others,
+            vocabulary,
         }
     }
 
@@ -1482,12 +1470,14 @@ mod tests {
             on_pages("sprockett", 90, 1, "roblox"),
             on_pages("sprocked", 5, 60, "community"),
             on_pages("trombone", 5, 5, "community"),
+            on_pages("flywheel", 4, 3, "roblox"),
+            on_pages("flywheel", 4, 3, "community"),
         ]
         .concat();
         let db = Connection::open_in_memory().unwrap();
-        let (robloxs, others) = fill(&db, &passages).unwrap();
+        let vocabulary = fill(&db, &passages).unwrap();
         assert_eq!(
-            (robloxs["sprocket"].times, robloxs["sprocket"].pages),
+            (vocabulary["sprocket"].times, vocabulary["sprocket"].pages),
             (200, 40)
         );
         let index = Index {
@@ -1495,13 +1485,16 @@ mod tests {
             passages,
             entries: HashMap::new(),
             titles: Vec::new(),
-            robloxs,
-            others,
+            vocabulary,
         };
         assert_eq!(index.correction("sprockte"), Some("sprocket"));
         assert_eq!(index.correction("sprockettt"), Some("sprocket"));
         assert_eq!(index.correction("trombon"), Some("trombone"));
         assert_eq!(index.correction("umbrella"), None);
+        // A common word that is spelled right has nothing to be read as.
+        assert_eq!(index.correction("sprocket"), None);
+        // Neither the community's words nor Roblox's alone make this one common.
+        assert_eq!(index.correction("flywhel"), Some("flywheel"));
     }
 
     /// Each answer reads all of the sections it shows, so code and long lines are cut too, and none

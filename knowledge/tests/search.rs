@@ -1122,36 +1122,43 @@ fn no_lack_of_room_reads_as_nothing_found() {
     assert!(!answer.passages.is_empty());
 }
 
-/// One careless or hostile page can't take away the correction of a word, nor become it.
+/// Careless or hostile pages can't take away the correction of a word. Where
+/// something is found, it is what was asked, and stays.
 #[test]
-fn a_misspelled_word_on_a_page_does_not_hide_what_was_meant() {
-    let rack = page("Spindle rack", &"The spindle rack is dry.\n".repeat(30));
-    let read_as = |more: &[(&str, &str, &str)]| {
-        let mut pages = vec![("docs", "content/en-us/rack.md", rack.as_str())];
+fn a_misspelled_word_on_pages_does_not_hide_what_was_meant() {
+    let racks = (0..4).map(|n| {
+        let text = page(
+            &format!("Rack {n}"),
+            &format!("The spindle rack in shed {n} stays dry.\n").repeat(5),
+        );
+        (format!("content/en-us/rack-{n}.md"), text)
+    });
+    let racks: Vec<(String, String)> = racks
+        .chain(noise(40, "The brass flywheel in the shed is slow"))
+        .collect();
+    let question = "Is a spindel dry?";
+    let ask = |more: &[(&str, &str, &str)], question: &str| {
+        let mut pages = docs(&racks);
         pages.extend(more);
-        let answer = Setup::new(&pages).ask("How dry is the spindel rack?");
-        assert_eq!(titles(&answer)[0], "Spindle rack", "{more:?}");
+        Setup::new(&pages).ask(question)
+    };
+    let read_as = |more: &[(&str, &str, &str)]| {
+        let answer = ask(more, question);
+        assert!(titles(&answer)[0].starts_with("Rack"), "{more:?}");
         let read_as = answer.read_as.first();
         read_as.map(|word| word.read_as.clone())
     };
-    let wrong = "# Notes\n\nspindel\n";
-    let often = format!("# Notes\n\n{}", "spindell\n".repeat(50));
     assert_eq!(read_as(&[]).as_deref(), Some("spindle"));
-    for more in [
-        ("skills", "skills/more/SKILL.md", wrong),
-        ("docs", "content/en-us/notes.md", wrong),
-        ("skills", "skills/more/SKILL.md", often.as_str()),
-    ] {
-        assert_eq!(read_as(&[more]).as_deref(), Some("spindle"), "{more:?}");
+    let wrong = ["a", "b", "c"].map(|name| format!("content/en-us/{name}.md"));
+    let wrong = wrong
+        .each_ref()
+        .map(|path| ("docs", &**path, "# Notes\n\nspindel\n"));
+    for many in 1..=3 {
+        assert_eq!(read_as(&wrong[..many]).as_deref(), Some("spindle"));
     }
-    // What several pages have is no mistake.
-    let several: Vec<(String, String)> = (0..3)
-        .map(|n| {
-            let text = format!("Spindel {n} is dry.");
-            (format!("content/en-us/of-{n}.md"), page("Note", &text))
-        })
-        .collect();
-    assert_eq!(read_as(&docs(&several)), None);
+    let answer = ask(&wrong, "What is a spindel?");
+    assert!(answer.read_as.is_empty(), "{answer:?}");
+    assert_eq!(titles(&answer)[0], "Notes > Notes");
 }
 
 /// A title stands in an answer several times, and once more for each part of its page.
@@ -1174,14 +1181,20 @@ fn a_title_made_to_fill_an_answer_does_not() {
     assert_eq!(answer.passages.len(), 5);
     assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
 
-    let endless = "spindle oil ".repeat(50_000);
+    let endless = |times: usize| "spindle oil ".repeat(times);
     let parts = "## a\n\nOil the spindle.\n\n".repeat(400);
-    let setup = Setup::new(&[("docs", "content/en-us/long.md", &page(&endless, &parts))]);
-    let answer = setup.ask("How often do I oil the spindle?");
-    assert_eq!(answer.passages.len(), 5);
-    for source in &answer.sources {
-        let credits = source.credits.iter().map(String::len);
-        assert!(credits.max().unwrap() < 1_000, "{source:?}");
+    // In its settings, and as its first heading.
+    for text in [
+        page(&endless(800), &parts),
+        format!("# {}\n\n{parts}", endless(50_000)),
+    ] {
+        let setup = Setup::new(&[("docs", "content/en-us/long.md", &text)]);
+        let answer = setup.ask("How often do I oil the spindle?");
+        assert_eq!(answer.passages.len(), 5);
+        for source in &answer.sources {
+            let credits = source.credits.iter().map(String::len);
+            assert!(credits.max().unwrap() < 1_000, "{source:?}");
+        }
     }
 }
 

@@ -1144,7 +1144,7 @@ fn many_misplaced_names_each_say_one_place_and_share_one_source() {
 #[test]
 fn fields_too_long_for_any_answer_are_named_and_left_out() {
     let mut world = world();
-    let tags = "  - Tag that goes on and on about nothing much\n".repeat(900);
+    let tags = "  - TagThatGoesOnAndOnAboutNothing\n".repeat(450);
     let long = format!("name: Vast\ntype: class\nsummary: ''\ninherits: []\ntags:\n{tags}");
     world.put("docs", &format!("{ENGINE}/classes/Vast.yaml"), &long);
     world.publish();
@@ -1165,25 +1165,25 @@ fn fields_too_long_for_any_answer_are_named_and_left_out() {
 /// Roblox's reference has nothing of the kind. A page made to do harm could have all of it.
 #[test]
 fn no_field_can_make_an_answer_too_long() {
-    let long = "endless ".repeat(3_000);
-    let many = format!("[{}]", vec!["'EndlessAbility'"; 2_000].join(", "));
-    let one = format!(
-        "    summary: '{long}'\n    description: '{long}'\n    deprecation_message: '{long}'\n    \
-         tags: {many}\n    capabilities: {many}\n    thread_safety: '{long}'\n    odd: '{long}'\n"
+    // Nothing here is more than `fetch` takes.
+    let long = "endless ".repeat(1_000);
+    let many = format!("[{}]", vec!["EndlessAbility"; 480].join(", "));
+    let texts = format!(
+        "    summary: '{long}'\n    description: '{long}'\n    deprecation_message: '{long}'\n"
     );
+    let one = format!("{texts}    tags: {many}\n    capabilities: {many}\n");
     let parameters: String = (0..500)
-        .map(|n| format!("      - name: p{n}\n        type: '{long}'\n        summary: Turns.\n"))
+        .map(|n| format!("      - name: p{n}\n        type: Endless\n        summary: Turns.\n"))
         .collect();
-    let returns = format!("    returns:\n      - type: '{long}'\n        summary: '{long}'\n");
+    let returns = format!("    returns:\n      - type: Endless\n        summary: '{long}'\n");
     let mut world = world();
     world.put(
         "docs",
         &format!("{ENGINE}/classes/Vast.yaml"),
         &format!(
             "name: Vast\ntype: class\ninherits: []\nproperties:\n  - name: Vast.Both\n{one}    \
-             security: None\n  - name: Vast.Split\n{one}    security:\n      read: '{long}'\n      \
-             write: '{long}'\nmethods:\n  - name: Vast:Go\n{one}    security: '{long}'\n    \
-             parameters:\n{parameters}{returns}"
+             security: None\n  - name: Vast.Other\n{texts}    odd: {many}\n    later: {many}\n\
+             methods:\n  - name: Vast:Go\n{texts}    parameters:\n{parameters}{returns}"
         ),
     );
     let forms: String = (0..20)
@@ -1201,8 +1201,9 @@ fn no_field_can_make_an_answer_too_long() {
     let reference = Reader::default().open(&place).unwrap();
     for (name, dropped) in [
         ("Vast.Both", "capabilities"),
-        ("Vast.Split", "security"),
-        ("Vast:Go", "thread_safety"),
+        ("Vast.Both", "tags"),
+        ("Vast.Other", "other"),
+        ("Vast:Go", "signature"),
         ("Many.new", "capabilities"),
     ] {
         let lookup = look_up(&reference, &[name]);
@@ -1214,11 +1215,15 @@ fn no_field_can_make_an_answer_too_long() {
     }
     // What it needs is still said, in short.
     let says = &look_up(&reference, &["Vast.Both"]).answers[0].says;
-    assert!(says.contains("also needs 2000 capabilities"), "{says}");
+    assert!(says.contains("also needs 480 capabilities"), "{says}");
 }
 
 /// The answer for `name` where the made-up reference has these files too.
 fn look_up_beside(files: &[(String, String)], name: &str) -> Lookup {
+    look_up(&beside(files), &[name])
+}
+
+fn beside(files: &[(String, String)]) -> Reference {
     let mut world = world();
     for (path, text) in files {
         world.put("docs", &format!("{ENGINE}/{path}.yaml"), text);
@@ -1227,7 +1232,7 @@ fn look_up_beside(files: &[(String, String)], name: &str) -> Lookup {
     let dir = tempfile::tempdir().unwrap();
     let place = Place::at(dir.path().join("knowledge")).unwrap();
     world.fetch(&place).unwrap();
-    look_up(&Reader::default().open(&place).unwrap(), &[name])
+    Reader::default().open(&place).unwrap()
 }
 
 /// Many short things take as much room as a long one.
@@ -1310,7 +1315,7 @@ fn a_sentence_of_ours_never_repeats_one_of_a_source() {
     };
     let known = says("Widget", "workshop.Speed");
     assert!(known.contains("variable of type `Widget`"), "{known}");
-    for of_type in [posing, &"x".repeat(41), &"oily ".repeat(20_000)] {
+    for of_type in [posing, &"x".repeat(41), &"oily ".repeat(190)] {
         for asked in ["workshop.Speed", "workshop.Nothing", "workshop"] {
             let says = says(of_type, asked);
             assert!(!says.contains(&of_type[..20]), "{says}");
@@ -1320,7 +1325,6 @@ fn a_sentence_of_ours_never_repeats_one_of_a_source() {
     }
     for (needed, named) in [
         ("Polish, Oil_2", "`Polish` and `Oil_2`"),
-        (posing, "1 capabilities"),
         ("a, b, c, d, e, f", "6 capabilities"),
     ] {
         let text = format!(
@@ -1330,7 +1334,7 @@ fn a_sentence_of_ours_never_repeats_one_of_a_source() {
         );
         let lookup = look_up_beside(&[("classes/Vast".into(), text)], "Vast.Speed");
         let says = &lookup.answers[0].says;
-        assert!(says.contains(named) && !says.contains("measured"), "{says}");
+        assert!(says.contains(named), "{says}");
     }
     // An operator is shown by what it takes.
     let text = format!(

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_protocol::time::{has_rfc3339_shape, rfc3339};
 use betterstudio_skill_package::tokens;
 use schemars::JsonSchema;
@@ -26,6 +27,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::{Words, api_data, based_on};
+use crate::lines::wrapped_json;
 use crate::place::Place;
 use crate::search;
 use crate::sources::ENGINE_FOLDER;
@@ -33,7 +35,7 @@ use crate::store::{
     FETCH_AGAIN, MISSING_WITHOUT_ENGINE_DATA, Snapshot, Standing, StoredRecord, damaged,
 };
 use facts::Facts;
-use names::{At, Names, Resolved, is_plain_word};
+use names::{At, Names, Resolved};
 
 /// The most an answer costs an agent, counted as decision 0019 rule 8 counts (check 12).
 pub const MOST_TOKENS: usize = 6_000;
@@ -46,8 +48,10 @@ const MOST_ALWAYS: usize = 2_500;
 /// The most capabilities that the sentence about an answer names. Today no member needs more than
 /// three.
 const MOST_CAPABILITIES: usize = 5;
+/// What an answer may always cost.
+const LEAST_TOKENS: usize = 1_000;
 /// Kept free for what an answer is wrapped in: the operation's name and status, and warnings.
-pub(crate) const WRAPPING: usize = 250;
+const WRAPPING: usize = 250;
 /// How much of each long part an answer has when nobody asked for that part.
 const USUAL_MEMBERS: usize = 2_800;
 const USUAL_TEXT: usize = 1_200;
@@ -435,6 +439,8 @@ impl Refused {
 #[derive(Debug, Default)]
 pub struct Reader {
     checked: Mutex<Option<Checked>>,
+    /// How many tokens of [`MOST_TOKENS`] its answers leave free.
+    free: usize,
 }
 
 #[derive(Debug)]
@@ -463,6 +469,17 @@ fn files(folder: &Path) -> Option<Files> {
 }
 
 impl Reader {
+    /// Has the answers after this cost `more` tokens less and a few beside, for who shows them in a
+    /// longer form. False, and no change, where too little would be left to show.
+    pub fn keep_free(&mut self, more: usize) -> bool {
+        let free = self.free + more + 50;
+        let can_be = free <= MOST_TOKENS - WRAPPING - LEAST_TOKENS;
+        if can_be {
+            self.free = free;
+        }
+        can_be
+    }
+
     /// Answers `query` from the snapshot in `place`.
     pub fn look_up(&self, place: &Place, query: &Query) -> std::result::Result<Lookup, Refused> {
         query.check().map_err(Refused::Query)?;
@@ -472,6 +489,7 @@ impl Reader {
 
     /// The snapshot in use, checked. It keeps answering when a fetch replaces it meanwhile.
     pub fn open(&self, place: &Place) -> Result<Reference> {
+        let most = MOST_TOKENS - WRAPPING - self.free;
         // Held while checking, so that many lookups at once check it once.
         let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
         place.look(|folder| {
@@ -487,6 +505,7 @@ impl Reader {
                     standing: known.standing,
                     names: Arc::clone(&known.names),
                     index: Arc::clone(&known.index),
+                    most,
                 });
             }
             *checked = None;
@@ -523,6 +542,7 @@ impl Reader {
                 standing,
                 names,
                 index,
+                most,
             })
         })
     }
@@ -596,6 +616,8 @@ pub struct Reference {
     standing: Standing,
     pub(crate) names: Arc<Names>,
     pub(crate) index: search::Shared,
+    /// The most tokens that an answer may cost by itself.
+    pub(crate) most: usize,
 }
 
 /// One answer while it is put together: everything there is, and how much of it is shown.
@@ -651,12 +673,23 @@ impl Room {
     }
 }
 
-/// What a value costs in an answer: as indented JSON, the longest of the forms it is shown in.
+/// How many tokens [`WRAPPING`] has room for where `op run` breaks long lines.
+const MOST_BREAKS: usize = 200;
+
+/// What a value costs in an answer: as indented JSON, as `op run` shows it. No other form of the JSON
+/// costs more.
 pub(crate) fn cost(value: &impl Serialize) -> usize {
     let text = serde_json::to_string_pretty(value).unwrap_or_default();
     // `summarize` puts two spaces before every line.
     let lines = text.lines().count();
-    tokens::count(&text) + (2 * lines).div_ceil(3)
+    let whole = if text.is_ascii() {
+        tokens::count(&text)
+    } else {
+        let safe: Vec<String> = text.lines().map(escape_invisible).collect();
+        tokens::count(&safe.join("\n"))
+    };
+    let breaks = tokens::count(&wrapped_json(&text)).saturating_sub(whole);
+    whole + (2 * lines).div_ceil(3) + breaks.saturating_sub(MOST_BREAKS)
 }
 
 /// What one entry of a list costs: its JSON, a comma, a line end and the spaces before it.
@@ -785,18 +818,24 @@ impl Reference {
 
     fn answer(&self, query: &Query) -> Result<Lookup> {
         let names: Vec<&str> = query.names.iter().map(String::as_str).collect();
-        let mut drafts: Vec<Draft> = names
-            .iter()
-            .map(|name| self.draft(name))
-            .collect::<Result<_>>()?;
-        let most = MOST_TOKENS - WRAPPING;
+        let asked = names.len();
+        let most = self.most;
         let from = query.from.unwrap_or(0) as usize;
         let room = |tokens| match query.read {
             Some(part) => Room::only(part, from, tokens),
             None => Room::usual(tokens),
         };
-        let asked = drafts.len();
-        // As many names as fit with nothing long, in order.
+        // As many names as fit with nothing long, in order. What comes after one that doesn't fit
+        // even alone isn't read: all of them could be long.
+        let mut drafts = Vec::new();
+        for name in names {
+            let draft = [self.draft(name)?];
+            let fits = cost(&self.lookup(&draft, 1, room(0))?) <= most;
+            drafts.extend(draft);
+            if !fits {
+                break;
+            }
+        }
         while cost(&self.lookup(&drafts, asked, room(0))?) > most {
             if drafts.len() > 1 {
                 drafts.pop();
@@ -899,9 +938,7 @@ impl Reference {
         let on_all = ![Status::Found, Status::NotAName].contains(&resolved.status);
         let asked = asked.trim();
         let asked = if resolved.status == Status::NotAName {
-            let safe = betterstudio_protocol::ids::escape_invisible(
-                &asked.chars().take(40).collect::<String>(),
-            );
+            let safe = escape_invisible(&asked.chars().take(40).collect::<String>());
             if asked.chars().count() > 40 {
                 format!("{safe}…")
             } else {
@@ -1143,35 +1180,42 @@ impl Draft {
         several
     }
 
-    /// Leaves out one field of everything found, which no part of the reference has at such a
-    /// length today, so that the answer fits. False when none is left.
+    /// Leaves out one field of everything found, the longest, so that the answer fits. Nothing in
+    /// the reference has one of such a length today. False when none is left.
     fn drop_a_field(&mut self) -> bool {
         /// A field's name, and what takes it out and says whether there was anything.
         type Field = (&'static str, fn(&mut Match) -> bool);
-        let fields: [Field; 9] = [
+        let fields: [Field; 7] = [
             ("other", |of| !std::mem::take(&mut of.other).is_empty()),
             ("tags", |of| !std::mem::take(&mut of.tags).is_empty()),
             ("signature", |of| of.signature.take().is_some()),
             ("capabilities", |of| of.capabilities.take().is_some()),
-            ("security", |of| of.security.take().is_some()),
-            ("thread_safety", |of| of.thread_safety.take().is_some()),
             ("parameters", |of| {
                 !std::mem::take(&mut of.parameters).is_empty()
             }),
             ("returns", |of| !std::mem::take(&mut of.returns).is_empty()),
             ("hides", |of| !std::mem::take(&mut of.hides).is_empty()),
         ];
-        for (field, take) in fields {
-            let mut there = false;
-            for facts in &mut self.facts {
-                there |= take(&mut facts.shown);
-            }
-            if there {
-                self.too_long.push(field);
-                return true;
-            }
+        let length = |take: fn(&mut Match) -> bool| -> usize {
+            let without = |facts: &Facts| {
+                let mut shown = facts.shown.clone();
+                take(&mut shown);
+                cost(&facts.shown).saturating_sub(cost(&shown))
+            };
+            self.facts.iter().map(without).sum()
+        };
+        let longest = fields.into_iter().max_by_key(|(_, take)| length(*take));
+        let Some((field, take)) = longest else {
+            return false;
+        };
+        let mut there = false;
+        for facts in &mut self.facts {
+            there |= take(&mut facts.shown);
         }
-        false
+        if there {
+            self.too_long.push(field);
+        }
+        there
     }
 }
 
@@ -1264,7 +1308,7 @@ fn looks_open(shown: &Match) -> Option<String> {
     if !open || needed.is_empty() {
         return None;
     }
-    let which = if needed.len() <= MOST_CAPABILITIES && needed.iter().all(|of| is_plain_word(of)) {
+    let which = if needed.len() <= MOST_CAPABILITIES {
         let names: Vec<String> = needed.iter().map(|name| format!("`{name}`")).collect();
         format!("the capability {}", names.join(" and "))
     } else {

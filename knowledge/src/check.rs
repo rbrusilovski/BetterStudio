@@ -3,7 +3,7 @@
 //!
 //! - `script` reads the text, `judge` says what each name is, by asking the lookup, and `access`
 //!   who may use it and where.
-//! - [`Reference::check`] puts the answer together, in at most [`MOST_TOKENS`].
+//! - [`Reference::check`] puts the answer together, in at most [`MOST_TOKENS`](crate::lookup::MOST_TOKENS).
 //! - [`check_apart`] does all of that in a program of its own, with limits. **Use this one for a
 //!   script that anybody else wrote:** the others can take all the time, memory and stack there is.
 //!
@@ -27,9 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::lookup::names::{At, Names};
-use crate::lookup::{
-    MOST_TOKENS, Reader, Reference, Refused, SnapshotUsed, Source, WRAPPING, cost,
-};
+use crate::lookup::{Reader, Reference, Refused, SnapshotUsed, Source, cost};
 use crate::place::Place;
 use crate::store::{damaged, unreadable};
 use access::{Against, Side};
@@ -501,7 +499,7 @@ impl Reference {
             not_checked: not_checked(self.names.has_engine_data()),
             sources: vec![whole],
         };
-        let mut left = (MOST_TOKENS - WRAPPING).saturating_sub(cost(&answer));
+        let mut left = self.most.saturating_sub(cost(&answer));
         for group in &groups[from..] {
             let finding = self.finding((text, kind), lines, group, &link)?;
             // In a list, every line of it is further in.
@@ -511,6 +509,10 @@ impl Reference {
             }
             left = left.saturating_sub(costs);
             answer.findings.push(finding);
+        }
+        // Together they can cost more than each alone.
+        while answer.findings.len() > 1 && cost(&answer) > self.most {
+            answer.findings.pop();
         }
         let shown = from + answer.findings.len();
         answer.more = (shown < of).then(|| More {
@@ -980,15 +982,12 @@ impl Reference {
 }
 
 fn is_a_level(mark: &str) -> bool {
-    [access::NOT_SCRIPTABLE, access::ODD_LEVEL].contains(&mark) || mark.ends_with("Security")
+    mark == access::NOT_SCRIPTABLE || mark.ends_with("Security")
 }
 
 /// Where the reference says that a name isn't for every script.
 fn because(mark: &str) -> String {
     match is_a_level(mark) {
-        _ if mark == access::ODD_LEVEL => {
-            "Roblox's reference has a security level for it that BetterStudio doesn't know".into()
-        }
         true => format!("Roblox's reference marks it `{mark}`"),
         false => format!("by Roblox's reference it needs the capability `{mark}`"),
     }

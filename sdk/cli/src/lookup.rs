@@ -9,12 +9,13 @@
 use std::fmt::Write as _;
 
 use betterstudio_knowledge::lookup::{
-    Answer, Lookup, Match, Query, Reader, Refused, Security, SnapshotUsed, Source,
+    Answer, Lookup, MOST_TOKENS, Match, Query, Reader, Refused, Security, SnapshotUsed, Source,
 };
 use betterstudio_knowledge::place::Place;
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
+use betterstudio_skill_package::tokens;
 use serde::Serialize;
 use serde_json::json;
 
@@ -32,19 +33,29 @@ pub fn run(out: Output, args: LookupArgs) -> u8 {
     };
     answer(
         out,
-        |place| Reader::default().look_up(place, &query),
+        |reader, place| reader.look_up(place, &query),
         |found| wrapped(&text(found)),
     )
 }
 
-/// Shows what `read` finds in this computer's snapshot, or why it can't.
+/// Shows what `read` finds in this computer's snapshot, or why it can't. An answer is measured as
+/// JSON, and its text can cost more: then it is asked again with less in it.
 pub fn answer<T: Serialize>(
     out: Output,
-    read: impl FnOnce(&Place) -> Result<T, Refused>,
-    text: impl FnOnce(&T) -> String,
+    read: impl Fn(&Reader, &Place) -> Result<T, Refused>,
+    text: impl Fn(&T) -> String,
 ) -> u8 {
-    let place = Place::of_this_user().map_err(Refused::Snapshot);
-    let found = place.and_then(|place| read(&place));
+    let found = Place::of_this_user().map_err(Refused::Snapshot);
+    let found = found.and_then(|place| {
+        let mut reader = Reader::default();
+        loop {
+            let found = read(&reader, &place)?;
+            let over = tokens::count(&text(&found)).saturating_sub(MOST_TOKENS);
+            if out.json || over == 0 || !reader.keep_free(over) {
+                return Ok(found);
+            }
+        }
+    });
     show_or_fail(out, found.map_err(why), text)
 }
 

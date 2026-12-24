@@ -4,7 +4,7 @@
 
 use betterstudio_protocol::digest::sha256_hex;
 
-use crate::archive::Files;
+use crate::archive::{Files, shown};
 use crate::error::{Error, ErrorKind, Result};
 use crate::sources::Repository;
 
@@ -78,7 +78,8 @@ pub fn check_notices(repo: &Repository, files: &Files) -> Result<()> {
                     "stopped: {} in {} may have its own license (it says \"{words}\"). A person \
                      must read it, then add it to skip or reviewed_notices in \
                      knowledge/sources.json. Nothing was changed on this computer",
-                    path, repo.name
+                    shown(path),
+                    repo.name
                 ),
             ));
         }

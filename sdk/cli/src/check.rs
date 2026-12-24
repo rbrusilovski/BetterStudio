@@ -10,12 +10,13 @@ use std::pin::pin;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
-use betterstudio_knowledge::check::{self, Checked, Failed, Finding, KnownKind, Verdict};
-use betterstudio_knowledge::lookup::Refused;
+use betterstudio_knowledge::check::{self, Checked, Failed, Finding, KnownKind, More, Verdict};
+use betterstudio_knowledge::lookup::{MOST_TOKENS, Refused};
 use betterstudio_knowledge::place::Place;
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
+use betterstudio_skill_package::tokens;
 use betterstudio_toolkit::process::Stop;
 use serde_json::json;
 
@@ -33,7 +34,26 @@ pub fn run(out: Output, args: &CheckArgs) -> u8 {
         let kind = KnownKind::of_file(args.kind.map(Into::into), &args.file);
         check::check_apart(&place, &script, kind, from, &stopped_by_ctrl_c())
     });
-    show_or_fail(out, checked.map_err(why), |found| wrapped(&text(found)))
+    show_or_fail(out, checked.map_err(why), |found| {
+        fitting(found.clone(), from)
+    })
+}
+
+/// The answer from finding `from` on as text, with the last findings left for later while it costs
+/// too much. It is measured as JSON, and its text can cost more.
+fn fitting(mut checked: Checked, from: usize) -> String {
+    loop {
+        let text = wrapped(&text(&checked));
+        let shown = checked.findings.len();
+        if tokens::count(&text) <= MOST_TOKENS || shown < 2 {
+            return text;
+        }
+        checked.findings.pop();
+        let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let of = checked.more.map_or(number(from + shown), |more| more.of);
+        let from = number(from + shown - 1);
+        checked.more = Some(More { from, of });
+    }
 }
 
 /// Ctrl-C reaches only this program, so it has to pass it on: the one that checks would work on. When

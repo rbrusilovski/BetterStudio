@@ -98,6 +98,10 @@ impl Builder {
             Event::Scalar(_, _, anchor, tag) if anchor != 0 || tag.is_some() => {
                 return Err("an anchor or a tag");
             }
+            // An escape can write what the file itself may not have.
+            Event::Scalar(text, ..) if text.contains(crate::import::is_control) => {
+                return Err("a sign that only steers a terminal");
+            }
             Event::Scalar(text, TScalarStyle::Plain, _, _) if text.is_empty() || text == "~" => {
                 self.add(Node::Nothing)?;
             }
