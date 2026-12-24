@@ -7,11 +7,14 @@
 
 use std::fmt::Write as _;
 
-use betterstudio_knowledge::lookup::{Answer, Lookup, Match, Query, Reader, Refused, Security};
+use betterstudio_knowledge::lookup::{
+    Answer, Lookup, Match, Query, Reader, Refused, Security, SnapshotUsed, Source,
+};
 use betterstudio_knowledge::place::Place;
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
+use serde::Serialize;
 use serde_json::json;
 
 use crate::args::LookupArgs;
@@ -25,6 +28,15 @@ pub fn run(out: Output, args: LookupArgs) -> u8 {
         read: args.read.map(Into::into),
         from: args.from,
     };
+    answer(out, |place| Reader::default().look_up(place, &query), text)
+}
+
+/// Shows what `read` finds in this computer's snapshot, or why it can't.
+pub fn answer<T: Serialize>(
+    out: Output,
+    read: impl FnOnce(&Place) -> Result<T, Refused>,
+    text: impl FnOnce(&T) -> String,
+) -> u8 {
     let refused = |refused| match refused {
         Refused::Query(message) => FrontDoorError::invalid(message),
         // As the operation says it, so that both can be read the same way.
@@ -38,19 +50,17 @@ pub fn run(out: Output, args: LookupArgs) -> u8 {
             }
         }
     };
-    let done = Place::of_this_user()
-        .map_err(Refused::Snapshot)
-        .and_then(|place| Reader::default().look_up(&place, &query));
-    match done.map_err(refused) {
-        Ok(lookup) if out.json => out.json(&lookup),
-        Ok(lookup) => out.human(&text(&lookup)),
+    let place = Place::of_this_user().map_err(Refused::Snapshot);
+    match place.and_then(|place| read(&place)).map_err(refused) {
+        Ok(found) if out.json => out.json(&found),
+        Ok(found) => out.human(&text(&found)),
         Err(err) => return out.fail(&err),
     }
     exit::SUCCESS
 }
 
 /// `text`, each line safe to print and moved to the right.
-fn lines(text: &str, by: usize) -> String {
+pub fn lines(text: &str, by: usize) -> String {
     let safe = text.lines().map(escape_invisible);
     safe.collect::<Vec<_>>()
         .join(&format!("\n{}", " ".repeat(by)))
@@ -65,7 +75,15 @@ fn text(lookup: &Lookup) -> String {
     if let Some(left_out) = &lookup.left_out {
         let _ = writeln!(text, "{left_out}\n");
     }
-    for source in &lookup.sources {
+    text.push_str(&sources(&lookup.sources));
+    text.push_str(&snapshot(&lookup.snapshot));
+    text
+}
+
+/// Each source with its link and credits.
+pub fn sources(sources: &[Source]) -> String {
+    let mut text = String::new();
+    for source in sources {
         let (file, link) = (
             escape_invisible(&source.file),
             escape_invisible(&source.link),
@@ -75,7 +93,12 @@ fn text(lookup: &Lookup) -> String {
             let _ = writeln!(text, "  {}", escape_invisible(credit));
         }
     }
-    let used = &lookup.snapshot;
+    text
+}
+
+/// Which snapshot answered, and what to know about it.
+pub fn snapshot(used: &SnapshotUsed) -> String {
+    let mut text = String::new();
     let _ = write!(
         text,
         "Snapshot: Studio {}, from {}, content id {}",

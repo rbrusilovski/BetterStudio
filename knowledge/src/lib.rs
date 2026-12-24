@@ -6,6 +6,7 @@
 //! - [`place`]: where the snapshot lives, and how a new one replaces the old one.
 //! - [`store`]: the snapshot itself, and reading it.
 //! - [`lookup`]: what the engine reference says about an exact name.
+//! - [`search`]: what the sources and our own findings say about a plain question.
 //! - [`leaks`]: looks for text from the snapshot in places it must never reach.
 //!
 //! **The repository is public.** No fetched text, and nothing built from it, may be committed or
@@ -26,6 +27,7 @@ pub mod import;
 pub mod leaks;
 pub mod lookup;
 pub mod place;
+pub mod search;
 pub mod sources;
 pub mod store;
 pub mod terms;

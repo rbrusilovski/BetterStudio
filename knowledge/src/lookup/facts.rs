@@ -187,7 +187,7 @@ fn text_of(map: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 /// Whether the reference marks a type deprecated, with the tag or with a message.
-fn deprecated(snapshot: &Snapshot, id: &str) -> Result<bool> {
+pub(super) fn deprecated(snapshot: &Snapshot, id: &str) -> Result<bool> {
     let row = row(snapshot, id)?;
     let tagged = row.fields.get("tags").and_then(Value::as_array);
     let tagged = tagged.is_some_and(|tags| tags.iter().any(|tag| tag == "Deprecated"));

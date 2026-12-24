@@ -9,8 +9,8 @@
 //! - [`Reference::look_up`] answers a [`Query`] in at most [`MOST_TOKENS`].
 
 mod facts;
-mod names;
-mod near;
+pub(crate) mod names;
+pub(crate) mod near;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -26,8 +26,11 @@ use serde_json::{Map, Value};
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::{Words, api_data, based_on};
 use crate::place::Place;
+use crate::search;
 use crate::sources::ENGINE_FOLDER;
-use crate::store::{FETCH_AGAIN, MISSING_WITHOUT_ENGINE_DATA, Snapshot, Standing, damaged};
+use crate::store::{
+    FETCH_AGAIN, MISSING_WITHOUT_ENGINE_DATA, Snapshot, Standing, StoredRecord, damaged,
+};
 use facts::Facts;
 use names::{At, Names, Resolved};
 
@@ -40,11 +43,14 @@ pub const MOST_NAMES: usize = 20;
 /// The rest of them goes with the long text.
 const MOST_ALWAYS: usize = 2_500;
 /// Kept free for what an answer is wrapped in: the operation's name and status, and warnings.
-const WRAPPING: usize = 250;
+pub(crate) const WRAPPING: usize = 250;
 /// How much of each long part an answer has when nobody asked for that part.
 const USUAL_MEMBERS: usize = 2_800;
 const USUAL_TEXT: usize = 1_200;
 const USUAL_PLACES: usize = 500;
+
+/// How many places a search says a name is in, beside its passages.
+const MOST_ELSEWHERE: usize = 5;
 
 /// What to look up.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -360,7 +366,7 @@ struct Member {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Source {
     /// Its path in Roblox's engine reference, or "the whole engine reference" for names that
-    /// aren't in it as asked.
+    /// aren't in it as asked. Any other page: its id in the snapshot.
     pub file: String,
     /// Its address at the fetched commit.
     pub link: String,
@@ -409,7 +415,7 @@ impl Refused {
     }
 }
 
-/// Opens this computer's snapshot for looking things up.
+/// Opens this computer's snapshot for looking things up and for searching.
 ///
 /// Reading all of it to check for damage takes a moment, so that is done again only when a file in
 /// its folder has changed. Nothing is held open in between: on Windows that would keep a fetch
@@ -425,6 +431,7 @@ struct Checked {
     files: Files,
     standing: Standing,
     names: Arc<Names>,
+    index: search::Shared,
 }
 
 /// Every file of a folder with its size and when it was last written.
@@ -467,6 +474,7 @@ impl Reader {
                     snapshot,
                     standing: known.standing,
                     names: Arc::clone(&known.names),
+                    index: Arc::clone(&known.index),
                 });
             }
             *checked = None;
@@ -483,6 +491,7 @@ impl Reader {
                 ));
             }
             let names = Arc::new(Names::read(&snapshot)?);
+            let index = search::Shared::default();
             if let Some(files) = found
                 && files.values().all(|(_, written)| {
                     now.duration_since(*written)
@@ -494,12 +503,14 @@ impl Reader {
                     files,
                     standing,
                     names: Arc::clone(&names),
+                    index: Arc::clone(&index),
                 });
             }
             Ok(Reference {
                 snapshot,
                 standing,
                 names,
+                index,
             })
         })
     }
@@ -508,9 +519,10 @@ impl Reader {
 /// The engine reference of one checked snapshot.
 #[derive(Debug)]
 pub struct Reference {
-    snapshot: Snapshot,
+    pub(crate) snapshot: Snapshot,
     standing: Standing,
-    names: Arc<Names>,
+    pub(crate) names: Arc<Names>,
+    pub(crate) index: search::Shared,
 }
 
 /// One answer while it is put together: everything there is, and how much of it is shown.
@@ -565,7 +577,7 @@ impl Room {
 }
 
 /// What a value costs in an answer: as indented JSON, the longest of the forms it is shown in.
-fn cost(value: &impl Serialize) -> usize {
+pub(crate) fn cost(value: &impl Serialize) -> usize {
     let text = serde_json::to_string_pretty(value).unwrap_or_default();
     // `summarize` puts two spaces before every line.
     let lines = text.lines().count();
@@ -578,7 +590,7 @@ fn entry_cost(text: &str) -> usize {
 }
 
 /// The longest beginning of `text` that costs at most `room`.
-fn fitting(text: &str, room: usize) -> &str {
+pub(crate) fn fitting(text: &str, room: usize) -> &str {
     let ends: Vec<usize> = text
         .char_indices()
         .map(|(at, _)| at)
@@ -589,7 +601,7 @@ fn fitting(text: &str, room: usize) -> &str {
 }
 
 /// Hands out a part that can be long: from `from`, for as much as there is room.
-struct Stream {
+pub(crate) struct Stream {
     from: usize,
     room: usize,
     /// How far the entries seen so far go.
@@ -601,7 +613,7 @@ struct Stream {
 }
 
 impl Stream {
-    fn new(from: usize, room: usize) -> Self {
+    pub fn new(from: usize, room: usize) -> Self {
         Self {
             from,
             room,
@@ -627,7 +639,7 @@ impl Stream {
     }
 
     /// The part of `text` to show, ended at a line or a word where it is cut.
-    fn text(&mut self, text: &str) -> Option<String> {
+    pub fn text(&mut self, text: &str) -> Option<String> {
         let start = self.seen;
         let length = text.chars().count();
         self.seen += length;
@@ -648,6 +660,11 @@ impl Stream {
         self.rest = Some(start + skip + shown.chars().count());
         self.room = 0;
         (!shown.is_empty()).then(|| shown.to_string())
+    }
+
+    /// Where what is left out begins.
+    pub fn rest(&self) -> Option<usize> {
+        self.rest
     }
 
     fn more(&self, read: Part) -> Option<More> {
@@ -719,6 +736,64 @@ impl Reference {
             }
             return Ok(lookup);
         }
+    }
+
+    /// Whether a name is in the reference, in short.
+    /// Also how to ask for every entry that has the name, and the source of what it says.
+    pub(crate) fn what_is(&self, name: String) -> Result<(search::NamedApi, Vec<String>, Source)> {
+        let resolved = self.names.resolve(&name);
+        let draft = self.draft(&name)?;
+        let found = resolved.status == Status::Found;
+        let source = match resolved.hits.first() {
+            Some(hit) => {
+                let stored = self.snapshot.record(&self.names.get(hit.at).record)?;
+                let stored = stored.ok_or_else(|| damaged("a name has no record"))?;
+                source_of(stored, |covers| covers != "code samples")
+            }
+            None => self.whole_reference()?,
+        };
+        let entries: Vec<At> = if found {
+            resolved.hits.iter().map(|hit| hit.at).collect()
+        } else {
+            let near = resolved.on_subclasses.iter().chain(&resolved.elsewhere);
+            near.copied().collect()
+        };
+        let mut elsewhere = draft.elsewhere;
+        elsewhere.truncate(MOST_ELSEWHERE);
+        let mut shown: Vec<String> = entries.iter().map(|at| self.names.ask(*at)).collect();
+        if shown.is_empty() {
+            // `polish()` for `Polish` is no such name, but most likely what was meant.
+            let last = |name: &str| {
+                let name = name.trim_end_matches("()").to_lowercase();
+                name.rsplit(['.', ':']).next().map(String::from)
+            };
+            // `Widget:Polish (method)`
+            let close = draft.resolved.close.iter();
+            let close = close.filter_map(|close| close.split(' ').next());
+            let same = close.filter(|close| last(close) == last(&name));
+            shown = same.map(String::from).collect();
+        }
+        let named = search::NamedApi {
+            status: resolved.status,
+            says: draft.says,
+            source: source.file.clone(),
+            deprecated: found && self.is_deprecated(&name)?,
+            elsewhere: if found { Vec::new() } else { elsewhere },
+            close_names: draft.resolved.close,
+            name,
+        };
+        Ok((named, shown, source))
+    }
+
+    /// Whether everything with exactly this name is deprecated.
+    pub(crate) fn is_deprecated(&self, name: &str) -> Result<bool> {
+        let hits = self.names.resolve(name).hits;
+        for hit in &hits {
+            if !facts::deprecated(&self.snapshot, &self.names.get(hit.at).id)? {
+                return Ok(false);
+            }
+        }
+        Ok(!hits.is_empty())
     }
 
     fn draft(&self, asked: &str) -> Result<Draft> {
@@ -849,38 +924,45 @@ impl Reference {
                     .into(),
             );
         }
-        let manifest = self.snapshot.manifest();
-        let mut found = None;
-        for source in &manifest.sources {
-            if source.id == self.source_id() {
-                found = Some(source);
-            }
-        }
-        let source = found.ok_or_else(|| damaged("the reference has no source"))?;
         Ok(Lookup {
-            snapshot: SnapshotUsed {
-                studio_build: manifest.studio_build.clone(),
-                content_id: manifest.content_id.clone(),
-                commit_date: source.commit_date.clone(),
-                fetched_at: source.fetched_at.clone(),
-                up_to_date: self.is_up_to_date(),
-                warning: (!self.is_up_to_date()).then(|| {
-                    format!(
-                        "This snapshot is out of date: it isn't from the commits this BetterStudio \
-                         pins, so nobody has checked what is in it, and another computer can \
-                         answer differently. {FETCH_AGAIN}."
-                    )
-                }),
-                missing: if manifest.engine_data {
-                    Vec::new()
-                } else {
-                    MISSING_WITHOUT_ENGINE_DATA.map(String::from).to_vec()
-                },
-            },
-            sources: self.sources(drafts, &answers, source)?,
+            snapshot: self.used()?,
+            sources: self.sources(drafts, &answers)?,
             answers,
             left_out: (!left_out.is_empty()).then(|| left_out.join(" ")),
         })
+    }
+
+    /// Which snapshot answers.
+    pub(crate) fn used(&self) -> Result<SnapshotUsed> {
+        let manifest = self.snapshot.manifest();
+        let source = self.reference_source()?;
+        Ok(SnapshotUsed {
+            studio_build: manifest.studio_build.clone(),
+            content_id: manifest.content_id.clone(),
+            commit_date: source.commit_date.clone(),
+            fetched_at: source.fetched_at.clone(),
+            up_to_date: self.is_up_to_date(),
+            warning: (!self.is_up_to_date()).then(|| {
+                format!(
+                    "This snapshot is out of date: it isn't from the commits this BetterStudio \
+                     pins, so nobody has checked what is in it, and another computer can answer \
+                     differently. {FETCH_AGAIN}."
+                )
+            }),
+            missing: if manifest.engine_data {
+                Vec::new()
+            } else {
+                MISSING_WITHOUT_ENGINE_DATA.map(String::from).to_vec()
+            },
+        })
+    }
+
+    /// The repository the reference is in.
+    fn reference_source(&self) -> Result<&crate::store::SnapshotSource> {
+        let mut sources = self.snapshot.manifest().sources.iter();
+        sources
+            .find(|source| source.id == self.source_id())
+            .ok_or_else(|| damaged("the reference has no source"))
     }
 
     /// The id of the repository the reference is in.
@@ -889,12 +971,28 @@ impl Reference {
         record.split_once(':').map_or(record, |(id, _)| id)
     }
 
-    fn sources(
-        &self,
-        drafts: &[Draft],
-        answers: &[Answer],
-        source: &crate::store::SnapshotSource,
-    ) -> Result<Vec<Source>> {
+    /// The reference as one source, with the credits for everything in it.
+    pub(crate) fn whole_reference(&self) -> Result<Source> {
+        let source = self.reference_source()?;
+        let link = format!(
+            "https://github.com/{}/tree/{}/{}",
+            source.repository,
+            source.commit,
+            ENGINE_FOLDER.trim_end_matches('/')
+        );
+        let mut credits = vec![based_on("Engine API reference", &link)];
+        if self.snapshot.manifest().engine_data {
+            credits.push(api_data(&link));
+        }
+        Ok(Source {
+            file: "the whole engine reference".into(),
+            link,
+            words: Words::Roblox.name().into(),
+            credits,
+        })
+    }
+
+    fn sources(&self, drafts: &[Draft], answers: &[Answer]) -> Result<Vec<Source>> {
         let mut wanted: Vec<(&str, bool)> = Vec::new();
         for (draft, answer) in drafts.iter().zip(answers) {
             for (facts, shown) in draft.facts.iter().zip(&answer.matches) {
@@ -906,22 +1004,7 @@ impl Reference {
         let mut sources = Vec::new();
         // Once for every name that isn't there: a page for each would crowd the answers out.
         if drafts.iter().any(|draft| draft.on_all) {
-            let link = format!(
-                "https://github.com/{}/tree/{}/{}",
-                source.repository,
-                source.commit,
-                ENGINE_FOLDER.trim_end_matches('/')
-            );
-            let mut credits = vec![based_on("Engine API reference", &link)];
-            if self.snapshot.manifest().engine_data {
-                credits.push(api_data(&link));
-            }
-            sources.push(Source {
-                file: "the whole engine reference".into(),
-                link,
-                words: Words::Roblox.name().into(),
-                credits,
-            });
+            sources.push(self.whole_reference()?);
         }
         for (record, _) in &wanted {
             if !seen.insert(*record) {
@@ -933,19 +1016,32 @@ impl Reference {
                 .ok_or_else(|| damaged("a name has no record"))?;
             let with_code = wanted.iter().any(|(other, code)| other == record && *code);
             let shown = |covers: &str| covers != "code samples" || with_code;
-            sources.push(Source {
-                file: facts::file(record).into(),
-                link: stored.link,
-                words: stored.words,
-                credits: stored
-                    .credits
-                    .into_iter()
-                    .filter(|(covers, _, _)| shown(covers))
-                    .map(|(_, _, line)| line)
-                    .collect(),
-            });
+            sources.push(source_of(stored, shown));
         }
         Ok(sources)
+    }
+}
+
+/// `stored` as a source, with the credits for what is `shown` of it.
+pub(crate) fn source_of(stored: StoredRecord, shown: impl Fn(&str) -> bool) -> Source {
+    // No title is this long today, and one that is mustn't push the answer out.
+    let title = search::shortened(&stored.title);
+    let credits = stored.credits.into_iter().map(|(covers, row, line)| {
+        let line = if title == stored.title {
+            line
+        } else {
+            line.replace(&stored.title, &title)
+        };
+        (covers, row, line)
+    });
+    Source {
+        file: facts::file(&stored.id).into(),
+        link: stored.link,
+        words: stored.words,
+        credits: credits
+            .filter(|(covers, _, _)| shown(covers))
+            .map(|(_, _, line)| line)
+            .collect(),
     }
 }
 

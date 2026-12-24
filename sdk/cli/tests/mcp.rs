@@ -541,7 +541,7 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
 /// The most tokens, by our own count, that the instructions and every tool but the two for skills
 /// may cost. Raise it only for text that every agent needs before it has done anything: the rest
 /// belongs in an operation's own description, which `describe_operation` gives.
-const START_LIMIT: usize = 3250;
+const START_LIMIT: usize = 3350;
 
 /// Decision 0019 rule 11: an agent pays for this at the start of every session, before it has done
 /// anything. The two `skills` tools have a limit of their own (rule 9).
@@ -634,6 +634,10 @@ fn mcp_tools_repeat_the_rules_in_their_descriptions() {
         (
             "test_run",
             &["fixture place", "after every change", "only pass means"],
+        ),
+        (
+            "knowledge",
+            &["aren't sure", "no passage answers", "sources don't say"],
         ),
     ] {
         let listed = tools.iter().find(|t| t.name == tool).unwrap();

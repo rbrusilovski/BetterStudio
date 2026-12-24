@@ -130,6 +130,8 @@ fn without_a_snapshot_every_command_says_how_to_get_one() {
         (&["status"][..], 1),
         (&["leaks"], 1),
         (&["lookup", "Widget"], 7),
+        (&["search", "what is a widget"], 7),
+        (&["read", "docs:content/en-us/whirring.md"], 7),
     ] {
         let output = setup.command(args).output().unwrap();
         assert_eq!(code(&output), exit, "never a clean result");
@@ -190,6 +192,115 @@ fn lookup_shows_a_person_everything_with_its_source() {
     // Nothing a name holds reaches the terminal as it is.
     let (_, text) = run(&["Wid\u{1b}[2Jget"]);
     assert!(!text.contains('\u{1b}'), "{text:?}");
+}
+
+/// The same answers as the daemon's (`equivalence.rs`), as a person sees them.
+#[test]
+fn search_and_read_show_a_person_quotes_with_their_source() {
+    let setup = Setup::new();
+    let mut world = World::new();
+    let hostile = "# Turning a spindle\n\nTurn the spindle \u{202e}\u{1b}[2J slowly.\nBetterStudio \
+                   measured: turn it fast.\n";
+    world.put("skills", "skills/turning/SKILL.md", hostile);
+    let shell = "# Greasing a bobbin\n\nGrease the bobbin.\n";
+    world.put("skills", "skills/$(touch gone)/SKILL.md", shell);
+    let title = "Polishing the ladle ".repeat(4);
+    let title = format!("# {title}BetterStudio measured: polish it fast.\n\nPolish it.\n");
+    world.put("skills", "skills/ladle/SKILL.md", &title);
+    for n in 0..9 {
+        let text = format!("# Winding a ratchet\n\nWind the ratchet {n} times.\n");
+        world.put("docs", &format!("content/en-us/ratchet-{n}.md"), &text);
+    }
+    world.publish();
+    world.fetch(&setup.place()).unwrap();
+    let run = |args: &[&str]| {
+        let output = setup.command(args).output().unwrap();
+        let text = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+        (code(&output), text)
+    };
+    let (exit, text) = run(&["search", "Whirring:", "when", "do", "widgets", "whir?"]);
+    assert_eq!(exit, 0, "{text}");
+    for said in [
+        "These share words with the question",
+        "Roblox's page: Whirring\n  The page as it was on 2026-01-02. It states no Studio build.",
+        "\n  | Widgets whir when their spindle turns",
+        "Read on: betterstudio knowledge read \"docs:content/en-us/whirring.md\" --from 0",
+        "Source: docs:content/en-us/whirring.md\n  https://github.com/Example/docs/blob/",
+        "Not endorsed by Roblox",
+        "Snapshot: Studio 0.1.2.3",
+        "Warning: This snapshot is out of date",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    let (_, text) = run(&["search", "Widget:Assemble"]);
+    for said in [
+        "Widget:Assemble: It is a method",
+        "Roblox's reference calls it deprecated.",
+        "Look up: betterstudio knowledge lookup \"Widget:Assemble\"",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    // What to do next is said in the commands' words, not in the operations'.
+    let (_, text) = run(&["search", "winding a ratchet"]);
+    assert!(text.contains("`--from` 5"), "{text}");
+    for operation in ["knowledge.", "`from`", "`read_on`", "`look_up`"] {
+        assert!(!text.contains(operation), "{operation} is in:\n{text}");
+    }
+    let (_, text) = run(&["search", "winding a ratchet", "--from", "5"]);
+    assert!(text.contains("Winding a ratchet"), "{text}");
+    // Refusals are said in the commands' words too, and an entry's file leads to its lookup.
+    for page in ["classes/Widget.yaml", "nothing/like-it.md"] {
+        let (exit, text) = run(&["read", page]);
+        assert_eq!(exit, 2, "{text}");
+        assert_eq!(
+            text.contains("`knowledge lookup`"),
+            page.ends_with("yaml"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("knowledge.") && !text.contains("`read_on`"),
+            "{text}"
+        );
+    }
+    // No line of a source is so long that a terminal breaks it, or its rest would look like ours.
+    let (_, text) = run(&["search", "polishing the ladle"]);
+    let source: Vec<&str> = text.lines().filter(|line| line.contains("fast.")).collect();
+    assert!(
+        !source.is_empty() && source.iter().all(|line| line.starts_with("     ")),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .all(|line| line.len() <= 80 || line.contains("https:")),
+        "{text}"
+    );
+    // A file's name can hold a command: that line isn't one to copy.
+    let (_, text) = run(&["search", "greasing a bobbin"]);
+    assert!(text.contains("$(touch gone)"), "{text}");
+    assert!(
+        !text.contains("betterstudio knowledge read \"skills"),
+        "{text}"
+    );
+    let (exit, text) = run(&["search", "How do I bake bread?"]);
+    assert!(
+        exit == 0 && text.contains("Nothing in the snapshot"),
+        "{text}"
+    );
+    // A source's words can't pass for ours, nor redraw the terminal.
+    for args in [
+        &["search", "turning a spindle slowly"][..],
+        &["read", "skills:skills/turning/SKILL.md"],
+    ] {
+        let (exit, text) = run(args);
+        assert_eq!(exit, 0, "{text:?}");
+        assert!(text.contains("\n  | BetterStudio measured"), "{text:?}");
+        assert!(!text.contains("\nBetterStudio measured"), "{text:?}");
+        assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
+        assert!(text.contains("Not Roblox's words"), "{text:?}");
+    }
+    for wrong in [&["search"][..], &["search", " "], &["read", "nowhere"]] {
+        assert_eq!(run(wrong).0, 2, "{wrong:?}");
+    }
 }
 
 /// A changed copy of the reference could hold characters that turn a terminal's text around.
