@@ -1296,20 +1296,17 @@ impl<'a> Judge<'a> {
                         continue;
                     }
                     let variable = &self.script.vars[*var];
-                    // Whether its own type is true is asked for itself.
-                    if variable.annotation.is_none() || self.types[id] == Ty::Unknown {
-                        for def in variable.defs.iter().take(*places) {
-                            let (id, more) = match def {
-                                Def::Value(id) => (*id, None),
-                                Def::Item(over) if keys.len() < MOST_LISTS => {
-                                    (*over, Some(Key::Any))
-                                }
-                                _ => continue,
-                            };
-                            let mut keys = keys.clone();
-                            keys.extend(more);
-                            open.push((What::Node(id), written.clone(), keys));
-                        }
+                    // Also when it has a type of its own, because what is put into a table or
+                    // comes out of a call goes by what it really got.
+                    for def in variable.defs.iter().take(*places) {
+                        let (id, more) = match def {
+                            Def::Value(id) => (*id, None),
+                            Def::Item(over) if keys.len() < MOST_LISTS => (*over, Some(Key::Any)),
+                            _ => continue,
+                        };
+                        let mut keys = keys.clone();
+                        keys.extend(more);
+                        open.push((What::Node(id), written.clone(), keys));
                     }
                     open.push((What::In(self.same[*var]), written, keys));
                 }

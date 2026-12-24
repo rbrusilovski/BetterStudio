@@ -1706,6 +1706,16 @@ fn what_only_a_type_that_can_be_untrue_makes_wrong_is_unsure() {
         "local g: Gadget = table.freeze({ Speed = 1 }) g.Boil = 1",
         "local all: { Gadget } = {} table.insert(all, { Speed = 1 }) \
          local g: Gadget = table.remove(all) g.Boil = 1",
+        // A mock with a type of its own, read back from a table.
+        "type Case = { g: Gadget } local cases: { Case } = { { g = { Speed = 1 } :: any } } \
+         for _, case in cases do local g: Gadget = case.g g.Boil = 1 end",
+        "local all: { any } = { { Speed = 1 } } for _, g: Gadget in all do g.Boil = 1 end",
+        "local mock: Gadget = { Speed = 1 } :: any local all: { [string]: Gadget } = {} \
+         all.a = mock local g: Gadget = all.a g.Boil = 1",
+        "local all: { Gadget } = { { Speed = 1 } :: any } \
+         local g: Gadget = table.remove(all) g.Boil = 1",
+        "local mock: Gadget = { Speed = 1 } :: any local round = { g = mock } \
+         local g: Gadget = round.g g.Boil = 1",
         // A known cost: anything can be in what a cast says nothing of.
         "local q = ... local all = q :: any local g: Gadget = all.Best g:Explode()",
         // Of the right kind only in part.
