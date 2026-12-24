@@ -96,6 +96,29 @@ jobs:
           done <<< "$BLENDERS"
           cat blenders
 
+      - name: TEMPORARY which pipes and sockets Blender opens by itself
+        if: ${{ !cancelled() }}
+        run: |
+          cat > "$RUNNER_TEMP/probe.py" <<'END'
+          import subprocess, sys
+          code = """
+          import os, stat, subprocess
+          for f in range(256):
+              try: m = os.fstat(f).st_mode
+              except OSError: continue
+              if stat.S_ISFIFO(m) or stat.S_ISSOCK(m): print("OPEN", f, "pipe" if stat.S_ISFIFO(m) else "socket")
+          print(subprocess.run(["/usr/sbin/lsof", "-n", "-P", "-p", str(os.getpid()), "-a", "-d", "0-255"], capture_output=True, text=True).stdout)
+          """
+          # close_fds: it gets nothing but 0 to 2.
+          ran = subprocess.run([sys.argv[1], "--background", "--factory-startup", "--offline-mode", "--python-expr", code],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, close_fds=True)
+          print(ran.stdout, ran.stderr)
+          END
+          while read -r program; do
+            echo "=== $program"
+            python3 "$RUNNER_TEMP/probe.py" "$program"
+          done < "$RUNNER_TEMP/blenders"
+
       - name: Build the tests
         run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
 
@@ -143,43 +166,6 @@ jobs:
               --ignored --nocapture --test-threads 1 < /dev/null || failed=1
           done < "$RUNNER_TEMP/blenders"
           exit $failed
-
-      - name: TEMPORARY where Blender keeps what it writes, with and without the folders above RUN
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: |
-          run=$(realpath "$(mktemp -d)")
-          mkdir "$run/temp"
-          profile=toolkit/src/blender/sandbox/macos.sb
-          { cat $profile; echo '(allow file-read-metadata (path-ancestors (param "RUN")))'; } > with.sb
-          while read -r program; do
-            for sb in $profile with.sb; do
-              echo "=== $sb $program"
-              TMPDIR="$run/temp" TEMP="$run/temp" TMP="$run/temp" sandbox-exec -f $sb -D "PROGRAM=$program" \
-                -D "APP=${program%/MacOS/Blender}" -D "RUN=$run" "$program" --background --factory-startup \
-                --offline-mode --python-expr 'import bpy, tempfile; print("KEEPS IT IN", bpy.app.tempdir, tempfile.gettempdir())' < /dev/null 2>&1 || true
-            done
-          done < "$RUNNER_TEMP/blenders"
-
-      - name: TEMPORARY a sandbox that does nothing, and one with a single hole, have to be noticed
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: |
-          profile=toolkit/src/blender/sandbox/macos.sb
-          BETTERSTUDIO_TEST_BLENDER=$(tail -1 "$RUNNER_TEMP/blenders")
-          export BETTERSTUDIO_TEST_BLENDER
-          try() {
-            cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored real_the_fixtures 2>&1 | tail -40 || true
-            cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture \
-              --test-threads 1 real_macos_ 2>&1 | grep -v "^   Compiling" | tail -150 || true
-          }
-          echo "=== DOES NOTHING"
-          printf '(version 1)\n(allow default)\n' > $profile
-          try
-          echo "=== OPEN TO QUESTIONS ABOUT OTHER PROGRAMS"
-          git checkout $profile
-          grep -v '^(deny process-info\*)$' $profile > p && mv p $profile
-          git diff --stat
-          try
-          git checkout $profile
 
       # The account of the steps above is an administrator. No Rust is needed here: it runs what was built.
       - name: The trial sandboxes from an ordinary account (Windows)

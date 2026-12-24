@@ -41,7 +41,7 @@ In the trial, files in the home folder, the project, the temporary folder and an
 Every way to the network that we tried was closed, so we know of no way out for what it reads but Blender's answer. The services we didn't try could be one. The list isn't complete: we looked at files on `C:` two folders down, and at the top of the registry.
 
 - **Yes, Rik's answer:** rule 4 stands, and `toolkit/README.md` says what stays open.
-- **No** would have meant: Windows has no sandbox that fits. The permissions that allow this are Windows' own, and changing them takes an administrator. Rule 4 falls, pull request 4 stops, and Rik or Tay decides whether Windows runs without a sandbox, marked as off, or refuses.
+- **No** would have meant no sandbox on Windows: the permissions that allow this are Windows' own, and changing them takes an administrator.
 
 **B. On macOS, may we use the built-in sandbox that Apple calls deprecated?**
 Apple [says](https://developer.apple.com/forums/thread/777509) that a custom sandbox is unsupported and that its language was never documented for others. It still works, and other tools rely on it. These stay open in it:
@@ -52,7 +52,7 @@ Apple [says](https://developer.apple.com/forums/thread/777509) that a custom san
 This list isn't complete either. For example, nothing in the trial looked for other programs' windows.
 
 - **Yes, Rik's answer:** rule 3 stands. The risk is an update that changes it. If the sandbox then doesn't start, or the check in rule 6 gets through, Blender is refused. A smaller hole could go unnoticed until the whole test runs again.
-- **No** would have meant: we know of nothing else that works without an install. Apple's supported way is for an app's own maker, who signs it. Rule 3 falls, pull request 3 stops, and macOS gets the same choice as Windows above.
+- **No** would have meant no sandbox on macOS: we know of nothing else that works without an install. Apple's supported way is for an app's own maker, who signs it.
 
 ## What we didn't choose
 
@@ -69,4 +69,4 @@ This list isn't complete either. For example, nothing in the trial looked for ot
 - BetterStudio can't run Blender when an agent's own macOS sandbox started its daemon: macOS starts no sandbox inside another. It refuses, and says so.
 - On Windows, Blender is also refused while another of the person's programs holds that hidden window station with narrower rights.
 - **It doesn't stop a false answer.** A broken Blender can still lie, or fill the disk.
-- **Not proven yet:** Windows 10 Home and Tay's own PC, macOS 27 on Rik's Mac, eight runs at once, and a killed daemon. GitHub's computers can't show the first two. If a trial there fails, the rule for that system comes back here.
+- **Not proven yet:** Windows 10 Home and Tay's own PC, macOS 27 on Rik's Mac, and on Windows eight runs at once and a killed daemon. GitHub's computers can't show the first two. If a trial there fails, the rule for that system comes back here.

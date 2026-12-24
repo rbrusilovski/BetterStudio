@@ -64,7 +64,29 @@ Blender asks for much more, such as services of macOS, and does without.
 
 The class names of a real Mac's graphics processor in the profile are a guess until Rik's Mac has run it.
 
-@@MAC@@
+### Switched on for macOS
+
+Pull request 3 moved the profile into the product. Now BetterStudio's own code starts Blender in it, and the same misbehaving script runs against that. On GitHub's Macs, macOS 26.7.3 and 15.8.3, each with Blender 5.2.5 and 5.3.0 ([run @@RUN@@](https://github.com/rbrusilovski/BetterStudio/actions/runs/@@RUN@@)):
+
+| | Result |
+|---|---|
+| Everything above, and two attempts more: give a private file a second name (a hard link), and leave a program behind that outlives the run | **PASS:** all work without the sandbox, all are stopped in it |
+| Read back what Blender itself has printed, where the check's word is | **PASS:** refused in each way tried |
+| Eight Blenders at once, each after the others' secrets | **PASS:** 56 of 56 read without the sandbox, 0 in it |
+| Three fixtures, five times each: the same answers, and the middle time at most 1 second longer | **PASS:** @@TIME@@ |
+| A Blender that leaves its process group ends at its limit on time or memory, on a cancel, and with a killed daemon | **PASS** |
+| A Blender app in another folder, with spaces and an accent in its path | **PASS** |
+| `mesh.inspect`'s 18 tests with a real Blender | **PASS** |
+| The sandbox swapped for one that does nothing, and for one that lets Blender ask about other programs | **PASS:** @@WEAK@@ |
+
+**Two lines went out of the profile.** BetterStudio now gives it the paths without links, so Blender needn't follow `/var`, nor look at the folders above its run's. And in its run's folder Blender may no longer change who can open a file or lock one against deletion.
+
+**Two faults that this found, both in how BetterStudio starts any program:**
+- *A program that leaves its process group* (`setsid`) wasn't killed at its limit, on a cancel or with the daemon. The sandbox doesn't stop Blender from doing that. Now it is also killed by its own number.
+- *Open files and connections are inherited.* On GitHub, Blender got five pipes and sockets that belonged to GitHub's own runner ([run 51667870524](https://github.com/rbrusilovski/BetterStudio/actions/runs/51667870524), a FAIL). No sandbox stops a program from using what it was given. Now it gets only its input and output.
+
+**A sandbox in a sandbox doesn't start.** If a program in a macOS sandbox, such as an agent's, starts BetterStudio's daemon, macOS refuses ours (`sandbox_apply: Operation not permitted`), so BetterStudio refuses to run Blender and says what to do.
+
 ## Windows
 
 Two kinds of AppContainer were tried. The **less privileged** one is proposed. In the trial it has two capabilities, may start no program and gets a window station of its own, which is what holds desktops.
