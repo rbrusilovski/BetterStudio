@@ -1,26 +1,35 @@
 //! Using a skill (roadmap 2B, decision 0019): `skills.use` starts a use and gives the entry page,
-//! `skills.read` gives another part, and `skills.report` says what each page cost.
+//! `skills.read` gives another part, and `skills.report` says what each page cost. `skills.run` and
+//! `skills.run_change` run the tools that a skill declares.
 //!
-//! They change nothing of the project's. BetterStudio notes in `.betterstudio/skill-uses/` which
-//! versions a use began with and what it has read, so that its limits hold and an update meanwhile
-//! doesn't change it.
+//! Only `skills.run_change` changes anything of the project's. BetterStudio notes in
+//! `.betterstudio/skill-uses/` which versions a use began with, what it has read and which tools
+//! ran, so that its limits hold and an update meanwhile doesn't change it.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use betterstudio_protocol::{DurationClass, OperationError, SideEffects};
-use betterstudio_skill_package::{SkillId, SkillVersion};
+use betterstudio_protocol::{
+    DurationClass, Operation, OperationError, SKILLS_RUN, SKILLS_RUN_CHANGE, SideEffects,
+    ToolFacts, Warning,
+};
+use betterstudio_skill_package::{SkillId, SkillVersion, tokens};
 use betterstudio_skill_store::{INSTRUCTION_TOKENS, OTHER_TOKENS, Page, UseReport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
+use crate::deadline;
 use crate::ops::skills::{SkillInput, skill_id, with_store};
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
-use crate::tools::refuse_field;
+use crate::tools::{MOST_SECONDS, STOP_SECONDS, ToolInfo, refuse_field};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add(SkillsUse);
     registry.add(SkillsRead);
     registry.add(SkillsReport);
+    registry.add(SkillsRun);
+    registry.add(SkillsRunChange);
 }
 
 const COST: &str = "Reads the files of the skill and of those it needs, and notes in \
@@ -63,6 +72,31 @@ pub struct SkillsRead;
 /// `skills.report`: what a use has read.
 #[derive(Debug, Clone, Copy)]
 pub struct SkillsReport;
+
+/// `skills.run`: runs a read-only tool for a use's skill.
+#[derive(Debug, Clone, Copy)]
+pub struct SkillsRun;
+
+/// `skills.run_change`: runs a tool that changes something for a use's skill.
+#[derive(Debug, Clone, Copy)]
+pub struct SkillsRunChange;
+
+/// Which tool to run, and for which skill.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsRunInput {
+    /// The use's ID, from `skills.use`.
+    #[serde(rename = "use")]
+    pub use_id: String,
+    /// The ID of a skill that this one needs, if that one declares the tool. Left out for the skill
+    /// the use is of.
+    #[serde(default)]
+    pub skill: Option<String>,
+    /// The tool's name, such as `mesh.inspect`.
+    pub tool: String,
+    /// The tool's own input. `describe_operation` or `betterstudio tool describe` gives its schema.
+    pub input: Map<String, Value>,
+}
 
 /// Which part to read.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -130,6 +164,8 @@ pub struct SkillsReportOutput {
     pub instructions: TokensUsed,
     /// All other parts together.
     pub other_parts: TokensUsed,
+    /// The tools it ran.
+    pub tools: Vec<ToolCost>,
 }
 
 /// What one page cost.
@@ -142,6 +178,49 @@ pub struct PageCost {
     /// What kind of page it is, such as `entry`, `workflow` or `knowledge`.
     pub kind: String,
     /// About how many tokens it cost.
+    pub tokens: usize,
+}
+
+/// What `skills.run` and `skills.run_change` return. A run that failed, timed out or was cancelled
+/// has it too.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SkillRunOutput {
+    /// The use's ID.
+    #[serde(rename = "use")]
+    pub use_id: String,
+    /// The skill that the tool ran for.
+    pub skill: UsedSkill,
+    /// The tool.
+    pub tool: UsedTool,
+    /// What the tool gives as its own `output`. Left out if it gave none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+}
+
+/// The tool that ran.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct UsedTool {
+    /// Its name.
+    pub name: String,
+    /// Its version.
+    pub version: u32,
+    /// Whether the skill was tested with that version. If not, the tool's author says that it still
+    /// fits.
+    pub tested: bool,
+}
+
+/// What a tool's answers cost.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ToolCost {
+    /// The skill it ran for.
+    pub skill: String,
+    /// The tool's name.
+    pub tool: String,
+    /// Its version.
+    pub version: u32,
+    /// How many times it ran.
+    pub runs: usize,
+    /// About how many tokens its answers cost together, as compact JSON. No limit counts them.
     pub tokens: usize,
 }
 
@@ -197,6 +276,15 @@ impl SkillsReportOutput {
                 .collect(),
             instructions: limit(true, INSTRUCTION_TOKENS),
             other_parts: limit(false, OTHER_TOKENS),
+            tools: (report.ran.iter())
+                .map(|ran| ToolCost {
+                    skill: ran.skill.to_string(),
+                    tool: ran.tool.to_string(),
+                    version: ran.version.get(),
+                    runs: ran.runs,
+                    tokens: ran.tokens,
+                })
+                .collect(),
         }
     }
 }
@@ -259,8 +347,8 @@ impl Handler for SkillsReport {
     fn info(&self) -> OperationInfo {
         info(
             "skills.report",
-            "Says which pages a use of a skill has read, about how many tokens each cost, how much \
-             of the use's limits is left, and which versions it keeps.",
+            "Says which pages a use of a skill has read and which tools it ran, about how many \
+             tokens each cost, how much of the use's limits is left, and which versions it keeps.",
         )
     }
 
@@ -273,5 +361,153 @@ impl Handler for SkillsReport {
         let report = with_store(ctx, |store| store.report_use(&input.use_id))?;
         let output = SkillsReportOutput::of(input.use_id, report);
         Ok(Outcome::output(output))
+    }
+}
+
+/// How `skills.run` and `skills.run_change` run: as a tool does, for as long as any tool may.
+const fn runs(name: &'static str, description: &'static str) -> ToolInfo {
+    ToolInfo {
+        name,
+        version: 1,
+        description,
+        duration: DurationClass::Minutes,
+        cost: "What the tool costs, and reading the files of the skill and of those it needs.",
+        needs: &[],
+        changes: &[],
+        time_seconds: MOST_SECONDS,
+        file_bytes: None,
+    }
+}
+
+const RUN: ToolInfo = runs(
+    SKILLS_RUN,
+    "Runs a read-only tool for a skill in use, and names the skill and its version with the \
+         tool's own answer. Only a tool that the skill declares, with all that the tool needs and \
+         can leave behind. Both can be more than is said here: see the tool's own description.",
+);
+
+const RUN_CHANGE: ToolInfo = runs(
+    SKILLS_RUN_CHANGE,
+    "Runs a tool that changes the project or the open place, such as asset.import, for a skill \
+         in use. Only a tool that the skill declares, with all that the tool needs and changes, and \
+         never one that leads to an upload or can't be undone. The tool's own rules hold: read its \
+         description first. If the outcome is unknown, look at what is there as after the tool \
+         itself.",
+);
+
+fn info_of(tool: ToolInfo, side_effects: SideEffects) -> OperationInfo {
+    OperationInfo {
+        name: tool.name,
+        version: tool.version,
+        description: tool.description,
+        side_effects,
+        duration: tool.duration,
+        cost: tool.cost,
+        needs_editor: false,
+        deadline_seconds: Some(tool.time_seconds + STOP_SECONDS),
+    }
+}
+
+/// Runs a tool for a use's skill. All that can be refused about the skill comes before the tool.
+fn run(
+    ctx: &Context<'_>,
+    input: SkillsRunInput,
+    changes: bool,
+) -> Result<Outcome<SkillRunOutput>, OperationError> {
+    let ends = Instant::now() + Duration::from_secs(MOST_SECONDS.into());
+    let skill = input.skill.as_deref().map(skill_id).transpose()?;
+    let tool = with_store(ctx, |store| {
+        store.allow_tool(&input.use_id, skill.as_ref(), &input.tool, changes)
+    })?;
+    let operation = Operation {
+        name: tool.name.clone(),
+        version: tool.choice.version,
+    };
+    let ran = deadline::within(ends, || {
+        ctx.run_another(operation, Value::Object(input.input))
+    });
+    // A refusal is the tool's own too, and the answer says for which skill it was asked.
+    let mut outcome = ran.unwrap_or_else(|error| Outcome {
+        errors: vec![error],
+        ..Outcome::empty()
+    });
+    for draft in &mut outcome.evidence {
+        if let Some(state) = &mut draft.state_in_output {
+            state.insert_str(0, "/result");
+        }
+    }
+    let cost = cost(&outcome);
+    if let Err(err) = with_store(ctx, |store| store.count_run(&input.use_id, &tool, cost)) {
+        outcome.warnings.push(Warning {
+            message: format!(
+                "skills.report won't have this run, because it couldn't be noted: {}",
+                err.message
+            ),
+            resource: None,
+        });
+    }
+    let result = outcome.output.take();
+    let output = SkillRunOutput {
+        use_id: input.use_id,
+        skill: used_skill(&tool.skill, tool.version),
+        tool: UsedTool {
+            name: tool.name.to_string(),
+            version: tool.choice.version.get(),
+            tested: tool.choice.tested,
+        },
+        result,
+    };
+    Ok(outcome.with_output(Some(output)))
+}
+
+/// About how many tokens a tool's answer costs an agent.
+fn cost(outcome: &Outcome<Value>) -> usize {
+    let warnings = outcome.warnings.iter().map(|warning| &warning.message);
+    let errors = outcome.errors.iter().map(|error| &error.message);
+    let texts = warnings.chain(errors).map(|text| tokens::count(text));
+    let output = outcome.output.as_ref().map(Value::to_string);
+    texts.sum::<usize>() + tokens::count(&output.unwrap_or_default())
+}
+
+impl Handler for SkillsRun {
+    type Input = SkillsRunInput;
+    type Output = SkillRunOutput;
+
+    fn info(&self) -> OperationInfo {
+        info_of(RUN, SideEffects::ReadOnly)
+    }
+
+    fn tool(&self) -> Option<ToolFacts> {
+        Some(RUN.facts())
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: SkillsRunInput,
+    ) -> Result<Outcome<SkillRunOutput>, OperationError> {
+        takes_no_key(ctx)?;
+        run(ctx, input, false)
+    }
+}
+
+impl Handler for SkillsRunChange {
+    type Input = SkillsRunInput;
+    type Output = SkillRunOutput;
+
+    fn info(&self) -> OperationInfo {
+        info_of(RUN_CHANGE, SideEffects::ChangesProject)
+    }
+
+    fn tool(&self) -> Option<ToolFacts> {
+        Some(RUN_CHANGE.facts())
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: SkillsRunInput,
+    ) -> Result<Outcome<SkillRunOutput>, OperationError> {
+        run(ctx, input, true)
     }
 }

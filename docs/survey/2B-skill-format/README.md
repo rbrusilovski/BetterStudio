@@ -195,7 +195,7 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - **They need no yes,** because they come with the project (see below). `skills.inspect` gives which parts they replace and whether they add notes, not their text.
 - **Copies are never removed yet.** A project that updates often keeps every version's copy in `.betterstudio/skills/`, which isn't in Git.
 
-**Using a skill, and the list in `AGENTS.md`** (pull request 5a). `skills.run` comes with 5b. The formats below stay as they were.
+**Using a skill, and the list in `AGENTS.md`** (pull request 5a). The formats below stay as they were.
 
 - **What an agent gets** is one text, the same bytes from the command line and over MCP: a few lines of ours, then the page. The first line names the skill, its version and the use. Warnings come first, each marked as one. **The last of our lines says whose words follow:** the skill's own, "whatever it says", or the project's own text for that part. The project's notes come before the entry page, not after it. So all that isn't the author's is said before the author's first word, and nothing in a package can take it back, pass for the project's words, or hide them behind a code block that it leaves open. Over MCP the text is sent alone, with no `structuredContent`. `skills.use` and `skills.read` give `{use, skill: {id, version}, path, tokens, text}` with `--json`.
 - **Every token of that text counts,** our lines too, and so does each reading of the same page. An error costs nothing. A page that would pass a limit isn't sent, and `details` has `limit`, `used` and `needed`. A new use counts from zero: the limits keep one job small, and don't stop an agent that wants more.
@@ -210,6 +210,13 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - **At most 1,000 tokens,** counted as in a file with Windows line ends, which cost more. So the block is the same in every file. If the lines don't fit, the block has only the IDs, and if those don't fit either, only how many skills there are. With no skill it says so.
 - **`skills.install`, `skills.update`, `skills.rollback` and `skills.remove`** refresh a block that is there, and so do `skills install --folder` and `skills update --folder`. They report `AGENTS.md` as a second change, with a record, and its state in `agents_file`. A dry run gives `planned`. They do it also when there is nothing to change in the lock file, because BetterStudio may have been stopped between the two files before. If the block can't be refreshed, the change of the skills stands, and a warning says why and what to run. A project whose `AGENTS.md` has no block hears nothing about it. One that can't be read may have it, so there the warning comes. If something else changed the file right after, so that what it says isn't known, its change is `unknown` and the result `partially_applied`, or `failed` if the lock file didn't change. A `skills.remove` or `skills.rollback` that was stopped between the two files is refused when it is run again, because the lock file is already changed. That error says that the list is out of date, and `skills index --write` puts it right. It says nothing about a list that can't be refreshed, such as one with a person's words in it.
 - **Nothing is written to `AGENTS.md`** when a marker line is missing, there twice, changed, not on a line of its own or from a newer BetterStudio, or when the file is a link, isn't UTF-8, or is or would be over 1 MB. Nor when something is between the markers that this BetterStudio can't have written, such as a person's words after someone moved a marker, or what Git left of a merge: the message asks to move it out. A skill's line counts as ours only with the `use_when` of a version of it that comes with BetterStudio, or with the fixed words for a skill from a folder. A bare `` - `id` `` counts only in a list that has just the IDs, and there a person's own bare line would be lost. Blank lines don't matter. The file keeps its line ends, and its permissions on macOS and Linux. A change of someone else's at the same moment is kept as for the lock file, with the same gaps ([`skill-store`](../../../toolkit/skill-store/README.md#stopping-halfway)): a program that is halfway through saving the file gets 20 ms to go on, and what it writes later than that is lost.
+
+**Running a skill's tools** (pull request 5b), with `skills.run`, and `skills.run_change` for a tool that changes something:
+
+- **Refused before anything starts,** with the reason in `details`: a use that isn't there (`not_a_use`), a skill the use doesn't have (`unknown_skill`), a tool that isn't in `[[tools]]` (`undeclared_tool`), a need or a change that the skill doesn't say (`undeclared`), a tool that no skill runs (`never_for_a_skill`), one for the other command (`other_command`), and one that isn't here or not in a version that fits (`not_a_tool`, `tool_missing`, `tool_version`). All of a use's packages are checked first, as for a page.
+- **It is the tool's own run.** Access, folders, needs, limits, dry run, key and cancel are checked and work as when the agent runs the tool itself. `skills.run` takes no key, like the tools it runs. For `skills.run_change`, a key belongs to that command: sent to the tool itself, it is another request.
+- **`studio_id`** that the input leaves out is filled in from the project's choice, as for the tool itself.
+- **`skills.report` has `tools`,** `[{skill, tool, version, runs, tokens}]`: how often the use ran each tool to an end, and the tokens of what came back. No limit counts them. A run that isn't noted, because the use's file can't be written, still gives its answer, with a warning.
 
 **`skills check <folder>`** exits 0 for a good package and 2 for a refused one, one with a newer format included. It exits 1 when the computer couldn't read a file or folder, which says nothing about the package. It needs no daemon and no project, and with `--json` prints [`skill-check-report`](../../../sdk/schemas/skill-check-report.schema.json) or the usual error with the findings in `details`.
 
@@ -233,11 +240,11 @@ The person's approvals are in `.betterstudio/approved-skills.json` in their home
 
 | Read-only, family `skills` | Changing, family `skills_change` |
 |---|---|
-| `skills.list`, `skills.inspect`, `skills.use`, `skills.read`, `skills.run`, `skills.report` | `skills.install`, `skills.update`, `skills.rollback`, `skills.remove` |
+| `skills.list`, `skills.inspect`, `skills.use`, `skills.read`, `skills.run`, `skills.report` | `skills.install`, `skills.update`, `skills.rollback`, `skills.remove`, `skills.run_change` |
 
 On the command line they are `betterstudio skills list` and so on. It also has `skills check <folder>` for authors, and `skills index` for the `AGENTS.md` block.
 
-- `skills.use` takes `{id}`. `skills.read` takes `{use, skill?, path}`, and `skills.run` takes `{use, skill?, tool, input}`.
+- `skills.use` takes `{id}`. `skills.read` takes `{use, skill?, path}`, and `skills.run` and `skills.run_change` take `{use, skill?, tool, input}`.
 - **A needed skill** is named in `skill`. It can be any skill the use fixed, directly or through another. Its entry page is read as `SKILL.md`. An agent that starts it with its own `skills.use` gets a separate use, at the version in the lock.
 - A skill's tool answers aren't counted in the 6,000. `skills.report` shows them apart.
 
@@ -247,8 +254,16 @@ On the command line they are `betterstudio skills list` and so on. It also has `
 
 - It gives the tool's own status, errors and warnings, unchanged. Its `output` is `{use, skill: {id, version}, tool: {name, version, tested}, result}`, where `result` is what the tool's `output` would be.
 - 2A's failed runs have no output, so pull request 5 adds this one, without `result`, to runs that failed, timed out or were cancelled. An answer with no status, and a refusal because the use isn't known, can't name the skill.
-- It can be cancelled like any tool. Its descriptor has the `tool` part, with no needs, `saved_answers` as its only change, and the longest limits a tool may have. Its description says that the tool it runs may need more and leave more behind. So [0017](https://github.com/rbrusilovski/BetterStudio/pull/34) applies as it is. Its name keeps it in the family `skills`, not `tools`. `tool list` leaves it out, and no skill can run it.
-- It is marked read-only, so it runs only read-only tools. `asset.import` is the first tool that changes something, and how a skill runs one isn't decided yet. Until then a skill that has it in `[[tools]]` stops, or does without it if it is optional, and `skills check` notes it. A page can name it with `mentions`, and the agent runs it itself.
+- It can be cancelled like any tool. Its descriptor has the `tool` part, with no needs, `saved_answers` as its only change, and the longest limits a tool may have. Its description says that the tool it runs may need more and leave more behind. So [0017](https://github.com/rbrusilovski/BetterStudio/pull/34) applies as it is. Its name keeps it in the family `skills`, not `tools`. `tool list` leaves it out, and no skill can run it. A run ends at the tool's own time limit.
+- It is marked read-only, so it runs only read-only tools.
+
+**`skills.run_change`** runs the tools that change something. Rik chose a separate command for them (2026-12-24). It works as `skills.run` does, and also:
+
+- It needs write access, like the tool itself. The skill must have declared the tool, and in `changes` everything the tool may leave behind. The tool's own checks and limits stay as they are.
+- Each of the two commands refuses the other's tools (`other_command`), so nobody changes something through a command that is marked read-only.
+- **Some tools are run by no skill,** whatever it declares: one that uploads, publishes or spends money, one that can't be undone, one that changes BetterStudio itself, and one that leads a person to an upload (now `asset.import_by_hand`). A skill that has one in `[[tools]]` stops, or does without it if it is optional, and `skills check` notes it. A page can name it in `mentions`. The agent then runs it itself, with all that it asks for.
+- A lost answer is settled as after the tool itself: the same request with the same key builds nothing twice, and the read to run is the tool's own, such as `asset.check`.
+- A saved evidence record names `skills.run_change` as its operation.
 
 **The `AGENTS.md` block.** `skills index --write` puts it in the project's `AGENTS.md`, between the two marker lines in the example. Later changes to the lock file refresh it. Only the text between the markers is ever touched. If one is missing or there twice, nothing is written.
 

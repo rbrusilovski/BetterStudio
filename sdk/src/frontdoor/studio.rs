@@ -18,7 +18,7 @@ use betterstudio_protocol::{
 };
 use serde_json::Value;
 
-use super::{FrontDoorError, Invocation};
+use super::{FrontDoorError, Invocation, asked_for};
 
 /// The project's BetterStudio folder, as `betterstudio_core::project::CONFIG_DIR` names it. The
 /// sdk can't depend on core, so the name is repeated here; a CLI test checks they agree.
@@ -168,10 +168,27 @@ pub enum Filled {
     FromChoice(String),
 }
 
-/// Fills the remembered `studio_id` into `invocation`'s input when [`fills_studio_id`] says so
-/// and the input leaves it out (decision 0008 rule 8, 0009 rule 12). Never overrides a
-/// `studio_id` the caller gave, and never fills one into any other operation whose `studio_id`
-/// is optional.
+/// Which operation's input `invocation` gives a `studio_id` in: `own`, which describes its operation,
+/// or the tool that it runs for a skill, from `all`.
+pub fn takes_the_studio<'a>(
+    invocation: &Invocation,
+    own: Option<&'a OperationDescriptor>,
+    all: &'a [OperationDescriptor],
+) -> Option<&'a OperationDescriptor> {
+    let operation = invocation.operation.as_str();
+    match asked_for(operation, &invocation.input).0 {
+        asked if asked == operation => own,
+        tool => {
+            let tools = all.iter().filter(|d| d.name.as_str() == tool);
+            tools.max_by_key(|d| d.version.get())
+        }
+    }
+}
+
+/// Fills the remembered `studio_id` into `invocation`'s input when [`fills_studio_id`] says so of
+/// `descriptor`, from [`takes_the_studio`], and the input leaves it out (decision 0008 rule 8, 0009
+/// rule 12). Never overrides a `studio_id` the caller gave, and never fills one into any other
+/// operation whose `studio_id` is optional.
 pub fn fill_studio_id(
     invocation: &mut Invocation,
     descriptor: Option<&OperationDescriptor>,
@@ -190,7 +207,13 @@ pub fn fill_studio_id(
             Filled::NotRequired
         };
     };
-    let Some(input) = invocation.input.as_object_mut() else {
+    let operation = invocation.operation.as_str();
+    let for_a_skill = asked_for(operation, &invocation.input).0 != operation;
+    let input = match for_a_skill {
+        true => &mut invocation.input["input"],
+        false => &mut invocation.input,
+    };
+    let Some(input) = input.as_object_mut() else {
         return Filled::NotRequired;
     };
     input.insert("studio_id".into(), Value::String(choice.studio_id.clone()));
@@ -360,6 +383,35 @@ mod tests {
             fill_studio_id(&mut inv, Some(&status), Some(&remembered)),
             Filled::NotRequired
         );
+
+        // A tool that runs for a skill gets it in its own input, by the same rule.
+        let all = [
+            descriptor("asset.import", &["file", "studio_id"]),
+            descriptor("mesh.inspect", &["file"]),
+        ];
+        let run = descriptor("skills.run_change", &["use", "tool", "input"]);
+        for (tool, given, filled) in [
+            (
+                "asset.import",
+                json!({}),
+                json!({ "studio_id": "<studio-id-1>" }),
+            ),
+            (
+                "asset.import",
+                json!({ "studio_id": "s" }),
+                json!({ "studio_id": "s" }),
+            ),
+            ("mesh.inspect", json!({}), json!({})),
+            ("no.tool", json!({}), json!({})),
+            ("asset.import", json!(1), json!(1)),
+        ] {
+            let input = json!({ "use": "u", "tool": tool, "input": given });
+            let mut inv = Invocation::new("skills.run_change", 1, input).unwrap();
+            let takes = takes_the_studio(&inv, Some(&run), &all);
+            fill_studio_id(&mut inv, takes, Some(&remembered));
+            let wanted = json!({ "use": "u", "tool": tool, "input": filled });
+            assert_eq!(inv.input, wanted);
+        }
 
         // An operation the daemon didn't list: nothing added.
         let mut inv = Invocation::new("studio.read", 2, json!({})).unwrap();

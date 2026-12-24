@@ -244,7 +244,7 @@ impl Package {
             let mut tested = false;
             let mut said = BTreeSet::new();
             for op in here {
-                let Some(facts) = &op.tool else {
+                let Some(facts) = op.tool.as_ref().filter(|_| op.is_a_tool()) else {
                     let message = "isn't a tool that `betterstudio tool list` shows. If a page only \
                                    names it, put it in `mentions`";
                     if said.insert(message.to_owned()) {
@@ -257,10 +257,10 @@ impl Package {
                     continue;
                 }
                 tested = true;
-                if op.side_effects != SideEffects::ReadOnly {
-                    let message = "changes something, and no skill can run such a tool yet. If a \
-                                   page only names it, put it in `mentions`";
-                    notes.push(self.places.finding(&field, message.into()));
+                if let Some(why) = why_no_skill_runs(op) {
+                    let message =
+                        format!("{why}, so no skill can run it: name it in `mentions` instead");
+                    notes.push(self.places.finding(&field, message));
                 }
                 let needs = facts.needs.iter().filter_map(|need| {
                     let name = &need.name;
@@ -310,6 +310,21 @@ impl Package {
                 notes.push(self.places.finding(&field, message.into()));
             }
         }
+    }
+}
+
+/// Tools that lead to an upload, though they upload nothing themselves.
+const LEADS_TO_AN_UPLOAD: [&str; 1] = ["asset.import_by_hand"];
+
+/// Why no skill may run this tool, whatever it declares, or none if one may. An agent can still run
+/// it itself, under the tool's own rules.
+pub fn why_no_skill_runs(tool: &OperationDescriptor) -> Option<&'static str> {
+    if LEADS_TO_AN_UPLOAD.contains(&tool.name.as_str()) {
+        return Some("leads to an upload to Roblox");
+    }
+    match tool.side_effects {
+        SideEffects::ReadOnly | SideEffects::ChangesProject => None,
+        _ => Some("does more than change the project, or can't be undone"),
     }
 }
 

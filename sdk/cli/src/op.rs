@@ -15,8 +15,8 @@ use std::io::Read;
 
 use betterstudio_protocol::channel::is_control_operation;
 use betterstudio_protocol::{
-    AccessLevel, ErrorCode, OperationDescriptor, OperationList, Request, SideEffects, Status,
-    ToolFact, ToolLimits,
+    AccessLevel, ErrorCode, OperationDescriptor, OperationList, Request, SKILLS_RUN_CHANGE,
+    SideEffects, Status, ToolFact, ToolLimits,
 };
 use betterstudio_sdk::client::{Client, ClientError, ControlClient, RawResult};
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
@@ -26,7 +26,7 @@ use betterstudio_sdk::frontdoor::{
 };
 use serde_json::{Value, json};
 
-use crate::args::{DescribeArgs, ProjectArgs, RunArgs, ToolRunArgs};
+use crate::args::{DescribeArgs, ProjectArgs, RunArgs, SkillsRunArgs, ToolRunArgs};
 use crate::daemon::address;
 use crate::output::{Output, client_name};
 
@@ -154,7 +154,7 @@ pub async fn list_tools(out: Output) -> u8 {
         Ok(list) => list,
         Err(err) => return out.fail(&err),
     };
-    list.operations.retain(|d| d.tool.is_some());
+    list.operations.retain(|d| d.is_a_tool());
     if out.json {
         out.json(&list);
         return exit::SUCCESS;
@@ -234,7 +234,7 @@ async fn describe_one(out: Output, args: DescribeArgs, only_tools: bool) -> u8 {
         };
         return out.fail(&err);
     };
-    if only_tools && descriptor.tool.is_none() {
+    if only_tools && !descriptor.is_a_tool() {
         return out.fail(&not_a_tool(&args.name));
     }
     if out.json {
@@ -393,17 +393,45 @@ pub(crate) async fn run_change(
     dry_run: bool,
     project: ProjectArgs,
 ) -> u8 {
-    let args = RunArgs {
+    run(out, for_command(name, input, dry_run, true, project)).await
+}
+
+fn for_command(
+    name: &str,
+    input: &Value,
+    dry_run: bool,
+    write: bool,
+    project: ProjectArgs,
+) -> RunArgs {
+    RunArgs {
         name: name.into(),
         version: None,
         input: Some(input.to_string()),
         dry_run,
         expected_revision: None,
         idempotency_key: None,
-        write: true,
+        write,
         project,
+    }
+}
+
+/// Runs a tool for a skill, with `name`, which is one of the two operations that do.
+pub(crate) async fn run_for_skill(out: Output, name: &str, args: SkillsRunArgs) -> u8 {
+    // As `tool run` reads it.
+    let input = match read_input(args.input.as_deref(), true) {
+        Ok(input) => input,
+        Err(err) => return out.fail(&err),
     };
-    run(out, args).await
+    let mut all = json!({ "use": args.use_id, "tool": args.tool, "input": input });
+    if let Some(skill) = args.skill {
+        all["skill"] = json!(skill);
+    }
+    let write = name == SKILLS_RUN_CHANGE;
+    run(
+        out,
+        for_command(name, &all, args.dry_run, write, args.project),
+    )
+    .await
 }
 
 async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, FrontDoorError> {
@@ -435,7 +463,7 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     let list = list_in_session(&mut client).await?;
     let descriptor = find(&list, &args.name, args.version).cloned();
     if let Some(d) = &descriptor {
-        if only_tools && d.tool.is_none() {
+        if only_tools && !d.is_a_tool() {
             return Err(not_a_tool(&args.name));
         }
         invocation.version = d.version;
@@ -448,13 +476,14 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
 
     let mut filled = Filled::Given;
     if !invocation.names_studio() {
-        let needs = descriptor.as_ref().is_some_and(studio::fills_studio_id);
+        let taker = studio::takes_the_studio(&invocation, descriptor.as_ref(), &list.operations);
+        let needs = taker.is_some_and(studio::fills_studio_id);
         let choice = if needs {
             studio::read_choice(&folder)?
         } else {
             None
         };
-        filled = studio::fill_studio_id(&mut invocation, descriptor.as_ref(), choice.as_ref());
+        filled = studio::fill_studio_id(&mut invocation, taker, choice.as_ref());
     }
     if filled == Filled::NoChoice {
         out.note(studio::CHOOSE_FIRST);

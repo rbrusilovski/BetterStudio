@@ -72,6 +72,8 @@ fn needs() -> BTreeMap<String, Option<String>> {
     BTreeMap::from([
         (STUDIO.into(), studio),
         (BLENDER.0.into(), blender::missing()),
+        #[cfg(feature = "test-support")]
+        (crate::tools::test_tool::NEED.0.into(), None),
     ])
 }
 
@@ -1220,6 +1222,7 @@ mod tests {
         };
         let one = json!({ "id": "some-skill" });
         let some_use = "00000000-0000-4000-8000-000000000000";
+        let some_run = json!({ "use": some_use, "tool": "mesh.inspect", "input": {} });
         for (name, input) in [
             ("skills.list", json!({})),
             ("skills.inspect", one.clone()),
@@ -1229,6 +1232,8 @@ mod tests {
                 json!({ "use": some_use, "path": "SKILL.md" }),
             ),
             ("skills.report", json!({ "use": some_use })),
+            ("skills.run", some_run.clone()),
+            ("skills.run_change", some_run),
             ("skills.install", one.clone()),
             ("skills.update", json!({ "skills": [one] })),
             ("skills.rollback", json!({ "ids": ["some-skill"] })),

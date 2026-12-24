@@ -8,7 +8,8 @@ A project's skills: installs, updates, rolls back and removes them, says how eac
 | A skill to use | `Store::open` | The bytes that were just checked, of the skill and of every skill it requires, or a refusal. Every use starts with it |
 | Starting a use | `Store::start_use` | The entry page as an agent gets it, and the use's ID. The use keeps its exact versions |
 | Another page of a use | `Store::read_page` | The same checks again. Nothing is sent past the use's token limits |
-| What a use cost | `Store::report_use` | Each page that was sent, with its tokens |
+| Running a tool for a use's skill | `Store::allow_tool`, `Store::count_run` | Only a tool that the skill declared, with all it needs and changes, in a version that fits. It runs nothing itself |
+| What a use cost | `Store::report_use` | Each page that was sent and each tool that ran, with the tokens |
 | The list in `AGENTS.md` | `Store::index`, `Store::write_index`, `Store::refresh_index` | Only what is between the two marker lines is ever changed. The same lock file gives the same list on every computer |
 | Installing one that comes with BetterStudio | `Store::install` | Safe to give an agent: it takes an ID, never a folder |
 | Installing one from a folder | `Store::install_approved` | **Only after a person saw what the package may do and said yes.** Never call it from an operation or an MCP tool |
@@ -39,6 +40,8 @@ All three, each time it is read: the lock file names its checksum, its files giv
 **What a person is asked about** is a dry run of `Store::install_approved`. Its `Done` has everything that is wrong: `flaws` a new version would be refused for, `stops`, `gaps` and `notes`. Show all of them. Never print the author's words next to ours without `sdk/cli/src/skill_text.rs`, which keeps them apart.
 
 **A use** goes on with its own versions when the project changes. That only works while no old copy is removed, so whoever adds a clean-up must keep the copies that uses of the last 7 days name. Every word of ours or the project's goes before the author's in a page, and the last of ours says whose words follow. Never add one after them: an author could write the same, or hide it.
+
+**A tool runs for a skill** only after `Store::allow_tool`, which checks the use's packages and then what the skill declared against the tool that is here. `Store::count_run` notes the run for the report afterwards.
 
 **A copy that changed is never repaired silently.** The skill stops and names the files. Installing it again puts the good files back and keeps the changed ones in `.betterstudio/skills/<id>/changed-<uuid>/`. If someone changes a copy and its list so that they agree, the skill still stops. The message can then name the file only if BetterStudio carries the package.
 

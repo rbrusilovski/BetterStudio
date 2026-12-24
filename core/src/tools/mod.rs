@@ -197,6 +197,13 @@ pub trait Tool: Send + Sync + 'static {
     fn run(&self, run: &ToolRun<'_>, input: Self::Input) -> Result<Self::Output, OperationError>;
 }
 
+/// When a tool that may work for `seconds` has to end: earlier if it is run for a skill, whose
+/// command has less time left.
+pub(crate) fn ends_after(seconds: u32) -> Instant {
+    let ends = Instant::now() + Duration::from_secs(seconds.into());
+    crate::deadline::current().map_or(ends, |most| most.min(ends))
+}
+
 /// A file a tool may read: inside the project and the session's scope, and not over the tool's
 /// size limit.
 #[derive(Debug, Clone)]
@@ -846,7 +853,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
         ctx: &Context<'_>,
         input: T::Input,
     ) -> Result<Outcome<ToolOutput<T::Output>>, OperationError> {
-        let ends = Instant::now() + Duration::from_secs(self.info.time_seconds.into());
+        let ends = ends_after(self.info.time_seconds);
         let project = ctx.project_session()?.project();
         // A tool has no revision to compare (decision 0005 rule 2), and a repeat with a key would
         // get the first answer, however old.

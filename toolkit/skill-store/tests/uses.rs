@@ -137,7 +137,9 @@ fn what_is_added_around_a_page_is_little() {
     let long = |letter: char| format!("{letter}{}", "1a".repeat(19)) + "1";
     let version = "99999.99999.99999";
     let names: Vec<_> = ('a'..='k').map(long).collect();
-    let mut main = make(&names[0], version).facts("Theirs.\n");
+    let mut main = make(&names[0], version)
+        .facts("Theirs.\n")
+        .tool("some.tool", &[1], true);
     main.lists
         .insert("optional", "[\"blender\", \"studio\"]".into());
     for name in &names[1..] {

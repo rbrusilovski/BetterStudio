@@ -14,7 +14,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use betterstudio_protocol::{ErrorCode, OperationError};
+use betterstudio_protocol::{
+    ErrorCode, OperationError, OperationName, OperationVersion, SKILLS_RUN, SKILLS_RUN_CHANGE,
+};
 use betterstudio_skill_package::{
     ENTRY_FILE, LockFile, Locked, Overrides, Package, PartKind, Pin, SkillId, SkillVersion,
     read_at_most, tokens,
@@ -23,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::computer::ToolChoice;
 use crate::copies::CONFIG_DIR;
 use crate::files;
 use crate::fit::{AROUND_A_PAGE, INSTRUCTION_TOKENS, MOST as MOST_NAMES, names};
@@ -64,7 +67,20 @@ pub struct Page {
     pub text: String,
 }
 
-/// What a use has read so far.
+/// A tool that a use may run now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedTool {
+    /// The skill that declares it.
+    pub skill: SkillId,
+    /// That skill's exact version.
+    pub version: SkillVersion,
+    /// The tool's name.
+    pub name: OperationName,
+    /// The version of it to run.
+    pub choice: ToolChoice,
+}
+
+/// What a use has read and run so far.
 #[derive(Debug, Clone)]
 pub struct UseReport {
     /// The skill it is of.
@@ -73,6 +89,23 @@ pub struct UseReport {
     pub skills: BTreeMap<SkillId, SkillVersion>,
     /// Every page that was sent, in order. A page that was read twice is here twice.
     pub pages: Vec<SentPage>,
+    /// The tools it ran, in the order of their first runs.
+    pub ran: Vec<RanTool>,
+}
+
+/// The runs of one tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RanTool {
+    /// The skill that it ran for.
+    pub skill: SkillId,
+    /// The tool's name.
+    pub tool: OperationName,
+    /// Its version.
+    pub version: OperationVersion,
+    /// How many times it ran.
+    pub runs: usize,
+    /// What its answers cost together. No limit counts this.
+    pub tokens: usize,
 }
 
 /// A page that was sent.
@@ -112,6 +145,9 @@ struct Content {
     /// The texts of the project's own changes to them.
     changes: BTreeMap<String, String>,
     sent: Vec<Sent>,
+    /// Left out by a BetterStudio that ran no tools for a skill.
+    #[serde(default)]
+    ran: Vec<Ran>,
     /// In seconds since 1970.
     last_command: u64,
 }
@@ -124,6 +160,16 @@ struct Sent {
     tokens: u32,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ran {
+    skill: String,
+    tool: OperationName,
+    version: OperationVersion,
+    runs: u32,
+    tokens: u32,
+}
+
 /// A use whose file was checked, with the packages as they were found just now.
 struct Use {
     id: Uuid,
@@ -132,6 +178,7 @@ struct Use {
     packages: BTreeMap<SkillId, Package>,
     changes: BTreeMap<SkillId, Overrides>,
     pages: Vec<SentPage>,
+    ran: Vec<RanTool>,
 }
 
 impl Store<'_> {
@@ -157,6 +204,7 @@ impl Store<'_> {
             packages: opened.packages,
             changes: opened.changes,
             pages: Vec::new(),
+            ran: Vec::new(),
         };
         let page = started.send(id, ENTRY_FILE, &opened.gaps)?;
         started.save(&folder)?;
@@ -176,7 +224,85 @@ impl Store<'_> {
         })
     }
 
-    /// What a use has read so far.
+    /// Says which version of a tool a use may run now, for its skill or for `skill`, which is one that
+    /// it requires. Refuses a tool that the skill didn't declare, with all that the tool needs and
+    /// changes, and one that `changes` is wrong about: a tool that changes something has a command
+    /// of its own.
+    pub fn allow_tool(
+        &self,
+        use_id: &str,
+        skill: Option<&SkillId>,
+        tool: &str,
+        changes: bool,
+    ) -> Result<AllowedTool, OperationError> {
+        self.go_on(use_id, |this| {
+            let skill = skill.unwrap_or(&this.skill);
+            let package = this.package(skill)?;
+            let manifest = package.manifest();
+            let declared = manifest.tools.iter().find(|one| one.name.as_str() == tool);
+            let Some(declared) = declared else {
+                let others = match manifest.tools.is_empty() {
+                    true => "none".into(),
+                    false => names(manifest.tools.iter().map(|one| &one.name)),
+                };
+                let message = format!(
+                    "`{skill}` doesn't declare a tool of that name, so it can't run it. It \
+                     declares: {others}"
+                );
+                return Err(refused("undeclared_tool", message));
+            };
+            let choice = self.computer.tool(declared, package);
+            let choice = choice.map_err(|err| OperationError {
+                message: format!("`{skill}` can't run that tool: {}", err.message),
+                ..err
+            })?;
+            if choice.changes != changes {
+                let (what, command) = match choice.changes {
+                    true => ("changes something", SKILLS_RUN_CHANGE),
+                    false => ("only reads", SKILLS_RUN),
+                };
+                let message = format!("`{}` {what}: run it with `{command}`", declared.name);
+                return Err(refused("other_command", message));
+            }
+            Ok(AllowedTool {
+                skill: skill.clone(),
+                version: manifest.version,
+                name: declared.name.clone(),
+                choice,
+            })
+        })
+    }
+
+    /// Notes that a use ran a tool, whose answer cost `tokens`.
+    pub fn count_run(
+        &self,
+        use_id: &str,
+        tool: &AllowedTool,
+        tokens: usize,
+    ) -> Result<(), OperationError> {
+        self.go_on(use_id, |this| {
+            let same = |one: &&mut RanTool| {
+                (&one.skill, &one.tool, one.version)
+                    == (&tool.skill, &tool.name, tool.choice.version)
+            };
+            match this.ran.iter_mut().find(same) {
+                Some(ran) => {
+                    ran.runs = ran.runs.saturating_add(1);
+                    ran.tokens = ran.tokens.saturating_add(tokens);
+                }
+                None => this.ran.push(RanTool {
+                    skill: tool.skill.clone(),
+                    tool: tool.name.clone(),
+                    version: tool.choice.version,
+                    runs: 1,
+                    tokens,
+                }),
+            }
+            Ok(())
+        })
+    }
+
+    /// What a use has read and run so far.
     pub fn report_use(&self, use_id: &str) -> Result<UseReport, OperationError> {
         self.go_on(use_id, |this| {
             let skills = this.packages.iter();
@@ -186,6 +312,7 @@ impl Store<'_> {
                     .map(|(id, package)| (id.clone(), package.manifest().version))
                     .collect(),
                 pages: this.pages.clone(),
+                ran: this.ran.clone(),
             })
         })
     }
@@ -265,6 +392,18 @@ impl Store<'_> {
         };
         let pages = content.sent.into_iter().map(page);
         let pages = pages.collect::<Option<_>>().ok_or_else(broken)?;
+        let ran = |ran: Ran| {
+            let skill = SkillId::parse(&ran.skill)?;
+            packages.contains_key(&skill).then_some(RanTool {
+                skill,
+                tool: ran.tool,
+                version: ran.version,
+                runs: ran.runs as usize,
+                tokens: ran.tokens as usize,
+            })
+        };
+        let ran = content.ran.into_iter().map(ran);
+        let ran = ran.collect::<Option<_>>().ok_or_else(broken)?;
         Ok(Use {
             id,
             skill,
@@ -272,6 +411,7 @@ impl Store<'_> {
             packages,
             changes,
             pages,
+            ran,
         })
     }
 
@@ -352,6 +492,16 @@ fn kind(package: &Package, path: &str) -> Option<PartKind> {
 }
 
 impl Use {
+    fn package(&self, skill: &SkillId) -> Result<&Package, OperationError> {
+        self.packages.get(skill).ok_or_else(|| {
+            let message = format!(
+                "this use has no skill `{skill}`. It has: {}",
+                names(self.packages.keys())
+            );
+            refused("unknown_skill", message)
+        })
+    }
+
     /// Makes a page ready to be sent and counts it. `gaps` are what the skill does without.
     fn send(
         &mut self,
@@ -359,13 +509,8 @@ impl Use {
         path: &str,
         gaps: &[String],
     ) -> Result<Page, OperationError> {
-        let Some(package) = self.packages.get(skill) else {
-            let message = format!(
-                "this use has no skill `{skill}`. It has: {}",
-                names(self.packages.keys())
-            );
-            return Err(refused("unknown_skill", message));
-        };
+        let package = self.package(skill)?;
+        let version = package.manifest().version;
         let (Some(kind), Some(text)) = (kind(package, path), package.text(path)) else {
             let parts = package.manifest().parts.iter().map(|part| &part.path);
             let message = format!(
@@ -420,7 +565,7 @@ impl Use {
         Ok(Page {
             use_id: self.id.to_string(),
             skill: skill.clone(),
-            version: package.manifest().version,
+            version,
             path: path.into(),
             tokens: needed,
             text: all,
@@ -470,14 +615,31 @@ impl Use {
         if more {
             lines += MORE_GAPS;
         }
+        let mut packages = self.packages.values();
+        let run = "Run its tools with `skills run <use> <tool>`, or `skills.run`. One that changes \
+                   something needs `run-change`, or `skills.run_change`.\n";
+        // The commands' own help and descriptions say it too.
+        if packages.any(|package| !package.manifest().tools.is_empty())
+            && fits(&format!("{lines}{run}"))
+        {
+            lines += run;
+        }
         lines
     }
 
     fn save(&self, folder: &Path) -> Result<(), OperationError> {
+        let number = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
         let sent = self.pages.iter().map(|page| Sent {
             skill: page.skill.to_string(),
             path: page.path.clone(),
-            tokens: u32::try_from(page.tokens).unwrap_or(u32::MAX),
+            tokens: number(page.tokens),
+        });
+        let ran = self.ran.iter().map(|ran| Ran {
+            skill: ran.skill.to_string(),
+            tool: ran.tool.clone(),
+            version: ran.version,
+            runs: number(ran.runs),
+            tokens: number(ran.tokens),
         });
         let changes = self.changes.iter();
         let content = Content {
@@ -488,6 +650,7 @@ impl Use {
                 .map(|(id, own)| (id.to_string(), own.source().into()))
                 .collect(),
             sent: sent.collect(),
+            ran: ran.collect(),
             last_command: now(),
         };
         let text = serde_json::to_string_pretty(&content).expect("plain values serialize") + "\n";
@@ -499,6 +662,6 @@ impl Use {
         }
         let file = folder.join(file_name(self.id));
         files::replace(files::new_name(folder), &file, text.as_bytes())
-            .map_err(|err| failed("this use couldn't be saved, so no page was sent", &err))
+            .map_err(|err| failed("this use couldn't be saved, so nothing was sent", &err))
     }
 }

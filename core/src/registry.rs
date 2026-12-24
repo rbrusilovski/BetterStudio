@@ -132,9 +132,15 @@ impl<T> Outcome<T> {
         }
     }
 
-    fn try_map<U, E>(self, f: impl FnOnce(T) -> Result<U, E>) -> Result<Outcome<U>, E> {
-        Ok(Outcome {
-            output: self.output.map(f).transpose()?,
+    fn try_map<U, E>(mut self, f: impl FnOnce(T) -> Result<U, E>) -> Result<Outcome<U>, E> {
+        let output = self.output.take().map(f).transpose()?;
+        Ok(self.with_output(output))
+    }
+
+    /// The same with another output.
+    pub(crate) fn with_output<U>(self, output: Option<U>) -> Outcome<U> {
+        Outcome {
+            output,
             changes: self.changes,
             warnings: self.warnings,
             errors: self.errors,
@@ -142,7 +148,7 @@ impl<T> Outcome<T> {
             revision_after: self.revision_after,
             acknowledgement: self.acknowledgement,
             evidence: self.evidence,
-        })
+        }
     }
 }
 
@@ -170,6 +176,43 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Runs another operation as this one's work: for the same caller, in the same scope, as a dry
+    /// run if this is one, and with this one's cancel and change gate. What the dispatcher checks
+    /// before it runs an operation is checked here for the other one too.
+    pub(crate) fn run_another(
+        &self,
+        operation: Operation,
+        input: Value,
+    ) -> Result<Outcome<Value>, OperationError> {
+        let Lookup::Found(found) = self.registry.lookup(&operation) else {
+            return Err(OperationError {
+                code: ErrorCode::UnknownOperation,
+                message: format!(
+                    "there is no {} version {}",
+                    operation.name, operation.version
+                ),
+                resource: None,
+                details: None,
+                retriable: false,
+            });
+        };
+        let request = Request {
+            operation,
+            input,
+            ..self.request.clone()
+        };
+        permissions::check(self.project_session()?, &request, found.descriptor())?;
+        let prepared = found.prepare(request.input.clone())?;
+        prepared(&Context {
+            caller: self.caller,
+            request: &request,
+            daemon: self.daemon,
+            registry: self.registry,
+            stop: self.stop,
+            gate: self.gate,
+        })
+    }
+
     /// A tool that changes something calls this right before it sends its change, and doesn't send it
     /// when this fails: the client was already told that nothing changed.
     pub(crate) fn sends_change(&self) -> Result<(), OperationError> {
@@ -586,7 +629,8 @@ mod tests {
     use crate::ops::by_hand::{ByHandAnswer, ByHandRequest};
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
     use crate::ops::skill_uses::{
-        SkillPageOutput, SkillsReadInput, SkillsReportInput, SkillsReportOutput,
+        SkillPageOutput, SkillRunOutput, SkillsReadInput, SkillsReportInput, SkillsReportOutput,
+        SkillsRunInput,
     };
     use crate::ops::skills::{
         SkillChangeOutput, SkillInput, SkillVersionsOutput, SkillsInspectOutput,
@@ -642,6 +686,12 @@ mod tests {
                     1,
                     SideEffects::ChangesProject
                 ),
+                ("skills.run".to_string(), 1, SideEffects::ReadOnly),
+                (
+                    "skills.run_change".to_string(),
+                    1,
+                    SideEffects::ChangesProject
+                ),
                 ("skills.update".to_string(), 1, SideEffects::ChangesProject),
                 ("skills.use".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
@@ -683,6 +733,8 @@ mod tests {
             let (duration, editor) = match name {
                 // An import sends and reads every mesh and picture.
                 "asset.import" => (DurationClass::Minutes, true),
+                // As long as the longest tool, and Studio only if that needs it.
+                "skills.run" | "skills.run_change" => (DurationClass::Minutes, false),
                 "asset.check" | "asset.import_by_hand" => (DurationClass::Seconds, true),
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
@@ -887,6 +939,16 @@ mod tests {
                 "skills.rollback",
                 schemas::input_schema::<SkillsRollbackInput>(),
                 schemas::output_schema::<SkillVersionsOutput>(),
+            ),
+            (
+                "skills.run",
+                schemas::input_schema::<SkillsRunInput>(),
+                schemas::output_schema::<SkillRunOutput>(),
+            ),
+            (
+                "skills.run_change",
+                schemas::input_schema::<SkillsRunInput>(),
+                schemas::output_schema::<SkillRunOutput>(),
             ),
             (
                 "skills.update",

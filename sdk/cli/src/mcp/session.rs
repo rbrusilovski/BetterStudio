@@ -517,6 +517,7 @@ impl Daemon {
             Some(("studio.read", _)) => "scene_read (studio.read)",
             Some(("studio.probe", _)) => "scene_read (studio.probe: each Studio's mode)",
             Some(("asset.check", _)) => "tools (asset.check, with the same input)",
+            Some(("skills.list", _)) => "skills (skills.list)",
             Some(_) => "project's sync.check",
             None => "a read",
         };

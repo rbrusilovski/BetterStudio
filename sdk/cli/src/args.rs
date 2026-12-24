@@ -55,7 +55,8 @@ Read-only commands (they change nothing and never start the daemon):
   skills inspect <id>    Show one skill: what it needs, may run and draws on
   skills use <id>        Start using a skill for a job: prints what to do
   skills read <use> <path>  Print another part of a skill in use
-  skills report <use>    Show what each page of a use cost in tokens
+  skills run <use> <tool>  Run a tool that only reads, for a skill in use
+  skills report <use>    Show what each page and tool of a use cost in tokens
   skills index           Show the list of the project's skills for its AGENTS.md, for agents
                          without BetterStudio's MCP server
   skills check <folder>  Check a skill package you are writing
@@ -85,6 +86,7 @@ Commands that change something:
                          keep it out
   op run --write <name>  Run an operation, letting it change the project or Studio
   tool run --write <name>  The same for a tool, such as asset.import
+  skills run-change <use> <tool>  The same for a tool of a skill in use
   mcp                    Serve the operations to an MCP client (such as Claude Code) over
                          stdin and stdout; starts the daemon if needed
 
@@ -596,8 +598,16 @@ pub enum SkillsCommand {
     /// pages and workflows and 6,000 of other parts, and each reading counts. Never starts the
     /// daemon.
     Read(SkillsReadArgs),
-    /// [read-only] Show which pages a use of a skill has read, about how many tokens each cost and
-    /// which versions it keeps. Never starts the daemon.
+    /// [read-only] Run a tool that only reads, for a skill in use, and name the skill and its
+    /// version with the answer. Only a tool that the skill declares, with all that the tool needs
+    /// and can leave behind. Ctrl-C cancels it. Never starts the daemon.
+    Run(SkillsRunArgs),
+    /// [changes something] Run a tool that changes the project or Studio, such as asset.import, for
+    /// a skill in use. Only a tool that the skill declares, with all that it needs and changes, and
+    /// never one that leads to an upload or can't be undone. Never starts the daemon.
+    RunChange(SkillsRunArgs),
+    /// [read-only] Show which pages a use of a skill has read and which tools it ran, about how many
+    /// tokens each cost and which versions it keeps. Never starts the daemon.
     Report(SkillsReportArgs),
     /// [changes something] Install a skill: records its exact version and checksum in
     /// betterstudio.lock.json, which belongs in Git, and keeps a copy in .betterstudio/skills/. If
@@ -665,6 +675,27 @@ pub struct SkillsReadArgs {
     /// Read a part of this skill instead, which the used one needs.
     #[arg(long, value_name = "ID")]
     pub skill: Option<String>,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills run`'s and `skills run-change`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsRunArgs {
+    /// The use's ID, from `skills use`.
+    #[arg(value_name = "USE")]
+    pub use_id: String,
+    /// The tool's name, such as mesh.inspect.
+    pub tool: String,
+    /// Run it for this skill instead, which the used one needs and which declares it.
+    #[arg(long, value_name = "ID")]
+    pub skill: Option<String>,
+    /// The tool's input, as for `tool run`.
+    #[arg(long, value_name = "JSON|FILE")]
+    pub input: Option<String>,
+    /// Only check the input, and run or change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
     #[command(flatten)]
     pub project: ProjectArgs,
 }
