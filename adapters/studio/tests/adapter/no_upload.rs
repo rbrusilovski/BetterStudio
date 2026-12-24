@@ -541,6 +541,52 @@ fn the_one_program_that_reaches_the_web_only_downloads() {
     );
 }
 
+/// Where a program is started without a turn in `process::one_at_a_time`, at how many places, and why
+/// it can't keep another one's files: on macOS, one that another thread starts at the same moment
+/// could.
+const WITHOUT_A_TURN: [(&str, usize, &str); 7] = [
+    ("adapters/studio/src/write.rs", 1, "not a program's status"),
+    ("core/src/paths.rs", 1, "a test's, for Windows"),
+    (
+        "knowledge/src/download.rs",
+        1,
+        "`betterstudio knowledge` starts one program after the other, from one thread",
+    ),
+    ("sdk/cli/src/knowledge.rs", 2, "the same command"),
+    (
+        "toolkit/skill-package/src/folder.rs",
+        1,
+        "a test's `mkfifo`",
+    ),
+    (
+        "toolkit/src/process/windows.rs",
+        1,
+        "on Windows the standard library sees to it",
+    ),
+    (
+        "verification/src/store.rs",
+        2,
+        "a test's own program and its Windows command",
+    ),
+];
+
+#[test]
+fn every_program_takes_its_turn_to_start() {
+    let without = |code: &str| {
+        let all = [".spawn()", ".output()", ".status()"].map(|start| code.matches(start).count());
+        let turns = (code.split("one_at_a_time(|| ").skip(1))
+            .filter(|rest| rest.split(')').next().unwrap().ends_with(".spawn("))
+            .count();
+        all.iter().sum::<usize>() - turns
+    };
+    let starts: Vec<(String, usize)> = (rust_files().into_iter())
+        .map(|(path, code)| (path, without(&code)))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    let known = WITHOUT_A_TURN.map(|(path, count, _)| (path.to_string(), count));
+    assert_eq!(starts, known, "let it take a turn, or say why it needn't");
+}
+
 /// Whether `code` has `name` as a whole word.
 fn has_word(code: &str, name: &str) -> bool {
     code.split(|c: char| !c.is_alphanumeric() && c != '_')

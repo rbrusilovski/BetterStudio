@@ -287,12 +287,10 @@ impl Endless {
         )
         .unwrap();
         let mut command = setup.command(&["check", "script.luau", "--json"]);
-        let running = command
-            .env("TMPDIR", &temp)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        command.env("TMPDIR", &temp);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let start = betterstudio_toolkit::process::one_at_a_time(|| command.spawn());
+        let running = start.unwrap();
         let endless = Self { running, temp };
         // As soon as it has read the copy it takes that away, so that a kill leaves none.
         let start = std::time::Instant::now();

@@ -17,6 +17,7 @@ use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::channel::{ADDRESS_ENV, Address, ClientName, Hello};
 use betterstudio_protocol::{AccessLevel, ErrorCode, OperationResult, Status};
 use betterstudio_sdk::client::{Client, ClientError, Connection, ControlClient};
+use betterstudio_toolkit::process::one_at_a_time;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -93,15 +94,15 @@ impl Daemon {
 
     /// As [`Daemon::spawn`], with these extra environment variables.
     pub fn spawn_with_env(address: &TestAddress, env: &[(&str, std::ffi::OsString)]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_betterstudio-daemon"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio-daemon"));
+        command
             .arg("run")
             .env(ADDRESS_ENV, address.env_value())
             .envs(env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the daemon binary starts");
+            .stderr(Stdio::piped());
+        let mut child = one_at_a_time(|| command.spawn()).expect("the daemon binary starts");
         let stderr = Arc::new(Mutex::new(String::new()));
         let mut pipe = child.stderr.take().unwrap();
         let sink = Arc::clone(&stderr);

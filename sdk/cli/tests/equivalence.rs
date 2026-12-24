@@ -559,6 +559,48 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             );
         }
 
+        // A use of a skill. Its pages go out as text alone, the same text on both sides.
+        let small = json!({ "id": "small-fixture", "version": "0.1.0" });
+        cli_run(
+            &env,
+            folder,
+            &ops,
+            &Case::new("skills.install", small),
+            true,
+        );
+        let start = Case::new("skills.use", json!({ "id": "small-fixture" }));
+        let page_of = async |case: &Case| {
+            let args = json!({ "operation": case.operation, "input": case.input });
+            let result = mcp.call("skills", args).await;
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+            assert_eq!(result.structured_content, None, "it is sent once");
+            assert_eq!(result.content.len(), 1, "{result:?}");
+            result.content[0].as_text().unwrap().text.clone()
+        };
+        let cli = cli_run(&env, folder, &ops, &start, false)["output"].clone();
+        let its_use = cli["use"].as_str().unwrap();
+        let over_mcp = page_of(&start).await;
+        let line = over_mcp.lines().next().unwrap();
+        let other = line.rsplit(' ').next().unwrap().trim_end_matches('.');
+        assert_ne!(other, its_use);
+        assert_eq!(
+            over_mcp.replace(other, its_use),
+            cli["text"].as_str().unwrap()
+        );
+        let read = |path: &str| Case::new("skills.read", json!({ "use": its_use, "path": path }));
+        let entry = read("SKILL.md");
+        let cli = cli_run(&env, folder, &ops, &entry, false)["output"].clone();
+        assert_eq!(page_of(&entry).await, cli["text"].as_str().unwrap());
+        let got = sides.compare(&read("gone.md"), false, "no part", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        let gone = Case::new("skills.use", json!({ "id": "nobody" }));
+        sides.compare(&gone, false, "no skill", c).await;
+        let report = Case::new("skills.report", json!({ "use": its_use }));
+        let got = sides.compare(&report, false, "three pages", c).await;
+        let pages = got["output"]["pages"].as_array().unwrap();
+        assert_eq!(pages.len(), 3, "{got}");
+        assert_eq!(pages[1]["tokens"], cli["tokens"]);
+
         // asset.import and asset.check (roadmap 2E): what is answered without Studio.
         let fixture = "/../../fixtures/glb/nested_parents.glb";
         let fixture = env!("CARGO_MANIFEST_DIR").to_string() + fixture;

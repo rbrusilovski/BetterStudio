@@ -385,7 +385,7 @@ pub fn playtest_still_running(studio_id: &str) -> OperationError {
 pub fn studio_busy(studio_id: &str) -> OperationError {
     error(
         ErrorCode::CapabilityUnavailable,
-        "That Studio isn't answering right now: it may be starting a playtest or loading a place. Nothing was started. Try again in a moment.",
+        "That Studio isn't answering right now: it may be starting a playtest, loading a place or frozen. Nothing was started. Try again in a moment; if it still doesn't answer, look at its window.",
         json!({ "reason": "studio_busy", "studio_id": studio_id }),
         true,
     )

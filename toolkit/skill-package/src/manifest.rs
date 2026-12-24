@@ -62,6 +62,11 @@ pub enum PartKind {
 }
 
 impl PartKind {
+    /// Whether it counts as instructions: what an agent follows, not what it looks up.
+    pub fn is_instructions(self) -> bool {
+        matches!(self, Self::Entry | Self::Workflow)
+    }
+
     /// The word in `skill.toml`.
     pub fn word(self) -> &'static str {
         match self {
