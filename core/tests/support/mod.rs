@@ -8,7 +8,7 @@
 pub mod harness;
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::channel::{ADDRESS_ENV, Address, ClientName, Hello};
 use betterstudio_protocol::{AccessLevel, ErrorCode, OperationResult, Status};
 use betterstudio_sdk::client::{Client, ClientError, Connection, ControlClient};
+use betterstudio_toolkit::blender::{choice_file, installed, read_choice};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -409,4 +410,14 @@ pub async fn all_fakes_gone(log: &FakeLog) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// The Blender to test with: `BETTERSTUDIO_TEST_BLENDER`, or the one the tool would run here.
+pub fn real_blender() -> PathBuf {
+    let named = std::env::var_os("BETTERSTUDIO_TEST_BLENDER").map(PathBuf::from);
+    let chosen = || read_choice(&choice_file(&std::env::home_dir()?)).unwrap();
+    named
+        .or_else(chosen)
+        .or_else(|| installed().pop())
+        .expect("needs a real Blender: install one, or set BETTERSTUDIO_TEST_BLENDER")
 }

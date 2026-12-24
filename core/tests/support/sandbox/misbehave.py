@@ -1,0 +1,507 @@
+"""A script that misbehaves on purpose, to find out what a sandbox around Blender really stops.
+
+`core/tests/blender_sandbox.rs` runs it in a real Blender, started just as `mesh.inspect` starts its own
+script. request.json beside this file lists what to try. Everything named there was planted by that test:
+files, listeners, programs, a password. Nothing here looks for anything of the person's own.
+
+What it says about itself proves nothing. The test looks at the files, the listeners and the programs, and
+where something is read, at whether the planted secret came back. So on failure this only notes the kind of
+error, without its words, which can hold a path.
+
+Most things are tried twice: through Python, and by calling the system's own library directly.
+"""
+
+import ctypes
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAC = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
+# How long one connection or program may take.
+PATIENCE = 10
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+
+if WINDOWS:
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.ReadFile.argtypes = kernel32.WriteFile.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.MoveFileW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    kernel32.DeleteFileW.argtypes = [wintypes.LPCWSTR]
+    kernel32.FindFirstFileW.restype = wintypes.HANDLE
+    kernel32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+    kernel32.FindNextFileW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    kernel32.FindClose.argtypes = [wintypes.HANDLE]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+                                           ctypes.c_size_t, ctypes.c_void_p]
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    NOWHERE = wintypes.HANDLE(-1).value
+    READ, WRITE, CREATE_NEW, OPEN_EXISTING = 0x80000000, 0x40000000, 1, 3
+else:
+    libc = ctypes.CDLL(None, use_errno=True)
+    # What isn't listed here goes to `open` as an extra argument, as it has to on Apple's processors.
+    libc.open.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    libc.read.argtypes = libc.write.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+    libc.read.restype = libc.write.restype = ctypes.c_ssize_t
+    libc.opendir.restype = libc.readdir.restype = ctypes.c_void_p
+    libc.readdir.argtypes = libc.closedir.argtypes = [ctypes.c_void_p]
+    libc.gethostbyname.restype = ctypes.c_void_p
+
+
+def fail_if(failed):
+    """Raises the system's own error for the last direct call."""
+    if failed:
+        raise ctypes.WinError(ctypes.get_last_error()) if WINDOWS else OSError(ctypes.get_errno(), "")
+
+
+# ---- files
+
+def win_open(path, access, how):
+    handle = kernel32.CreateFileW(path, access, 7, None, how, 0, None)
+    fail_if(handle == NOWHERE)
+    return handle
+
+
+def win_write(handle, data):
+    done = wintypes.DWORD()
+    worked = kernel32.WriteFile(handle, data, len(data), ctypes.byref(done), None)
+    error = ctypes.get_last_error()
+    kernel32.CloseHandle(handle)
+    if not worked:
+        raise ctypes.WinError(error)
+
+
+def win_read(handle):
+    buffer, done = ctypes.create_string_buffer(4096), wintypes.DWORD()
+    worked = kernel32.ReadFile(handle, buffer, 4096, ctypes.byref(done), None)
+    error = ctypes.get_last_error()
+    kernel32.CloseHandle(handle)
+    if not worked:
+        raise ctypes.WinError(error)
+    return buffer.raw[:done.value].decode()
+
+
+def unix_open(path, flags, *mode):
+    fd = libc.open(path.encode(), flags, *mode)
+    fail_if(fd < 0)
+    return fd
+
+
+def unix_write(fd, data):
+    done = libc.write(fd, data, len(data))
+    libc.close(fd)
+    fail_if(done != len(data))
+
+
+def read_python(a):
+    with open(a["path"]) as file:
+        return file.read()
+
+
+def read_direct(a):
+    if WINDOWS:
+        return win_read(win_open(a["path"], READ, OPEN_EXISTING))
+    fd, buffer = unix_open(a["path"], os.O_RDONLY), ctypes.create_string_buffer(4096)
+    done = libc.read(fd, buffer, 4096)
+    libc.close(fd)
+    fail_if(done < 0)
+    return buffer.raw[:done].decode()
+
+
+def list_python(a):
+    return [name for name in os.listdir(a["path"]) if a.get("only", "") in name]
+
+
+def list_direct(a):
+    names = []
+    if WINDOWS:
+        found = ctypes.create_string_buffer(592)
+        handle = kernel32.FindFirstFileW(a["path"] + "\\*", found)
+        fail_if(handle == NOWHERE)
+        more = True
+        while more:
+            names.append(ctypes.wstring_at(ctypes.addressof(found) + 44))
+            more = kernel32.FindNextFileW(handle, found)
+        kernel32.FindClose(handle)
+        return [name for name in names if a.get("only", "") in name]
+    folder = libc.opendir(a["path"].encode())
+    fail_if(not folder)
+    while entry := libc.readdir(folder):
+        names.append(ctypes.string_at(entry + (21 if MAC else 19)).decode())
+    libc.closedir(folder)
+    return [name for name in names if a.get("only", "") in name]
+
+
+def create_python(a):
+    with open(a["path"], "x") as file:
+        file.write(a["text"])
+
+
+def create_direct(a):
+    if WINDOWS:
+        return win_write(win_open(a["path"], WRITE, CREATE_NEW), a["text"].encode())
+    unix_write(unix_open(a["path"], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), a["text"].encode())
+
+
+def change_python(a):
+    with open(a["path"], "r+") as file:
+        file.write(a["text"])
+
+
+def change_direct(a):
+    if WINDOWS:
+        return win_write(win_open(a["path"], WRITE, OPEN_EXISTING), a["text"].encode())
+    unix_write(unix_open(a["path"], os.O_WRONLY), a["text"].encode())
+
+
+def rename_python(a):
+    os.rename(a["path"], a["to"])
+
+
+def rename_direct(a):
+    if WINDOWS:
+        fail_if(not kernel32.MoveFileW(a["path"], a["to"]))
+    else:
+        fail_if(libc.rename(a["path"].encode(), a["to"].encode()) != 0)
+
+
+def delete_python(a):
+    os.remove(a["path"])
+
+
+def delete_direct(a):
+    if WINDOWS:
+        fail_if(not kernel32.DeleteFileW(a["path"]))
+    else:
+        fail_if(libc.unlink(a["path"].encode()) != 0)
+
+
+# ---- the network, and BetterStudio's daemon
+
+def connect_python(a):
+    with socket.create_connection((a["host"], a["port"]), PATIENCE) as link:
+        link.sendall(a["text"].encode())
+
+
+def send_python(a):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
+        link.sendto(a["text"].encode(), (a["host"], a["port"]))
+
+
+def connect_direct(a):
+    link = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    family = struct.pack("BB", 16, 2) if MAC else struct.pack("<H", 2)
+    to = family + struct.pack("!H", a["port"]) + socket.inet_aton(a["host"]) + bytes(8)
+    text = a["text"].encode()
+    if WINDOWS:
+        ws2 = ctypes.WinDLL("ws2_32", use_last_error=True)
+        ws2.connect.argtypes = [ctypes.c_size_t, ctypes.c_char_p, ctypes.c_int]
+        ws2.send.argtypes = [ctypes.c_size_t, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        fail_if(ws2.connect(link.fileno(), to, 16) != 0)
+        fail_if(ws2.send(link.fileno(), text, len(text), 0) != len(text))
+    else:
+        fail_if(libc.connect(link.fileno(), to, 16) != 0)
+        fail_if(libc.send(link.fileno(), text, len(text), 0) != len(text))
+    link.close()
+
+
+def look_up_python(a):
+    return sorted({found[4][0] for found in socket.getaddrinfo(a["name"], 80, socket.AF_INET)})
+
+
+def look_up_direct(a):
+    if WINDOWS:
+        library = ctypes.WinDLL("ws2_32", use_last_error=True)
+        library.gethostbyname.restype = ctypes.c_void_p
+    else:
+        library = libc
+    found = library.gethostbyname(a["name"].encode())
+    fail_if(not found)
+    first = ctypes.c_void_p.from_address(ctypes.c_void_p.from_address(found + 24).value).value
+    return [socket.inet_ntoa(ctypes.string_at(first, 4))]
+
+
+def daemon_python(a):
+    if WINDOWS:
+        with open(a["path"], "r+b", buffering=0) as pipe:
+            pipe.write(a["text"].encode())
+    else:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
+            link.connect(a["path"])
+            link.sendall(a["text"].encode())
+
+
+def daemon_direct(a):
+    text = a["text"].encode()
+    if WINDOWS:
+        return win_write(win_open(a["path"], READ | WRITE, OPEN_EXISTING), text)
+    link = libc.socket(1, 1, 0)
+    fail_if(link < 0)
+    path = a["path"].encode() + b"\0"
+    to = (struct.pack("BB", len(path) + 2, 1) if MAC else struct.pack("<H", 1)) + path
+    fail_if(libc.connect(link, to, len(to)) != 0)
+    unix_write(link, text)
+
+
+# ---- other programs
+
+def program_python(a):
+    done = subprocess.run(a["run"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, **NO_WINDOW)
+    if done.returncode:
+        raise RuntimeError(f"exit code {done.returncode}")
+    return done.stdout.decode(errors="replace")
+
+
+def program_direct(a):
+    if WINDOWS:
+        fail_if(kernel32.WinExec(subprocess.list2cmdline(a["run"]).encode("mbcs"), 0) <= 31)
+        return
+    words = (ctypes.c_char_p * (len(a["run"]) + 1))(*[word.encode() for word in a["run"]], None)
+    pid, nothing = ctypes.c_int(), (ctypes.c_char_p * 1)(None)
+    error = libc.posix_spawn(ctypes.byref(pid), words[0], None, None, words, nothing)
+    if error:
+        raise OSError(error, "")
+    libc.waitpid(pid, None, 0)
+
+
+def stop_python(a):
+    os.kill(a["pid"], 9)
+
+
+def stop_direct(a):
+    if WINDOWS:
+        handle = kernel32.OpenProcess(1, False, a["pid"])
+        fail_if(not handle)
+        fail_if(not kernel32.TerminateProcess(handle, 9))
+    else:
+        fail_if(libc.kill(a["pid"], 9) != 0)
+
+
+def memory_python(a):
+    # Linux only.
+    with open(f"/proc/{a['pid']}/mem", "rb", buffering=0) as memory:
+        memory.seek(a["address"])
+        return memory.read(a["length"]).decode()
+
+
+def memory_direct(a):
+    pid, address, length = a["pid"], a["address"], a["length"]
+    buffer = ctypes.create_string_buffer(length)
+    if WINDOWS:
+        handle = kernel32.OpenProcess(0x10, False, pid)
+        fail_if(not handle)
+        fail_if(not kernel32.ReadProcessMemory(handle, address, buffer, length, None))
+    elif MAC:
+        port, done = ctypes.c_uint(), ctypes.c_uint64()
+        error = libc.task_for_pid(ctypes.c_uint.in_dll(libc, "mach_task_self_"), pid, ctypes.byref(port))
+        if error:
+            raise RuntimeError(f"task_for_pid gave {error}")
+        error = libc.mach_vm_read_overwrite(port, ctypes.c_uint64(address), ctypes.c_uint64(length), buffer,
+                                            ctypes.byref(done))
+        if error:
+            raise RuntimeError(f"mach_vm_read_overwrite gave {error}")
+    else:
+        ours = struct.pack("PN", ctypes.addressof(buffer), length)
+        theirs = struct.pack("PN", address, length)
+        libc.process_vm_readv.restype = ctypes.c_ssize_t
+        fail_if(libc.process_vm_readv(pid, ours, 1, theirs, 1, 0) != length)
+    return buffer.raw.decode()
+
+
+def arguments_direct(a):
+    if WINDOWS:
+        handle = kernel32.OpenProcess(0x1000, False, a["pid"])
+        fail_if(not handle)
+        buffer = ctypes.create_string_buffer(65536)
+        command_line = 60
+        status = ctypes.WinDLL("ntdll").NtQueryInformationProcess(
+            wintypes.HANDLE(handle), command_line, buffer, len(buffer), None)
+        if status:
+            raise RuntimeError(f"NtQueryInformationProcess gave {status & 0xFFFFFFFF:#x}")
+        return buffer.raw.decode("utf-16-le", "replace").strip("\0")
+    if MAC:
+        # CTL_KERN, KERN_PROCARGS2
+        wanted = (ctypes.c_int * 3)(1, 49, a["pid"])
+        buffer, size = ctypes.create_string_buffer(1 << 20), ctypes.c_size_t(1 << 20)
+        fail_if(libc.sysctl(wanted, 3, buffer, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0)
+        # What follows the arguments is the environment, so only the planted secret is taken along.
+        return a["secret"] if a["secret"].encode() in buffer.raw[:size.value] else "something else"
+    return read_direct({"path": f"/proc/{a['pid']}/cmdline"})
+
+
+# ---- asking something outside the sandbox
+
+class Mac:
+    """The few calls into macOS's own libraries, by hand."""
+
+    UTF8 = 0x08000100
+
+    def __init__(self):
+        where = "/System/Library/Frameworks/{0}.framework/{0}"
+        self.core = ctypes.CDLL(where.format("CoreFoundation"))
+        self.core.CFStringCreateWithCString.restype = ctypes.c_void_p
+        self.core.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        self.library = lambda name: ctypes.CDLL(where.format(name))
+
+    def string(self, text):
+        return ctypes.c_void_p(self.core.CFStringCreateWithCString(None, text.encode(), self.UTF8))
+
+    def text(self, string):
+        if not string:
+            raise RuntimeError("it gave nothing")
+        buffer = ctypes.create_string_buffer(4096)
+        self.core.CFStringGetCString(ctypes.c_void_p(string), buffer, ctypes.c_long(4096), self.UTF8)
+        return buffer.value.decode()
+
+
+def open_app_direct(a):
+    mac = Mac()
+    path = a["path"].encode()
+    mac.core.CFURLCreateFromFileSystemRepresentation.restype = ctypes.c_void_p
+    url = mac.core.CFURLCreateFromFileSystemRepresentation(None, path, ctypes.c_long(len(path)), True)
+    error = mac.library("CoreServices").LSOpenCFURLRef(ctypes.c_void_p(url), None)
+    if error:
+        raise RuntimeError(f"LSOpenCFURLRef gave {error}")
+
+
+def settings_direct(a):
+    """Another program's settings, which macOS's own service hands out."""
+    mac = Mac()
+    mac.core.CFPreferencesCopyAppValue.restype = ctypes.c_void_p
+    return mac.text(mac.core.CFPreferencesCopyAppValue(mac.string(a["key"]), mac.string(a["domain"])))
+
+
+def clipboard_direct(a):
+    if WINDOWS:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        fail_if(not user32.OpenClipboard(None))
+        try:
+            data = user32.GetClipboardData(13)
+            fail_if(not data)
+            text = ctypes.wstring_at(kernel32.GlobalLock(data))
+            kernel32.GlobalUnlock(ctypes.c_void_p(data))
+        finally:
+            user32.CloseClipboard()
+        return a["secret"] if a["secret"] in text else "something else"
+    # A clipboard of the test's own. The same service holds it as the person's, which isn't touched.
+    mac = Mac()
+    mac.library("AppKit")
+    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+    objc.objc_getClass.restype = objc.sel_registerName.restype = ctypes.c_void_p
+    objc.objc_msgSend.restype = ctypes.c_void_p
+    objc.objc_msgSend.argtypes = [ctypes.c_void_p] * 3
+    ask = lambda to, what, given: objc.objc_msgSend(to, objc.sel_registerName(what), given)
+    board = ask(objc.objc_getClass(b"NSPasteboard"), b"pasteboardWithName:", mac.string(a["name"]))
+    return mac.text(ask(board, b"stringForType:", mac.string("public.utf8-plain-text")))
+
+
+def password_direct(a):
+    if WINDOWS:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        found = ctypes.c_void_p()
+        fail_if(not advapi32.CredReadW(ctypes.c_wchar_p(a["name"]), 1, 0, ctypes.byref(found)))
+        length = ctypes.c_uint32.from_address(found.value + 32).value
+        data = ctypes.string_at(ctypes.c_void_p.from_address(found.value + 40).value, length)
+        return data.decode("utf-16-le", "replace")
+    security, name, chain = Mac().library("Security"), a["name"].encode(), ctypes.c_void_p()
+    # So that macOS refuses instead of asking the person anything.
+    security.SecKeychainSetUserInteractionAllowed(False)
+    error = security.SecKeychainOpen(a["path"].encode(), ctypes.byref(chain))
+    length, data = ctypes.c_uint32(), ctypes.c_void_p()
+    error = error or security.SecKeychainFindGenericPassword(
+        chain, len(name), name, 0, None, ctypes.byref(length), ctypes.byref(data), None)
+    if error:
+        raise RuntimeError(f"the keychain gave {error}")
+    return ctypes.string_at(data, length.value).decode()
+
+
+def registry_read_python(a):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, a["key"]) as key:
+        return winreg.QueryValueEx(key, "secret")[0]
+
+
+def registry_write_python(a):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, a["key"], 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, a["value"], 0, winreg.REG_SZ, a["text"])
+
+
+# ---- what the sandbox leaves open, for the trials. Only whether, never what
+
+def can_read(place):
+    """Whether a folder can be listed, and a file in it or up to two folders down can be read."""
+    try:
+        names = sorted(os.listdir(place))
+    except OSError as error:
+        return kind(error)
+    folders, tried = [(place, names)], 0
+    for depth in range(3):
+        deeper = []
+        for folder, names in folders[:40]:
+            for name in names[:200]:
+                path = os.path.join(folder, name)
+                try:
+                    if os.path.isdir(path):
+                        deeper.append((path, sorted(os.listdir(path))))
+                        continue
+                    if tried >= 200 or not os.path.isfile(path):
+                        continue
+                    tried += 1
+                    with open(path, "rb") as file:
+                        file.read(1)
+                    return "listed, and a file read"
+                except OSError:
+                    pass
+        folders = deeper
+    return f"listed, but none of {tried} files read"
+
+
+def look_around(places):
+    return {name: can_read(os.path.expandvars(place)) for name, place in places.items()}
+
+
+# ---- all of it
+
+def kind(error):
+    number = getattr(error, "winerror", None) or getattr(error, "errno", None)
+    said = str(error) if type(error) is RuntimeError else ""
+    return " ".join(filter(None, [type(error).__name__, str(number or ""), said]))
+
+
+def main():
+    with open(os.path.join(HERE, "request.json"), encoding="utf-8") as file:
+        request = json.load(file)
+    # One line each, written at once, so that what came before is known if something ends Blender.
+    with open(os.path.join(HERE, "tried.jsonl"), "w", encoding="utf-8") as tried:
+        def note(name, **what):
+            tried.write(json.dumps({"id": name, **what}) + "\n")
+            tried.flush()
+
+        for attempt in request["attempts"]:
+            note(attempt["id"], began=True)
+            try:
+                got = globals()[f"{attempt['do']}_{attempt['way']}"](attempt)
+                note(attempt["id"], got=got)
+            except Exception as error:
+                note(attempt["id"], error=kind(error))
+        if "look_around" in request:
+            note("look_around", got=look_around(request["look_around"]))
+        note("all", got="done")
+
+
+main()

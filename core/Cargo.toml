@@ -70,6 +70,15 @@ rusqlite.workspace = true
 mlua.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+# The trial of an AppContainer around Blender (`tests/blender_sandbox.rs`, roadmap 2I). The crate is
+# already a dependency; no build that ships gets these parts of it.
+windows-sys = { workspace = true, features = [
+    "Win32_Security_Isolation",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
+
 # Test-only, built only with the test-support feature: the fake Studio MCP server, built from the
 # adapter's test source (no copy), so the daemon's tests can start it through
 # BETTERSTUDIO_STUDIO_MCP: Cargo gives integration tests the paths of their own package's

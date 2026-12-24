@@ -1,0 +1,108 @@
+name: Blender
+
+# The checks that need a real Blender (toolkit/README.md, "Tests"). GitHub's computers have none, so
+# this downloads one and compares its checksum. It runs only when something that starts Blender, reads its
+# files or puts a sandbox around it changes. Free: the repo is public.
+
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/blender.yml
+      - toolkit/src/blend/**
+      - toolkit/src/blender/**
+      - toolkit/src/process/**
+      - core/src/tools/blend_files.rs
+      - core/src/tools/blender.rs
+      - core/src/tools/mesh_*.rs
+      - core/src/tools/reader.rs
+      - core/tests/blender_sandbox.rs
+      - core/tests/mesh_inspect.rs
+      - core/tests/support/mesh_files.py
+      - core/tests/support/sandbox/**
+      - fixtures/blender/**
+  push:
+    branches: [claude/project-thread-pq8nua]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blender-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blender:
+    name: blender ${{ matrix.version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            version: 5.2.5
+            file: Blender5.2/blender-5.2.5-macos-arm64.dmg
+            sha256: 3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4
+          - os: windows-latest
+            version: 5.2.5
+            file: Blender5.2/blender-5.2.5-windows-x64.zip
+            sha256: 1fad54a676c3bb08fdcb5a2ae1eaaf02f8c492af02bd5ca292bcdbb28b6bb29a
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install
+
+      # Pinned as in ci.yml, for the same reasons.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Download Blender and check it
+        run: |
+          curl --fail --silent --show-error --retry 3 -o "$RUNNER_TEMP/blender" \
+            "https://download.blender.org/release/${{ matrix.file }}"
+          echo "${{ matrix.sha256 }} *$RUNNER_TEMP/blender" > "$RUNNER_TEMP/sum"
+          if command -v sha256sum; then sha256sum -c "$RUNNER_TEMP/sum"; else shasum -a 256 -c "$RUNNER_TEMP/sum"; fi
+
+      - name: Put it in the usual place (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" "$RUNNER_TEMP/blender"
+          cp -R "$RUNNER_TEMP/image/Blender.app" /Applications/
+          hdiutil detach -quiet "$RUNNER_TEMP/image"
+
+      - name: Put it in the usual place (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "/c/Program Files/Blender Foundation"
+          7z x -y -bso0 -bsp0 "-oC:\\Program Files\\Blender Foundation" "$RUNNER_TEMP\\blender"
+          mv "/c/Program Files/Blender Foundation/"blender-* "/c/Program Files/Blender Foundation/Blender 5.2"
+
+      - name: Build the tests
+        run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
+
+      - name: mesh.inspect with a real Blender
+        run: cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored
+
+      - name: What a script in Blender can reach without a sandbox
+        if: ${{ !cancelled() }}
+        run: >
+          cargo test -p betterstudio-core --test blender_sandbox --locked --
+          --ignored --nocapture --test-threads 1 real_
+
+      - name: The trial sandboxes
+        if: ${{ !cancelled() }}
+        run: >
+          cargo test -p betterstudio-core --test blender_sandbox --locked --
+          --ignored --nocapture --test-threads 1 trial_
+
+      - name: What macOS refused
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          sw_vers
+          sudo log show --last 10m --style compact --predicate 'sender == "Sandbox" AND eventMessage CONTAINS "lender"' \
+            | sed -E 's/.*(deny)/\1/' | sort | uniq -c | sort -rn | head -150

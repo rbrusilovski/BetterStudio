@@ -1,0 +1,16 @@
+; What Blender may do in the trial of stage 2I. All else is refused.
+; PROGRAM: Blender itself. APP: the folder of its app. RUN: this run's private folder. Real paths, no links.
+(version 1)
+(deny default)
+
+; Start Blender, and nothing else.
+(allow process-exec (literal (param "PROGRAM")))
+
+; Its own app, macOS's libraries, and its run's folder.
+(allow file-read* file-map-executable
+    (subpath (param "APP"))
+    (subpath "/System/Library")
+    (subpath "/usr/lib"))
+(allow file-read* file-write* (subpath (param "RUN")))
+(allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-write-data (literal "/dev/null"))
