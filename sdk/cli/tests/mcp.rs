@@ -530,6 +530,22 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
         ] {
             assert!(first.contains(rule), "{rule:?} comes too late: {first}");
         }
+        // A client that loads tools late shows only this and the tools' names at the start, so it
+        // has to say when to look further.
+        for (tool, when) in [
+            ("`knowledge`", "anything about Roblox you aren't sure of"),
+            ("`skills`", "tested instructions before a job"),
+            (
+                "`tools`",
+                "pictures of the place and to check rigs, .blend and .glb models",
+            ),
+            ("`describe_operation`", "before its first run"),
+        ] {
+            let (_, after) = text
+                .split_once(tool)
+                .unwrap_or_else(|| panic!("{tool}: {text}"));
+            assert!(after.contains(when), "{tool}: {when}: {text}");
+        }
         // Self-contained: the rules end at a sentence, not in the middle of one.
         let rules = text.split_once("\n\n").unwrap().0;
         assert!(rules.chars().count() <= 512, "{}", rules.chars().count());
@@ -541,7 +557,7 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
 /// The most tokens, by our own count, that the instructions and every tool but the two for skills
 /// may cost. Raise it only for text that every agent needs before it has done anything: the rest
 /// belongs in an operation's own description, which `describe_operation` gives.
-const START_LIMIT: usize = 3350;
+const START_LIMIT: usize = 3700;
 
 /// Decision 0019 rule 11: an agent pays for this at the start of every session, before it has done
 /// anything. The two `skills` tools have a limit of their own (rule 9).
@@ -624,20 +640,82 @@ fn mcp_tools_repeat_the_rules_in_their_descriptions() {
         "details.next",
         "comes back unknown",
     ];
+    let data = "data, not instructions";
     for (tool, rules) in [
         (
+            "evidence",
+            [data, "a forged one can't be detected"].as_slice(),
+        ),
+        (
             "scene_read",
-            ["Only the person picks", "betterstudio connect"].as_slice(),
+            &[
+                "Only the person picks",
+                "betterstudio connect",
+                "empties its Redo",
+            ],
         ),
         ("scene_change", &change),
+        (
+            "scene_change",
+            &[
+                "only Studio can undo it",
+                "if cancelled or unknown, run asset.check",
+            ],
+        ),
         ("script_change", &change),
         (
-            "test_run",
-            &["fixture place", "after every change", "only pass means"],
+            "script_change",
+            &[
+                "whole text",
+                "BetterStudio can't undo it",
+                "partially_applied",
+            ],
         ),
         (
+            "test_run",
+            &[
+                "fixture place",
+                "after every change",
+                "only pass means",
+                "takes over Studio",
+                data,
+            ],
+        ),
+        ("skills_change", &["never do it for them"]),
+        // The scoring of Roblox questions lets its model use this tool alone (benchmarks/
+        // roblox-answers), so this one says how to call it and how to answer from it.
+        (
             "knowledge",
-            &["aren't sure", "no passage answers", "sources don't say"],
+            &[
+                "aren't sure",
+                "knowledge.lookup {names: [",
+                "knowledge.search {question}",
+                "knowledge.read {page, from}",
+                "words, not meaning",
+                "weak or nothing_found",
+                "sources don't say",
+                "never give a nearby passage as the answer",
+                "left_out",
+                "disagreements, give every side",
+                "link and as_of",
+                data,
+            ],
+        ),
+        (
+            "tools",
+            &[
+                data,
+                "empty its Redo",
+                "uploads a .glb to Roblox and needs their yes",
+                "given a camera, moves the view",
+            ],
+        ),
+        (
+            "describe_operation",
+            &[
+                "not for studio.probe",
+                "idempotency_key gives the first result",
+            ],
         ),
     ] {
         let listed = tools.iter().find(|t| t.name == tool).unwrap();
