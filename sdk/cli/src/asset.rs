@@ -87,7 +87,7 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
             }
             if !lines.is_empty() {
                 out.human(&format!(
-                    "# Did you press Import at any time since the first of these times, also long after \
+                    "# Did you press Import at any time since the earliest of these times, also long after \
                      you got the steps? Then this would be another upload. Times are in UTC, and it is \
                      {} now.",
                     shown_time(&rfc3339(SystemTime::now()))

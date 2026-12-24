@@ -480,13 +480,24 @@ impl Spot {
     }
 
     /// Notes what became of a yes. False, and nothing is noted, if it isn't `was` any more: another
-    /// agent used it, or the person gave a new one.
+    /// agent used it or noted what it saw, or the person gave a new one. That another check gave the
+    /// same steps again changes nothing, and the latest time is kept.
     pub fn change(&self, was: &Yes, now: &Yes) -> Result<bool, OperationError> {
         let _turn = self.turn()?;
-        if self.read()? != *was {
+        let without_last = |yes: &Yes| {
+            let mut yes = yes.clone();
+            let last = yes.import.as_mut().and_then(|i| i.last_given.take());
+            (yes, last)
+        };
+        let (current, last) = without_last(&self.read()?);
+        if current != without_last(was).0 {
             return Ok(false);
         }
-        self.write(now).map(|()| true)
+        let mut now = now.clone();
+        if let Some(import) = &mut now.import {
+            import.last_given = import.last_given.take().max(last);
+        }
+        self.write(&now).map(|()| true)
     }
 
     /// The model the person said yes to. Refuses a copy that isn't what they saw.
@@ -688,6 +699,46 @@ mod tests {
         let import: Import = serde_json::from_str(old).unwrap();
         assert_eq!(import.last_given, None);
         assert!(!serde_json::to_string(&import).unwrap().contains("last"));
+    }
+
+    /// Checks at the same moment only differ in when they gave the steps again.
+    #[test]
+    fn checks_at_the_same_moment_dont_get_in_each_others_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let spot = spot(dir.path());
+        let yes = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
+        let given = |last: &str| Yes {
+            import: Some(Import {
+                studio_id: "s".into(),
+                place: "p".into(),
+                mark: "m".into(),
+                known: vec![],
+                since: "1".into(),
+                last_given: Some(last.into()),
+                seen: None,
+            }),
+            ..yes.clone()
+        };
+        let first = given("1");
+        assert!(spot.change(&yes, &first).unwrap());
+        // Both read the first note. The later one is written first.
+        assert!(spot.change(&first, &given("3")).unwrap());
+        assert!(spot.change(&first, &given("2")).unwrap());
+        assert_eq!(spot.find().unwrap(), Some(given("3")));
+
+        // What another check saw, or a new yes, isn't written over.
+        let mut seen = given("4");
+        seen.import.as_mut().unwrap().seen = Some(Seen {
+            at: "4".into(),
+            whole: true,
+            meshes: vec![],
+        });
+        assert!(spot.change(&first, &seen).unwrap());
+        assert!(!spot.change(&first, &given("5")).unwrap());
+        assert_eq!(spot.find().unwrap(), Some(seen));
+        let new = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
+        assert!(!spot.change(&first, &given("6")).unwrap());
+        assert_eq!(spot.find().unwrap(), Some(new));
     }
 
     #[test]

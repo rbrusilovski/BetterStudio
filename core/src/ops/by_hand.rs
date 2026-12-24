@@ -425,8 +425,8 @@ fn note(spot: &Spot, yes: &Yes, import: &Import) -> Result<(), OperationError> {
     Err(OperationError {
         code: ErrorCode::CapabilityUnavailable,
         message:
-            "Another agent used the person's yes for this file just now, or the person gave a \
-                  new one. Run this again to see where the import stands."
+            "Another agent used the person's yes for this file or noted what it saw just now, or the \
+                  person gave a new one. Run this again to see where the import stands."
                 .into(),
         resource: None,
         details: Some(json!({ "reason": "yes_changed" })),

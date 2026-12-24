@@ -1024,6 +1024,14 @@ fn two_agents_at_once_use_one_yes() {
             assert!(result.errors[0].retriable);
         }
     }
+    // Once the steps were given, checks at the same moment all get their answer.
+    let checks: Vec<OperationResult> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4).map(|_| scope.spawn(|| s.run())).collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    for check in &checks {
+        assert_eq!(answer(check)["result"], "nothing_arrived");
+    }
     s.import("multi_material_prop", 100);
     assert_eq!(s.answer()["result"], "arrived");
 }
