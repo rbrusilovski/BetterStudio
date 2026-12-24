@@ -887,13 +887,10 @@ fn a_daemon_that_is_told_to_stop_leaves_no_program_running() {
     let asked = Instant::now();
     // Returns once the daemon has exited: by then the programs must be gone.
     daemon.stop();
-    for (from, pids) in [("command line", &first), ("MCP client", &second)] {
+    let left = [("command line", &first), ("MCP client", &second)].map(|(from, pids)| {
         let left: Vec<_> = pids.iter().filter(|pid| world.runs(**pid)).collect();
-        assert!(
-            left.is_empty(),
-            "{left:?} of the {from}'s {pids:?} outlived the daemon"
-        );
-    }
+        (!left.is_empty()).then(|| format!("{left:?} of the {from}'s {pids:?}"))
+    });
     assert!(asked.elapsed() < Duration::from_secs(10));
     let run = going.end();
     assert_eq!(run.code, 1, "{run:?}");
@@ -903,7 +900,12 @@ fn a_daemon_that_is_told_to_stop_leaves_no_program_running() {
         let error = &envelope["errors"][0];
         assert_eq!(error["details"]["reason"], "daemon_stopping");
         assert_eq!(error["retriable"], true, "another daemon can run it");
+        assert_eq!(
+            error["details"]["all_gone"], true,
+            "{error}, left: {left:?}"
+        );
     }
+    assert_eq!(left, [None, None], "outlived a daemon that said all_gone");
 }
 
 /// Two agents running the same tool, and one of them cancels.
