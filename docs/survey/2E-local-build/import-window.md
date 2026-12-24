@@ -1,6 +1,6 @@
 # 2E: what Studio's import window shows
 
-Seen in two runs on 2026-12-23 in Studio 0.751.0.7511598, macOS 27.2.1, with `multi_material_prop.glb` in a local copy of the fixture place. **Import was never pressed, so nothing was uploaded.** Windows: NOT RUN. This is our own finding, and a new Studio version can change it.
+Seen in two runs on 2026-12-23 and one on 2026-12-24 in Studio 0.751.0.7511598, macOS 27.2.1, with `multi_material_prop.glb` in a local copy of the fixture place. **Import was never pressed, so nothing was uploaded.** Windows: NOT RUN. This is our own finding, and a new Studio version can change it.
 
 **Short answer: Studio names an import after the scene in the file, not after the file, and starts with Anchored off.** A person has to change both.
 
@@ -9,6 +9,7 @@ Seen in two runs on 2026-12-23 in Studio 0.751.0.7511598, macOS 27.2.1, with `mu
 - **The name** was `Scene` for our file and `BlueBarn` for a file whose scene has that name. Studio took the model name from the steps without a warning. Clearing the old name with the delete key worked. Command+A and a triple click didn't select it, and Tab typed a tab into it. The keys were sent by a program. While the name is empty, Import is grey.
 - **Three settings start with another value than a prop needs:** Name, Upload to Roblox (on) and Anchored (off). The other 19 were right from the start, and Creator said "Me".
 - **The names of the settings** are those in [`steps.rs`](../../../core/src/ops/by_hand/steps.rs). Roblox's documentation wrote some of them a little differently on 2026-12-18.
+- **The buttons** at the bottom are "Close" and "Import", side by side. There is none named "Cancel".
 - **"Studio Default"** at the top becomes "Studio Default*" once a setting is changed.
 - **Import as Package** goes away once Upload to Roblox is off, and everything below it moves up. So the next click can hit the wrong setting.
 - **Folded shut at first:** Rig General, File Transform, File Geometry, Object Geometry, and lines in the list of meshes.
@@ -27,5 +28,5 @@ Seen in two runs on 2026-12-23 in Studio 0.751.0.7511598, macOS 27.2.1, with `mu
 ## Elsewhere
 
 - **"MCP Permissions"**, a tab in the Assistant's settings, can't be used in a local place.
-- **Mesh addresses.** The meshes of a character from Rig Builder have addresses like `https://assetdelivery.roblox.com/v1/asset/?id=7430070991`, not `rbxassetid://…`. Which kind an import gets isn't known. Studio's Properties window calls the address `MeshContent`. A search for `MeshId` there finds nothing.
+- **Mesh addresses.** The meshes of a character added with the button "Character" on the Avatar tab have addresses like `https://assetdelivery.roblox.com/v1/asset/?id=7430070991`, not `rbxassetid://…`. Which kind an import gets isn't known. Studio's Properties window calls the address `MeshContent`. A search for `MeshId` there finds nothing.
 - Adding that character made Studio write that an asset "is not allowed to be forked". That is the mesh of its head, Roblox's own, and no upload.

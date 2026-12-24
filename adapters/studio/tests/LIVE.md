@@ -282,8 +282,8 @@ Install this version first, from the repo root, or an older one answers:
 4. Run the command of 2 again, but without `--json`: then each step has a line of its own. It must say
    `waiting_for_person` and give steps and settings. **Don't do them yet.** Run it once more:
    `nothing_arrived`. The steps and settings are the same.
-5. In Studio, open the Avatar tab and add a block R15 character with Rig Builder. Its meshes are
-   Roblox's own, so this uploads nothing. Run the command again: it must still say `nothing_arrived`,
+5. In Studio, open the Avatar tab and add a block R15 character with the button "Character". Its meshes
+   are Roblox's own, so this uploads nothing. Run the command again: it must still say `nothing_arrived`,
    with the character in `also_there`. On macOS its meshes had addresses that start with
    `https://assetdelivery.roblox.com/v1/asset/`, and an older version of BetterStudio missed those.
    Studio's Properties window calls the address `MeshContent`, not `MeshId`.
@@ -301,9 +301,10 @@ Install this version first, from the repo root, or an older one answers:
    2026-12-23. Write down too whether the name can be replaced by hand: on the Mac, a program sent the keys.
    On Windows, also write down whether "File Path" in the panel can be read while the window is open.
 9. With this file's window still open, run the tool again. It must say `nothing_arrived`: a preview is no
-   import. Keep the answer. Then close the import window, and clear the panel as the steps say: closing the
-   window leaves the file there. Nothing was uploaded. If the file stays in the panel, don't press "Start
-   Import": close Studio without saving, and look at the panel again before part B. It must be empty.
+   import. Keep the answer. Then close the import window with its button "Close", which is beside
+   "Import", and clear the panel as the steps say: closing the window leaves the file there. Nothing was
+   uploaded. If the file stays in the panel, don't press "Start Import": close Studio without saving, and
+   look at the panel again before part B. It must be empty.
 
 10. Take the yes of A8 back: `betterstudio asset approve-upload multi_material_prop.glb --take-back`. Run the
     tool again. It must say `approval_required` and that the yes has ended, and give no steps. Then run
