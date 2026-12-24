@@ -97,11 +97,12 @@ pub const FAMILIES: [(&str, &str); 10] = [
     ),
     (
         SKILLS_CHANGE,
-        "Changes which skills this project uses, in its betterstudio.lock.json. Installs only \
-         skills that come with BetterStudio (skills.list shows them). Any other is a person's to \
-         install, in a terminal, after seeing what it may do: ask them to, and never do it for \
-         them. dry_run says what would change. If a change comes back unknown, look with \
-         skills.list before you try again.",
+        "Changes which skills this project uses, in its betterstudio.lock.json. Installs and updates \
+         only skills that come with BetterStudio (skills.list shows them). Any other is a person's \
+         to install or update, in a terminal, after seeing what it may do: ask them to, and never \
+         do it for them. If the project's own changes to a skill, in betterstudio.overrides/, don't \
+         fit a version, ask the person what to do with them. dry_run says what would change. If a \
+         change comes back unknown, look with skills.list before you try again.",
     ),
     (
         KNOWLEDGE,

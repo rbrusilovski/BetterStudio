@@ -529,6 +529,8 @@ mod tests {
             ("assets.upload", External, None),
             ("skills.list", ReadOnly, Some("skills")),
             ("skills.install", ChangesProject, Some("skills_change")),
+            ("skills.update", ChangesProject, Some("skills_change")),
+            ("skills.rollback", ChangesProject, Some("skills_change")),
         ];
         for (name, effects, family) in cases {
             assert_eq!(mcp_family(&descriptor(name, effects)), family, "{name}");

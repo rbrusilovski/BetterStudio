@@ -1056,6 +1056,19 @@ pub fn skills_of_our_own(env: &mut Env) -> TempDir {
     dir
 }
 
+/// Adds a later version of one of [`skills_of_our_own`], before the daemon starts: the same package
+/// with another version number.
+pub fn a_later_version(skills: &TempDir, name: &str, old: &str, new: &str) {
+    let skills = skills.path().join("skills");
+    let folder = skills.join(format!("{name}-{new}"));
+    copy_folder(&skills.join(name), &folder);
+    let toml = std::fs::read_to_string(folder.join("skill.toml")).unwrap();
+    let line = format!("\nversion = \"{old}\"\n");
+    assert!(toml.contains(&line), "{toml}");
+    let toml = toml.replace(&line, &format!("\nversion = \"{new}\"\n"));
+    std::fs::write(folder.join("skill.toml"), toml).unwrap();
+}
+
 /// Makes a home folder that holds only the person's choice of a Blender that is gone. So a test gives
 /// the same on a computer with Blender as on one without.
 pub fn home_without_blender(home: &Path) {

@@ -16,6 +16,10 @@ serde_json.workspace = true
 # Names for temporary files and folders.
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Swaps the old and the new lock file in one step.
+rustix = { workspace = true, features = ["fs"] }
+
 [features]
 # Test-only (spec §24): skills from a folder as if they came with BetterStudio, and stopping or
 # failing at any step of a change. No shipped build has it.

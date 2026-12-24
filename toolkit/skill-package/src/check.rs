@@ -315,7 +315,8 @@ impl Package {
 
 const UNKNOWN: &str = "isn't an operation this BetterStudio has";
 
-fn over(text: &str, most: usize) -> Option<String> {
+/// What to say if `text` has more tokens than `most`.
+pub(crate) fn over(text: &str, most: usize) -> Option<String> {
     let count = tokens::count(text);
     (count > most).then(|| format!("is about {count} tokens, and may have at most {most}"))
 }

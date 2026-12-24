@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 
 use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_skill_package::{
-    Finding, LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, Origin, Package, Pin, Reason, SkillId,
-    SkillVersion, read_at_most,
+    Finding, LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, OVERRIDES_FOLDER, Origin, Overrides,
+    Package, Pin, Reason, SkillId, SkillVersion, read_at_most,
 };
 use serde_json::json;
 
 use crate::approvals::Approvals;
 use crate::computer::{Computer, Offer, ToolChoice};
 use crate::copies::{Bad, Copies, Put};
-use crate::files;
+use crate::files::{self, Finish};
 use crate::fit::{self, Fit, Member, Set, names};
 use crate::problem::{failed, missing, of, problem, refused, with};
 use crate::shelf::Shelf;
@@ -26,10 +26,10 @@ pub const UNCONFIRMED: &str = "lock_unconfirmed";
 #[derive(Debug)]
 pub struct Store<'a> {
     project: PathBuf,
-    copies: Copies,
-    shelf: &'a Shelf,
-    approvals: Result<Approvals, OperationError>,
-    computer: &'a Computer,
+    pub(crate) copies: Copies,
+    pub(crate) shelf: &'a Shelf,
+    pub(crate) approvals: Result<Approvals, OperationError>,
+    pub(crate) computer: &'a Computer,
 }
 
 /// How an installed skill is, on this computer.
@@ -78,6 +78,9 @@ pub struct Skill {
     pub tools: BTreeMap<String, ToolChoice>,
     /// The package, if it is trusted. Without it, nothing the package says may be shown.
     pub package: Option<Package>,
+    /// The project's own changes to it, if it has any that can be read. When they don't fit this
+    /// version, `stops` says so.
+    pub changes: Option<Overrides>,
 }
 
 /// A skill to use, with every skill it requires.
@@ -85,6 +88,8 @@ pub struct Skill {
 pub struct Opened {
     /// The packages, as they were checked. Send these bytes, and don't read the files again.
     pub packages: BTreeMap<SkillId, Package>,
+    /// The project's own changes to each of them that has some. Each fits the package here.
+    pub changes: BTreeMap<SkillId, Overrides>,
     /// What the skill does without, to be told to the agent.
     pub gaps: Vec<String>,
     /// The version of each of the skill's own tools to run.
@@ -102,6 +107,10 @@ pub enum What {
     Nothing,
     /// The skill is no longer in the project.
     Removed,
+    /// Another version took the place of the one before, which a rollback puts back.
+    Updated,
+    /// The version from before the last update is back, and the later one is forgotten.
+    RolledBack,
 }
 
 /// A change to the project's skills, or in a dry run what it would be.
@@ -113,6 +122,8 @@ pub struct Done {
     pub pin: Pin,
     /// What was done.
     pub what: What,
+    /// The version that this one took the place of, in an update or a rollback.
+    pub was: Option<Pin>,
     /// The lock file before.
     pub before: Option<Vec<u8>>,
     /// And after, as it was read back. The same bytes when the lock file didn't change.
@@ -161,7 +172,12 @@ enum Source {
 }
 
 /// Why a skill can't be read, and in which state that leaves it.
-struct Unusable(State, OperationError);
+pub(crate) struct Unusable(pub State, pub OperationError);
+
+/// What a person runs to bring a package back: the version the project uses, or the one from before
+/// its last update.
+pub(crate) const FROM_FOLDER: &str = "`betterstudio skills install --folder <folder>`";
+pub(crate) const EARLIER_FROM_FOLDER: &str = "`betterstudio skills update --folder <folder>`";
 
 impl<'a> Store<'a> {
     /// The skills of the project in `project`, its main folder.
@@ -193,6 +209,7 @@ impl<'a> Store<'a> {
                 gaps: Vec::new(),
                 tools: BTreeMap::new(),
                 package: None,
+                changes: set[id].changes.clone().ok().flatten(),
             };
             match &set[id].package {
                 Err(why) => skill.stops.push(why.clone()),
@@ -230,13 +247,15 @@ impl<'a> Store<'a> {
         }
         let mut opened = Opened {
             packages: BTreeMap::new(),
+            changes: BTreeMap::new(),
             gaps: skill.gaps,
             tools: skill.tools,
         };
-        let mut left = vec![(id.clone(), skill.pin, skill.package)];
-        while let Some((id, pin, Some(package))) = left.pop() {
+        let mut left = vec![(id.clone(), skill.pin, skill.package, skill.changes)];
+        while let Some((id, pin, Some(package), changes)) = left.pop() {
             for need in package.manifest().skills.iter().filter(|n| !n.optional) {
-                left.extend((skills.remove(&need.id)).map(|s| (need.id.clone(), s.pin, s.package)));
+                let needed = skills.remove(&need.id);
+                left.extend(needed.map(|s| (need.id.clone(), s.pin, s.package, s.changes)));
             }
             if self.copies.is_gone(&id, &pin) {
                 let turn = self.copies.turn();
@@ -246,6 +265,9 @@ impl<'a> Store<'a> {
                     (opened.gaps).push(format!("its copy couldn't be put back: {}", err.message));
                 }
             }
+            opened
+                .changes
+                .extend(changes.map(|changes| (id.clone(), changes)));
             opened.packages.insert(id, package);
         }
         Ok(opened)
@@ -268,12 +290,12 @@ impl<'a> Store<'a> {
                 match self.shelf.exact(id, &locked.current) {
                     Some(package) => package.clone(),
                     // Only a person can bring it back, unless it is here and good.
-                    None => self
-                        .trusted(id, &locked.current)
-                        .map_err(|Unusable(_, why)| OperationError {
+                    None => self.trusted(id, &locked.current, FROM_FOLDER).map_err(
+                        |Unusable(_, why)| OperationError {
                             message: fit::brief(id, &why.message),
                             ..why
-                        })?,
+                        },
+                    )?,
                 }
             }
             None => self.released(id, version)?.clone(),
@@ -330,6 +352,13 @@ impl<'a> Store<'a> {
             let users = names(users.optional);
             notes.push(format!("These skills now do without `{id}`: {users}."));
         }
+        // Also when it can't be read, so not whether it is good.
+        if !matches!(self.own_changes(id), Ok(None)) {
+            notes.push(format!(
+                "The project's own changes to it stay in {OVERRIDES_FOLDER}/{id}.toml, and apply again \
+                 if it is installed again."
+            ));
+        }
         if !users.unread.is_empty() {
             notes.push(format!(
                 "These skills can't be read here, so they may need `{id}`: {}. If one does, it \
@@ -343,6 +372,7 @@ impl<'a> Store<'a> {
             id: id.clone(),
             pin,
             what: What::Removed,
+            was: None,
             before,
             after: Some(after),
             flaws: Vec::new(),
@@ -484,6 +514,7 @@ impl<'a> Store<'a> {
             version: pin.version,
             own: pin.from == Origin::Folder,
             package: Ok(package.clone()),
+            changes: self.own_changes(&id),
         };
         set.insert(id.clone(), member);
         let new = known.is_none().then_some(&id);
@@ -529,6 +560,7 @@ impl<'a> Store<'a> {
             id,
             pin,
             what,
+            was: None,
             before,
             after,
             flaws,
@@ -539,7 +571,8 @@ impl<'a> Store<'a> {
         })
     }
 
-    fn same_version(
+    /// Refuses another version than the one the project has.
+    pub(crate) fn same_version(
         &self,
         id: &SkillId,
         locked: &Pin,
@@ -566,25 +599,35 @@ impl<'a> Store<'a> {
                     ),
                 ))
             }
-            Some(wanted) if wanted != locked.version => Err(refused(
-                "already_installed",
-                format!(
-                    "this project has `{id}` {}, and changing that to {wanted} is an update, which \
-                     this BetterStudio can't do yet",
-                    locked.version
-                ),
-            )),
+            Some(wanted) if wanted != locked.version => {
+                let command = match from {
+                    // Which says so if BetterStudio doesn't have it.
+                    Origin::Betterstudio => {
+                        self.released(id, Some(wanted))?;
+                        format!("`betterstudio skills update {id}@{wanted}`")
+                    }
+                    Origin::Folder => EARLIER_FROM_FOLDER.into(),
+                };
+                Err(refused(
+                    "already_installed",
+                    format!(
+                        "this project has `{id}` {}, and changing that to {wanted} is an update: \
+                         {command}",
+                        locked.version
+                    ),
+                ))
+            }
             _ => Ok(()),
         }
     }
 
     /// A dry run changes nothing, so it needs no turn.
-    fn turn(&self, dry_run: bool) -> Result<Option<files::Turn>, OperationError> {
+    pub(crate) fn turn(&self, dry_run: bool) -> Result<Option<files::Turn>, OperationError> {
         (!dry_run).then(|| self.copies.turn()).transpose()
     }
 
     /// The lock file and its bytes, or an empty one if the project has none.
-    fn lock(&self) -> Result<(Option<Vec<u8>>, LockFile), OperationError> {
+    pub(crate) fn lock(&self) -> Result<(Option<Vec<u8>>, LockFile), OperationError> {
         let Some(bytes) = self.lock_bytes()? else {
             return Ok((None, LockFile::default()));
         };
@@ -621,7 +664,7 @@ impl<'a> Store<'a> {
 
     /// Replaces the lock file in one step and gives its bytes as they are read back. If someone else
     /// changed it since `before` was read, nothing is done.
-    fn write_lock(
+    pub(crate) fn write_lock(
         &self,
         before: Option<&[u8]>,
         lock: &LockFile,
@@ -641,23 +684,39 @@ impl<'a> Store<'a> {
         let new = files::Unfinished::new(self.copies.new_name());
         let what = format!("{LOCK_FILE} couldn't be written, so nothing changed");
         files::write_new(new.path(), &text).map_err(|err| failed(&what, &err))?;
-        let expected = before.map(|bytes| Some(bytes.to_vec()));
-        let same = || Ok(self.read_lock()? == expected);
-        let replaced = new
-            .finish_if(&self.project.join(LOCK_FILE), same)
+        let finish = new
+            .finish_if(&self.project.join(LOCK_FILE), before)
             .map_err(|err| failed(&what, &err))?;
-        if !replaced {
-            return Err(OperationError {
-                retriable: true,
-                ..problem(
+        match finish {
+            Finish::Done => {}
+            Finish::Changed => {
+                return Err(OperationError {
+                    retriable: true,
+                    ..problem(
+                        ErrorCode::Internal,
+                        "lock_changed",
+                        format!(
+                            "{LOCK_FILE} was changed by something else in the meantime, so it was \
+                             left as it is. Try again"
+                        ),
+                    )
+                });
+            }
+            Finish::Unknown(theirs) => {
+                return Err(problem(
                     ErrorCode::Internal,
-                    "lock_changed",
+                    UNCONFIRMED,
                     format!(
-                        "{LOCK_FILE} was changed by something else in the meantime, so it was left \
-                         as it is. Try again"
+                        "{LOCK_FILE} was changed by something else at the same moment, so what it \
+                         says now isn't known. `betterstudio skills list` shows it. What the other \
+                         program wrote is kept in {}",
+                        theirs
+                            .strip_prefix(&self.project)
+                            .unwrap_or(&theirs)
+                            .display()
                     ),
-                )
-            });
+                ));
+            }
         }
         match self.lock_bytes() {
             Ok(Some(after)) if after == text => Ok(after),
@@ -673,12 +732,12 @@ impl<'a> Store<'a> {
     }
 
     /// Reads every skill the lock file names.
-    fn read(&self, lock: &LockFile) -> (Set, BTreeMap<SkillId, State>) {
+    pub(crate) fn read(&self, lock: &LockFile) -> (Set, BTreeMap<SkillId, State>) {
         let mut set = Set::new();
         let mut states = BTreeMap::new();
         for (id, locked) in &lock.skills {
             let version = locked.current.version;
-            let (package, state) = match self.trusted(id, &locked.current) {
+            let (package, state) = match self.trusted(id, &locked.current, FROM_FOLDER) {
                 Ok(package) => (Ok(package), State::Ready),
                 Err(Unusable(state, why)) => (Err(why), state),
             };
@@ -688,6 +747,7 @@ impl<'a> Store<'a> {
                 version,
                 own,
                 package,
+                changes: self.own_changes(id),
             };
             set.insert(id.clone(), member);
             states.insert(id.clone(), state);
@@ -695,9 +755,22 @@ impl<'a> Store<'a> {
         (set, states)
     }
 
+    /// The project's own changes to a skill, for any version of it. Nothing here ever writes them.
+    pub(crate) fn own_changes(&self, id: &SkillId) -> Result<Option<Overrides>, OperationError> {
+        Overrides::read(&self.project, id).map_err(|err| {
+            let what = format!("the project's own changes to `{id}` can't be used");
+            with(of(&what, &err), json!({ "reason": "project_changes" }))
+        })
+    }
+
     /// The package that `pin` names, if this computer has it, exactly, and it is trusted here. No
-    /// file of an untrusted one is opened.
-    fn trusted(&self, id: &SkillId, pin: &Pin) -> Result<Package, Unusable> {
+    /// file of an untrusted one is opened. `command` is what a person runs to bring it back.
+    pub(crate) fn trusted(
+        &self,
+        id: &SkillId,
+        pin: &Pin,
+        command: &str,
+    ) -> Result<Package, Unusable> {
         let which = format!("`{id}` {} with the checksum {}", pin.version, pin.sha256);
         let give = |state, error| {
             let more = json!({
@@ -705,7 +778,7 @@ impl<'a> Store<'a> {
             });
             Unusable(state, with(error, more))
         };
-        let folder = "in a terminal: `betterstudio skills install --folder <folder>`";
+        let folder = format!("in a terminal: {command}");
         let shipped = self.shelf.exact(id, pin);
         if shipped.is_none() {
             let approvals = self.approvals.as_ref().map_err(Clone::clone);
@@ -762,7 +835,7 @@ impl<'a> Store<'a> {
     }
 }
 
-fn not_in_project(id: &SkillId) -> OperationError {
+pub(crate) fn not_in_project(id: &SkillId) -> OperationError {
     refused(
         "not_installed",
         format!(
@@ -771,7 +844,7 @@ fn not_in_project(id: &SkillId) -> OperationError {
     )
 }
 
-fn other_checksum(id: &SkillId, pin: &Pin) -> OperationError {
+pub(crate) fn other_checksum(id: &SkillId, pin: &Pin) -> OperationError {
     refused(
         "other_checksum",
         format!(

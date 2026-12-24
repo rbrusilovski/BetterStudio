@@ -9,12 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterstudio_protocol::{OperationDescriptor, OperationError};
 use betterstudio_skill_package::{
-    NeededSkill, Package, PartKind, SkillId, SkillVersion, tokens, without_how_to_find,
+    NeededSkill, OVERRIDES_FOLDER, Overrides, Package, PartKind, SkillId, SkillVersion, tokens,
+    without_how_to_find,
 };
+use serde_json::json;
 
 use crate::computer::{Computer, Offer};
-use crate::plan::{Planner, in_order};
-use crate::problem::{missing, refused};
+use crate::plan::{Aim, Planner, Step, in_order};
+use crate::problem::{missing, of, refused, with};
 use crate::shelf::Shelf;
 
 /// The most tokens of instructions in one use (0019 rule 9).
@@ -33,6 +35,8 @@ pub(crate) struct Member {
     pub own: bool,
     /// Or why it can't be used, already in words.
     pub package: Result<Package, OperationError>,
+    /// The project's own changes to it, if there are any, or why they can't be read.
+    pub changes: Result<Option<Overrides>, OperationError>,
 }
 
 /// The skills of a project.
@@ -43,23 +47,76 @@ pub(crate) type Set = BTreeMap<SkillId, Member>;
 pub(crate) struct Here<'a> {
     pub version: SkillVersion,
     pub package: Option<&'a Package>,
+    /// Whether it is from a folder, and not one that BetterStudio comes with.
+    pub own: bool,
+    pub changes: Changes<'a>,
+}
+
+/// The project's own changes to a skill.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Changes<'a> {
+    None,
+    These(&'a Overrides),
+    /// They can't be read, so no version of the skill can be used.
+    Unread,
+}
+
+impl Changes<'_> {
+    /// Whether they can be used with this version of the skill.
+    pub fn fit(self, package: &Package) -> bool {
+        match self {
+            Self::None => true,
+            Self::These(changes) => changes.check(package).is_ok(),
+            Self::Unread => false,
+        }
+    }
+}
+
+/// Why the project's own changes to `package` stop it, if they do.
+pub(crate) fn misfit_changes(
+    package: &Package,
+    changes: &Result<Option<Overrides>, OperationError>,
+) -> Option<OperationError> {
+    let changes = match changes {
+        Ok(None) => return None,
+        Ok(Some(changes)) => changes,
+        Err(why) => return Some(why.clone()),
+    };
+    let why = changes.check(package).err()?;
+    let m = package.manifest();
+    let what = format!(
+        "the project's own changes don't fit `{}` {}",
+        m.id, m.version
+    );
+    let mut error = of(&what, &why);
+    error.message += &format!(
+        ".\nNone of them was left out or changed. If a text is still right for that part, add the \
+         part's checksum to its `fits`. Otherwise write another `[[replace]]` for it, or take the \
+         one there is out of {OVERRIDES_FOLDER}/{}.toml",
+        m.id
+    );
+    Some(with(error, json!({ "reason": "project_changes" })))
 }
 
 /// The skills of a project, or of what it could become.
 pub(crate) type View<'a> = BTreeMap<&'a SkillId, Here<'a>>;
 
 pub(crate) fn view(set: &Set) -> View<'_> {
-    let here = |member: &'_ Member| Here {
+    let here = |(id, member)| (id, member_here(member));
+    set.iter().map(here).collect()
+}
+
+fn member_here(member: &Member) -> Here<'_> {
+    Here {
         version: member.version,
-        package: None,
-    };
-    let mut view: View<'_> = set.iter().map(|(id, member)| (id, here(member))).collect();
-    for (id, member) in set {
-        if let (Some(here), Ok(package)) = (view.get_mut(id), &member.package) {
-            here.package = Some(package);
-        }
+        package: member.package.as_ref().ok(),
+        own: member.own,
+        changes: match &member.changes {
+            Ok(None) => Changes::None,
+            Ok(Some(changes)) => Changes::These(changes),
+            Err(_) => Changes::Unread,
+        },
     }
-    view
 }
 
 pub(crate) fn in_range(need: &NeededSkill, version: SkillVersion) -> bool {
@@ -285,9 +342,7 @@ impl<'a> Fit<'a> {
                 .iter()
                 .map(|need| misfit(need, &view, new))
                 .collect();
-            let (advice, all) = advise(&requires, set, new, shelf, |needs| {
-                planner.plan(id, new == Some(id), needs)
-            });
+            let (advice, all) = advise(&requires, (id, new == Some(id)), new, shelf, &mut planner);
             if all {
                 planned.insert(id);
             }
@@ -307,14 +362,13 @@ impl<'a> Fit<'a> {
                     ),
                 ));
             }
+            stops.extend(misfit_changes(package, &set[id].changes));
             let mut offer = computer.offer(package);
             stops.append(&mut offer.stops);
             offer.stops = stops;
             for need in likes {
                 // It comes after the skill itself, which does without.
-                let (advice, _) = advise(&[need], set, new, shelf, |needs| {
-                    planner.plan(id, false, needs)
-                });
+                let (advice, _) = advise(&[need], (id, false), new, shelf, &mut planner);
                 (offer.gaps).push(format!(
                     "does without something optional, {}{}",
                     misfit(need, &view, new).message,
@@ -637,25 +691,27 @@ pub(crate) const ASK: &str = "BetterStudio doesn't come with it: ask the person 
                               version that fits, and to install it from there, in a terminal";
 const OWN: &str = "That one is the project's own, from a folder. BetterStudio's skill of the same \
                    name is another one, and no update will change one into the other";
-const UPDATE: &str = "Changing that is an update, which this BetterStudio can't do yet";
+const UPDATE: &str = "No way was found to update it as things are";
 
 /// What to do about each of these needs that a skill has and the project doesn't meet, as the end of
-/// the sentence about it, and whether all that BetterStudio can bring has a plan. **Nothing that has
-/// to be removed first is advised:** see `plan.rs`.
+/// the sentence about it, and whether all that BetterStudio can bring has a plan. `by` is that skill,
+/// and whether it is installed after all this. **Nothing that has to be removed first is advised:**
+/// see `plan.rs`.
 fn advise<'a>(
     needs: &[&'a NeededSkill],
-    set: &Set,
+    by: (&'a SkillId, bool),
     new: Option<&SkillId>,
     shelf: &'a Shelf,
-    mut plan: impl FnMut(&[&'a NeededSkill]) -> Result<Vec<&'a Package>, String>,
+    planner: &mut Planner<'a>,
 ) -> (Vec<String>, bool) {
     // Whether something is in the way that no install can change.
     let mut stuck = false;
     let mut to_plan = Vec::new();
+    let mut to_update = Vec::new();
     let mut advice = Vec::new();
     for need in needs {
         let ours = shelf.of(&need.id).next().is_some();
-        let there = set.get(&need.id);
+        let there = planner.has(&need.id);
         advice.push(if there.is_some() && new == Some(&need.id) {
             // Another version of the new one would do. Its refusal says which.
             stuck = true;
@@ -666,9 +722,9 @@ fn advise<'a>(
         } else if ours && fitting(&need.id, &[need], shelf).is_empty() {
             stuck = true;
             format!(". {NONE_FITS}")
-        } else if there.is_some() {
-            stuck = true;
-            format!(". {UPDATE}")
+        } else if ours && there.is_some() {
+            to_update.push(advice.len());
+            String::new()
         } else if !ours {
             format!(": {ASK}")
         } else {
@@ -676,22 +732,47 @@ fn advise<'a>(
             String::new()
         });
     }
+    let aim = Aim {
+        skill: Some(by.0),
+        needs: needs.to_vec(),
+        last: by.1,
+        ..Aim::default()
+    };
+    if !to_update.is_empty() {
+        return match planner.way(&aim) {
+            Ok(steps) => {
+                advice[to_update[0]] = format!(". {}", first_do(&steps));
+                (advice, true)
+            }
+            Err(why) => {
+                for at in to_update {
+                    advice[at] = format!(". {UPDATE}: {why}");
+                }
+                (advice, false)
+            }
+        };
+    }
     if stuck || to_plan.is_empty() {
         return (advice, false);
     }
     // One plan for all of them, because what fits one need may not fit the next.
     let all: Vec<_> = to_plan.iter().map(|(_, need)| *need).collect();
-    let why = match plan(&all) {
+    let why = match planner.plan(by.0, by.1, &all) {
         Ok(steps) => {
             advice[to_plan[0].0] = what_to_do(&steps);
             return (advice, true);
         }
         Err(why) => why,
     };
+    // One that is missing may need another version of one that is there.
+    if let Ok(steps) = planner.way(&aim) {
+        advice[to_plan[0].0] = format!(". {}", first_do(&steps));
+        return (advice, true);
+    }
     // Each reason once, at the need that it is about.
     let mut found = BTreeSet::new();
     for &(at, need) in to_plan.iter().filter(|_| to_plan.len() > 1) {
-        if let Err(why) = plan(&[need]) {
+        if let Err(why) = planner.plan(by.0, by.1, &[need]) {
             advice[at] = match found.contains(&why) {
                 true => format!(". {NOT_NOW} either"),
                 false => format!(". {NOT_NOW}: {why}"),
@@ -724,6 +805,18 @@ pub(crate) enum Refusal<'a> {
 }
 
 impl Refusal<'_> {
+    /// For programs.
+    pub fn reason(&self, view: &View<'_>) -> &'static str {
+        match self {
+            Self::Need(_, need) if !view.contains_key(&need.id) => "skill_missing",
+            Self::Need(..) | Self::Unfit(..) => "skill_version",
+            Self::Conflict(..) => "conflict",
+            Self::Circle(_) => "circle",
+            Self::Unread(_) => "unread",
+            Self::TooLong(..) => "too_long_together",
+        }
+    }
+
     /// Without advice. `new` is the skill that would be installed.
     pub fn text(&self, new: &SkillId, view: &View<'_>) -> String {
         let version = |id: &SkillId| view.get(id).map(|here| here.version);
@@ -779,6 +872,11 @@ pub(crate) fn refusal<'a>(
     if let Some((other, _)) = others.find(|(_, here)| here.package.is_none()) {
         return Some(Refusal::Unread(other));
     }
+    refusal_of_users(id, view)
+}
+
+/// The last part of [`refusal`]: what is wrong for the skills that need `id`.
+pub(crate) fn refusal_of_users<'a>(id: &SkillId, view: &View<'a>) -> Option<Refusal<'a>> {
     if let Some((other, need)) = unfit(id, view).next() {
         return Some(Refusal::Unfit(other, need));
     }
@@ -809,10 +907,12 @@ fn too_long_text(user: &SkillId, tokens: usize) -> String {
 }
 
 fn unread_text(id: &SkillId) -> String {
-    format!("nothing can be added while `{id}` can't be read here, because the two may conflict")
+    format!(
+        "nothing can be added or updated while `{id}` can't be read here, because the two may conflict"
+    )
 }
 
-fn unread(id: &SkillId, why: &OperationError) -> String {
+pub(crate) fn unread(id: &SkillId, why: &OperationError) -> String {
     format!(
         "{}. Put it right first: {}\nOr a person may decide that the project does without `{id}`, and \
          take it out: `betterstudio skills remove {id}`. That is their choice, never an agent's",
@@ -848,6 +948,41 @@ fn what_to_do(plan: &[&Package]) -> String {
         [package] => format!(": install that first: {}", command(package)),
         _ => format!(". Install these first, in this order: {}", commands(plan)),
     }
+}
+
+/// What to do before something else, as a sentence without its end.
+pub(crate) fn first_do(steps: &[Step<'_>]) -> String {
+    match steps {
+        [one] => format!("Do this first: {}", step(one)),
+        _ => format!("Do these first, in this order: {}", in_words(steps)),
+    }
+}
+
+pub(crate) fn in_words(steps: &[Step<'_>]) -> String {
+    let all: Vec<_> = steps.iter().map(step).collect();
+    all.join(", ")
+}
+
+fn step(step: &Step<'_>) -> String {
+    let packages = match step {
+        Step::Install(package) => return command(package),
+        Step::Update(packages) => packages,
+    };
+    let which = packages.iter().map(|package| {
+        let m = package.manifest();
+        format!(" {}@{}", m.id, m.version)
+    });
+    let which: String = which.collect();
+    let candidates = packages.iter().filter(|p| Shelf::is_candidate(p));
+    let candidates: Vec<_> = candidates.map(|p| &p.manifest().id).collect();
+    let note = match candidates[..] {
+        [] => String::new(),
+        _ => format!(
+            " (candidates, which aren't through their checks yet: {})",
+            names(candidates)
+        ),
+    };
+    format!("`betterstudio skills update{which}`{note}")
 }
 
 fn commands(plan: &[&Package]) -> String {
@@ -901,10 +1036,13 @@ fn coming<'a>(id: &'a SkillId, view: &View<'a>, shelf: &'a Shelf) -> View<'a> {
     coming
 }
 
+/// A package that BetterStudio comes with, without changes of the project's.
 pub(crate) fn here(package: &Package) -> Here<'_> {
     Here {
         version: package.manifest().version,
         package: Some(package),
+        own: false,
+        changes: Changes::None,
     }
 }
 
@@ -972,15 +1110,24 @@ pub(crate) fn closes_a_circle(package: &Package, view: &View<'_>) -> bool {
     false
 }
 
-/// The tokens of a skill's entry page and of its largest workflow, each with what is added around
-/// it. That is what an agent has to read for one use at least. One skill by itself always fits.
+/// The tokens of a skill's entry page with the project's notes, and of its largest workflow, each with
+/// what is added around it. That is what an agent has to read for one use at least. One skill by
+/// itself always fits.
 fn length(id: &SkillId, view: &View<'_>) -> (usize, usize) {
     let (mut entry, mut workflow) = (0, 0);
-    if let Some(package) = view.get(id).and_then(|here| here.package) {
+    let Some(here) = view.get(id) else {
+        return (entry, workflow);
+    };
+    let changes = match here.changes {
+        Changes::These(changes) => Some(changes),
+        Changes::None | Changes::Unread => None,
+    };
+    if let Some(package) = here.package {
         for part in &package.manifest().parts {
             let tokens = || {
-                let text = package.text(&part.path).unwrap_or_default();
-                AROUND_A_PAGE + tokens::count(text)
+                let own = changes.and_then(|changes| changes.text(package, &part.path));
+                let text = own.or_else(|| package.text(&part.path));
+                AROUND_A_PAGE + tokens::count(text.unwrap_or_default())
             };
             match part.kind {
                 PartKind::Entry => entry += tokens(),
@@ -988,6 +1135,8 @@ fn length(id: &SkillId, view: &View<'_>) -> (usize, usize) {
                 _ => {}
             }
         }
+        let notes = changes.and_then(Overrides::notes);
+        entry += notes.map_or(0, tokens::count);
     }
     (entry, workflow)
 }

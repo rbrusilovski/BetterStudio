@@ -585,7 +585,8 @@ mod tests {
     use crate::ops::asset::ModelAnswer;
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
     use crate::ops::skills::{
-        SkillChangeOutput, SkillInput, SkillsInspectOutput, SkillsInstallInput, SkillsListOutput,
+        SkillChangeOutput, SkillInput, SkillVersionsOutput, SkillsInspectOutput,
+        SkillsInstallInput, SkillsListOutput, SkillsRollbackInput, SkillsUpdateInput,
     };
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
@@ -627,6 +628,12 @@ mod tests {
                 ("skills.install".to_string(), 1, SideEffects::ChangesProject),
                 ("skills.list".to_string(), 1, SideEffects::ReadOnly),
                 ("skills.remove".to_string(), 1, SideEffects::ChangesProject),
+                (
+                    "skills.rollback".to_string(),
+                    1,
+                    SideEffects::ChangesProject
+                ),
+                ("skills.update".to_string(), 1, SideEffects::ChangesProject),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.read".to_string(), 2, SideEffects::ReadOnly),
                 (
@@ -678,7 +685,9 @@ mod tests {
                     (DurationClass::Seconds, true)
                 }
                 // They write and sync files: an install up to 100.
-                "skills.install" | "skills.remove" => (DurationClass::Seconds, false),
+                "skills.install" | "skills.remove" | "skills.rollback" | "skills.update" => {
+                    (DurationClass::Seconds, false)
+                }
                 _ => (DurationClass::Instant, false),
             };
             assert_eq!(descriptor.duration, duration, "{name}");
@@ -838,6 +847,16 @@ mod tests {
                 "skills.remove",
                 schemas::input_schema::<SkillInput>(),
                 schemas::output_schema::<SkillChangeOutput>(),
+            ),
+            (
+                "skills.rollback",
+                schemas::input_schema::<SkillsRollbackInput>(),
+                schemas::output_schema::<SkillVersionsOutput>(),
+            ),
+            (
+                "skills.update",
+                schemas::input_schema::<SkillsUpdateInput>(),
+                schemas::output_schema::<SkillVersionsOutput>(),
             ),
             (
                 "studio.probe",

@@ -1,6 +1,6 @@
 # toolkit/skill-package
 
-Reads and checks skill packages and a project's lock file (roadmap 2B). The format is [decision 0019](../../docs/decisions/0019-skill-package-and-lock.md) and its [format page](../../docs/survey/2B-skill-format/README.md). Nothing here installs, updates or runs a skill, writes a file, or uses the network: installing is [`skill-store`](../skill-store/README.md).
+Reads and checks skill packages, a project's lock file and its own changes to skills (roadmap 2B). The format is [decision 0019](../../docs/decisions/0019-skill-package-and-lock.md) and its [format page](../../docs/survey/2B-skill-format/README.md). Nothing here installs, updates or runs a skill, writes a file, or uses the network: installing is [`skill-store`](../skill-store/README.md).
 
 To check a package you are writing:
 
@@ -17,6 +17,7 @@ betterstudio skills check path/to/package
 | A version that is new to the lock file | `Package::check` as well | Token limits, the entry page's headings, and the tools and operations it names. Never call it to refuse a version the lock file already names |
 | What a person must hear about a version that isn't new | `Package::flaws`, `Package::undeclared` | All of what `check` would refuse, not only the first 20 |
 | A lock file | `LockFile::parse` | Every value has its form. Any fault refuses the whole file. `LockFile::to_text` writes one, always the same way |
+| A project's own changes to a skill | `Overrides::read`, then `check` for each version | The form is right, and one text at most fits each part of that version. `check` refuses if a text fits none |
 | The token estimate | `tokens::count` | It can be too low |
 
 - **Use the bytes in the `Package`,** not the files again. They are the ones that were checked.

@@ -554,20 +554,21 @@ fn refusal(world: &World, name: &str) -> String {
     message
 }
 
-/// The needed version could only come if another one went, and nobody knows whether that could be
-/// undone: another skill waits for approval, or the one that would go is a person's own.
+/// The needed version is an update away, which another skill can go with. If the one that is there is
+/// a person's own, nothing changes it into BetterStudio's.
 #[test]
 fn nothing_has_to_go_for_a_needed_skill() {
     let user = make("user", "1.0.0").needs("base", "2.0.0", "3.0.0", false);
     let other = make("other", "1.0.0").needs("base", "1.0.0", "3.0.0", false);
     let bases = [make("base", "1.0.0"), make("base", "2.0.0")];
-    let there = "and this project has 1.0.0. Changing that is an update, which this BetterStudio \
-                 can't do yet";
+    let there =
+        "and this project has 1.0.0. Do this first: `betterstudio skills update base@2.0.0`";
     let world = world(&[&other, &user, &bases[0], &bases[1]]);
     let old = Some(version("1.0.0"));
     world.store().install(&id("base"), old, false).unwrap();
     world.install("other").unwrap();
-    assert!(refusal(&world, "user").ends_with(there));
+    let message = refusal(&world, "user");
+    assert!(message.ends_with(there), "{message}");
 
     // The project's own `base`, with an ID that BetterStudio has too by now.
     let mut world = support::world(&[&user]);

@@ -63,6 +63,9 @@ Commands that change something:
                          first, or --yes)
   skills install <id>    Install a skill that comes with BetterStudio, or with --folder one
                          from a folder (shows what it may do and asks first)
+  skills update <id>     Change a skill to its newest version or, as <id>@1.4.0, to that one;
+                         with --folder one of your own (asks first)
+  skills rollback <id>   Go back to the version from before a skill's last update
   skills remove <id>     Take a skill out of the project
   knowledge fetch        Download the accepted Roblox docs and build this computer's
                          knowledge snapshot from them
@@ -524,6 +527,16 @@ pub enum SkillsCommand {
     /// shows what it may do and asks first, so only a person can install it, in a terminal; the yes
     /// is for this computer and is kept in the home folder. Never starts the daemon.
     Install(SkillsInstallArgs),
+    /// [changes something] Change skills to other versions, all in one step. The version before stays
+    /// in betterstudio.lock.json, and `skills rollback` goes back to it. Refused, and nothing
+    /// changes, if a version doesn't fit the project's other skills or its own changes in
+    /// betterstudio.overrides/. One of your own, from a folder, shows what it may do and asks first,
+    /// so only a person can update it, in a terminal. Never starts the daemon.
+    Update(SkillsUpdateArgs),
+    /// [changes something] Put back the versions from before the last update of these skills, all in
+    /// one step, and forget the later ones. Refused, and nothing changes, if a version doesn't fit
+    /// or isn't on this computer any more. Never starts the daemon.
+    Rollback(SkillsRollbackArgs),
     /// [changes something] Take a skill out of the project's betterstudio.lock.json. Refused while
     /// another skill needs it. Never starts the daemon.
     Remove(SkillsRemoveArgs),
@@ -562,6 +575,41 @@ pub struct SkillsInstallArgs {
     /// Install the package in this folder instead. Only a person can, in a terminal.
     #[arg(long, value_name = "FOLDER")]
     pub folder: Option<PathBuf>,
+    /// Say what would change and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills update`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsUpdateArgs {
+    /// The IDs of skills that come with BetterStudio, each with a version if it isn't to be the
+    /// newest one that is through its checks: `mesh-check@1.4.0`.
+    #[arg(
+        value_name = "ID[@VERSION]",
+        required_unless_present = "folder",
+        conflicts_with = "folder"
+    )]
+    pub skills: Vec<String>,
+    /// Update a skill of your own to the package in this folder instead. Only a person can, in a
+    /// terminal.
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<PathBuf>,
+    /// Say what would change and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills rollback`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsRollbackArgs {
+    /// The skills' IDs.
+    #[arg(value_name = "ID", required = true)]
+    pub ids: Vec<String>,
     /// Say what would change and change nothing.
     #[arg(long)]
     pub dry_run: bool,

@@ -16,6 +16,9 @@ pub mod packages;
 /// In every text of a package, so a test can see that none got out.
 pub const SECRET: &str = "Zqx";
 
+pub const FACTS: &str = "knowledge/facts.md";
+pub const WORKFLOW: &str = "workflows/work.md";
+
 /// A small package, written with the fields a test gives.
 #[derive(Clone)]
 pub struct Make {
@@ -27,6 +30,9 @@ pub struct Make {
     /// Whole tables, as TOML.
     pub tables: String,
     pub body: String,
+    /// The texts of `knowledge/facts.md` and, if it has one, of `workflows/work.md`.
+    pub facts: String,
+    pub workflow: Option<String>,
 }
 
 pub fn make(id: &str, version: &str) -> Make {
@@ -37,6 +43,8 @@ pub fn make(id: &str, version: &str) -> Make {
         lists: BTreeMap::new(),
         tables: String::new(),
         body: String::new(),
+        facts: format!("{SECRET} facts\n"),
+        workflow: None,
     }
 }
 
@@ -82,8 +90,18 @@ impl Make {
         self
     }
 
+    pub fn facts(mut self, text: &str) -> Self {
+        self.facts = text.into();
+        self
+    }
+
+    pub fn workflow(mut self, text: &str) -> Self {
+        self.workflow = Some(text.into());
+        self
+    }
+
     /// Each file's path and text.
-    fn files(&self) -> [(&'static str, String); 4] {
+    fn files(&self) -> Vec<(&'static str, String)> {
         let mut toml = format!(
             "format_version = 1\nid = {:?}\nversion = {:?}\nstatus = {:?}\n",
             self.id, self.version, self.status
@@ -103,7 +121,9 @@ impl Make {
             toml += &format!("{name} = {list}\n");
         }
         toml += &self.tables;
-        for (path, kind) in [("SKILL.md", "entry"), ("knowledge/facts.md", "knowledge")] {
+        let workflow = self.workflow.as_ref().map(|_| (WORKFLOW, "workflow"));
+        let parts = [("SKILL.md", "entry"), (FACTS, "knowledge")];
+        for (path, kind) in parts.into_iter().chain(workflow) {
             toml += &format!(
                 "[[parts]]\npath = {path:?}\nkind = {kind:?}\nsummary = \"{SECRET} page.\"\n\
                  sources = []\n"
@@ -114,22 +134,23 @@ impl Make {
             page += &format!("\n## {heading}\n\n{SECRET}\n");
         }
         page += &self.body;
-        [
+        let licenses = "{\"format_version\": 1, \"sources\": []}\n";
+        let mut files = vec![
             ("skill.toml", toml),
             ("SKILL.md", page),
-            ("knowledge/facts.md", format!("{SECRET} facts\n")),
-            (
-                "licenses.json",
-                "{\"format_version\": 1, \"sources\": []}\n".into(),
-            ),
-        ]
+            (FACTS, self.facts.clone()),
+            ("licenses.json", licenses.into()),
+        ];
+        files.extend(self.workflow.clone().map(|text| (WORKFLOW, text)));
+        files
     }
 
     pub fn write(&self, folder: &Path) -> PathBuf {
         let folder = folder.join(format!("{}-{}", self.id, self.version));
-        fs::create_dir_all(folder.join("knowledge")).unwrap();
         for (path, text) in self.files() {
-            fs::write(folder.join(path), text).unwrap();
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
         }
         folder
     }
@@ -210,6 +231,41 @@ impl World {
 
     pub fn remove(&self, name: &str) -> Result<Done, OperationError> {
         self.store().remove(&id(name), false)
+    }
+
+    /// Each is an ID, or an ID and a version with an `@` between them.
+    pub fn update(&self, names: &[&str]) -> Result<Vec<Done>, OperationError> {
+        let wanted = names.iter().map(|text| match text.split_once('@') {
+            Some((name, wanted)) => (id(name), Some(version(wanted))),
+            None => (id(text), None),
+        });
+        self.store().update(&wanted.collect::<Vec<_>>(), false)
+    }
+
+    /// As a person who said yes.
+    pub fn update_folder(&self, make: &Make) -> Result<Done, OperationError> {
+        self.store().update_approved(make.package(), false)
+    }
+
+    pub fn roll_back(&self, names: &[&str]) -> Result<Vec<Done>, OperationError> {
+        let ids: Vec<_> = names.iter().map(|name| id(name)).collect();
+        self.store().roll_back(&ids, false)
+    }
+
+    pub fn version(&self, name: &str) -> String {
+        self.lock().skills[&id(name)].current.version.to_string()
+    }
+
+    pub fn changes_path(&self, name: &str) -> PathBuf {
+        let folder = self.project().join("betterstudio.overrides");
+        fs::create_dir_all(&folder).unwrap();
+        folder.join(format!("{name}.toml"))
+    }
+
+    /// Writes the project's own changes to a skill, after the two fields that every file has.
+    pub fn change(&self, name: &str, toml: &str) {
+        let text = format!("format_version = 1\nskill = {name:?}\n{toml}");
+        fs::write(self.changes_path(name), text).unwrap();
     }
 
     pub fn open(&self, name: &str) -> Result<Opened, OperationError> {

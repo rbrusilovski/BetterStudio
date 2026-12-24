@@ -1,8 +1,9 @@
 //! The skill operations (roadmap 2B, decision 0019): `skills.list` and `skills.inspect`, which only
-//! read, and `skills.install` and `skills.remove`, which change the project's lock file.
+//! read, and `skills.install`, `skills.update`, `skills.rollback` and `skills.remove`, which change
+//! the project's lock file.
 //!
-//! They are for agents too, so `skills.install` takes only skills that come with BetterStudio. A
-//! person installs any other in a terminal, after seeing what it may do
+//! They are for agents too, so `skills.install` and `skills.update` take only skills that come with
+//! BetterStudio. A person installs or updates any other in a terminal, after seeing what it may do
 //! (`betterstudio skills install --folder`), which is no operation.
 //!
 //! What a package says is given only once the package is trusted, and then as data. Nothing here
@@ -19,7 +20,9 @@ use betterstudio_protocol::{
     EvidenceKind, EvidenceResult, OperationError, ResourceId, ResourceKind, ResourceRef,
     SideEffects, Tested, Warning,
 };
-use betterstudio_skill_package::{LOCK_FILE, Package, SkillId, SkillVersion, Stage};
+use betterstudio_skill_package::{
+    LOCK_FILE, OVERRIDES_FOLDER, Overrides, Package, SkillId, SkillVersion, Stage,
+};
 use betterstudio_skill_store::{Approvals, Computer, Done, Shelf, State, Store, ToolChoice, What};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,6 +39,8 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add(SkillsList);
     registry.add(SkillsInspect);
     registry.add(SkillsInstall);
+    registry.add(SkillsUpdate);
+    registry.add(SkillsRollback);
     registry.add(SkillsRemove);
 }
 
@@ -124,6 +129,14 @@ fn skill_id(text: &str) -> Result<SkillId, OperationError> {
              <folder>`",
         )
     })
+}
+
+fn skill_version(text: Option<&str>) -> Result<Option<SkillVersion>, OperationError> {
+    let parse = |text| {
+        SkillVersion::parse(text)
+            .ok_or_else(|| invalid("`version` is three whole numbers, such as 1.4.0"))
+    };
+    text.map(parse).transpose()
 }
 
 /// How a skill is, for this project on this computer.
@@ -334,9 +347,33 @@ pub struct SkillsInspectOutput {
     pub problems: Vec<SkillProblem>,
     /// The optional things it lacks here, each as the end of a sentence about it.
     pub gaps: Vec<String>,
+    /// The project's own changes to it. Left out when it has none that can be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_changes: Option<ProjectChanges>,
     /// What the package says about itself. Left out when it isn't trusted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about: Option<AboutSkill>,
+}
+
+/// A project's own changes to a skill. They add or replace text, and never give it a tool or a need.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ProjectChanges {
+    /// Their file in the project.
+    pub file: String,
+    /// Whether they add notes to its entry page.
+    pub notes: bool,
+    /// The parts they have a text of their own for.
+    pub replaces: Vec<String>,
+}
+
+impl ProjectChanges {
+    fn of(id: &SkillId, changes: &Overrides) -> Self {
+        Self {
+            file: format!("{OVERRIDES_FOLDER}/{id}.toml"),
+            notes: changes.notes().is_some(),
+            replaces: (changes.replaced().into_iter()).map(Into::into).collect(),
+        }
+    }
 }
 
 /// What a package says about itself, in its author's words.
@@ -492,6 +529,8 @@ impl Handler for SkillsInspect {
                     state: skill.state.into(),
                     problems: skill.stops.into_iter().map(Into::into).collect(),
                     gaps: skill.gaps,
+                    project_changes: (skill.changes.as_ref())
+                        .map(|changes| ProjectChanges::of(&id, changes)),
                     about: skill.package.map(|package| about(&package, &skill.tools)),
                 });
             }
@@ -520,6 +559,7 @@ impl Handler for SkillsInspect {
                 state: SkillState::Available,
                 problems: problems.into_iter().map(Into::into).collect(),
                 gaps,
+                project_changes: None,
                 about: Some(about(package, &tools)),
             })
         })?;
@@ -575,6 +615,45 @@ pub struct SkillChangeOutput {
     pub lock_file: Option<ChangeState>,
 }
 
+/// What `skills.update` and `skills.rollback` return.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SkillVersionsOutput {
+    /// Each skill that was named.
+    pub skills: Vec<SkillVersionChange>,
+    /// How far the change to the lock file got, as in `changes`: `verified` when the file was read
+    /// back. Left out when it didn't change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_file: Option<ChangeState>,
+}
+
+/// What a change of versions did to one skill.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct SkillVersionChange {
+    /// Its ID.
+    pub id: String,
+    /// The version it has now.
+    pub version: String,
+    /// The checksum of that version.
+    pub sha256: String,
+    /// What was done, or in a dry run what would be.
+    pub result: VersionChange,
+    /// The version it had. Left out when nothing was done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+}
+
+/// What was done to a skill's version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionChange {
+    /// `updated`: it has another version, and `skills.rollback` goes back to the one it had.
+    Updated,
+    /// `rolled_back`: it has the version from before its last update again.
+    RolledBack,
+    /// `nothing`: it stays as it was.
+    Nothing,
+}
+
 /// The lock file as a resource.
 fn lock_file() -> ResourceRef {
     ResourceRef {
@@ -583,28 +662,66 @@ fn lock_file() -> ResourceRef {
     }
 }
 
-/// A change to the lock file as an operation's outcome.
-fn report(done: Done, dry_run: bool) -> Outcome<SkillChangeOutput> {
-    let sentences = done.sentences();
-    let before = done.before.as_deref().map(file_revision);
-    let after = done.after.as_deref().map(file_revision);
-    let state = if dry_run {
-        ChangeState::Planned
-    } else {
-        ChangeState::Verified
-    };
-    let output = SkillChangeOutput {
+/// The output of a change to one skill.
+fn one_skill(mut done: Vec<Done>, lock_file: Option<ChangeState>) -> SkillChangeOutput {
+    let done = done.remove(0);
+    SkillChangeOutput {
         id: done.id.to_string(),
         version: done.pin.version.to_string(),
         sha256: done.pin.sha256,
         result: match done.what {
             What::Installed => SkillChange::Installed,
             What::PutBack => SkillChange::PutBack,
-            What::Nothing => SkillChange::Nothing,
             What::Removed => SkillChange::Removed,
+            What::Nothing | What::Updated | What::RolledBack => SkillChange::Nothing,
         },
-        lock_file: (before != after).then_some(state),
+        lock_file,
+    }
+}
+
+/// The output of a change of versions.
+fn versions(done: Vec<Done>, lock_file: Option<ChangeState>) -> SkillVersionsOutput {
+    let skills = done.into_iter().map(|done| SkillVersionChange {
+        id: done.id.to_string(),
+        version: done.pin.version.to_string(),
+        sha256: done.pin.sha256,
+        result: match done.what {
+            What::Updated => VersionChange::Updated,
+            What::RolledBack => VersionChange::RolledBack,
+            _ => VersionChange::Nothing,
+        },
+        was: done.was.map(|was| was.version.to_string()),
+    });
+    SkillVersionsOutput {
+        skills: skills.collect(),
+        lock_file,
+    }
+}
+
+/// A change to the lock file as an operation's outcome. `done` has at least one skill, and all of
+/// them changed in the same step.
+fn report<T>(
+    done: Vec<Done>,
+    output: impl FnOnce(Vec<Done>, Option<ChangeState>) -> T,
+    dry_run: bool,
+) -> Outcome<T> {
+    let many = done.len() > 1;
+    let sentences = done.iter().flat_map(|one| {
+        let sentences = one.sentences().into_iter();
+        sentences.map(move |text| match many {
+            true => format!("`{}`: {text}", one.id),
+            false => text,
+        })
+    });
+    let sentences: Vec<_> = sentences.collect();
+    let before = done[0].before.as_deref().map(file_revision);
+    let after = done[0].after.as_deref().map(file_revision);
+    let state = if dry_run {
+        ChangeState::Planned
+    } else {
+        ChangeState::Verified
     };
+    let output = output(done, (before != after).then_some(state));
     let mut outcome = Outcome {
         revision_before: before.clone(),
         warnings: (sentences.into_iter())
@@ -656,10 +773,11 @@ fn report(done: Done, dry_run: bool) -> Outcome<SkillChangeOutput> {
 
 /// Runs a change to the project's skills. A lock file that something else changed right after ours
 /// was written leaves the outcome unknown; after any other error nothing changed.
-fn change(
+fn change<T>(
     ctx: &Context<'_>,
-    work: impl FnOnce(&Store<'_>) -> Result<Done, OperationError>,
-) -> Result<Outcome<SkillChangeOutput>, OperationError> {
+    output: impl FnOnce(Vec<Done>, Option<ChangeState>) -> T,
+    work: impl FnOnce(&Store<'_>) -> Result<Vec<Done>, OperationError>,
+) -> Result<Outcome<T>, OperationError> {
     if ctx.request().expected_revision.is_some() {
         return Err(invalid(
             "this operation takes no expected_revision: it always changes the lock file as it is \
@@ -667,7 +785,7 @@ fn change(
         ));
     }
     match with_store(ctx, work) {
-        Ok(done) => Ok(report(done, ctx.dry_run())),
+        Ok(done) => Ok(report(done, output, ctx.dry_run())),
         Err(err) => {
             let reason = err.details.as_ref().and_then(|d| d["reason"].as_str());
             if reason != Some(betterstudio_skill_store::UNCONFIRMED) {
@@ -712,12 +830,108 @@ impl Handler for SkillsInstall {
         input: SkillsInstallInput,
     ) -> Result<Outcome<SkillChangeOutput>, OperationError> {
         let id = skill_id(&input.id)?;
-        let version = input.version.as_deref().map(|text| {
-            SkillVersion::parse(text)
-                .ok_or_else(|| invalid("`version` is three whole numbers, such as 1.4.0"))
-        });
-        let version = version.transpose()?;
-        change(ctx, |store| store.install(&id, version, ctx.dry_run()))
+        let version = skill_version(input.version.as_deref())?;
+        change(ctx, one_skill, |store| {
+            Ok(vec![store.install(&id, version, ctx.dry_run())?])
+        })
+    }
+}
+
+/// `skills.update`: changes skills that come with BetterStudio to other versions.
+#[derive(Debug, Clone, Copy)]
+pub struct SkillsUpdate;
+
+/// What to update.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsUpdateInput {
+    /// The skills, all updated in one step. Two that need each other's new version go together.
+    pub skills: Vec<SkillToUpdate>,
+}
+
+/// One skill to update.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillToUpdate {
+    /// Its ID. Only skills that come with BetterStudio can be updated this way.
+    pub id: String,
+    /// The exact version, such as `1.4.0`, which may be an older one. Without it, the newest one
+    /// that is through its checks, if that is newer.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+impl Handler for SkillsUpdate {
+    type Input = SkillsUpdateInput;
+    type Output = SkillVersionsOutput;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "skills.update",
+            version: 1,
+            description: "Changes one or more skills that come with BetterStudio to another \
+                          version, all in one step. Keeps the version before for skills.rollback. \
+                          Refused if a skill, or the project's own changes to one, don't fit.",
+            side_effects: SideEffects::ChangesProject,
+            duration: DurationClass::Seconds,
+            cost: "Writes the lock file and a copy of each skill in .betterstudio/skills/.",
+            needs_editor: false,
+            deadline_seconds: Some(45),
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: SkillsUpdateInput,
+    ) -> Result<Outcome<SkillVersionsOutput>, OperationError> {
+        let wanted = input.skills.iter();
+        let wanted =
+            wanted.map(|one| Ok((skill_id(&one.id)?, skill_version(one.version.as_deref())?)));
+        let wanted = wanted.collect::<Result<Vec<_>, OperationError>>()?;
+        change(ctx, versions, |store| store.update(&wanted, ctx.dry_run()))
+    }
+}
+
+/// `skills.rollback`: undoes the last update of skills.
+#[derive(Debug, Clone, Copy)]
+pub struct SkillsRollback;
+
+/// What to roll back.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsRollbackInput {
+    /// The IDs of the skills, all rolled back in one step.
+    pub ids: Vec<String>,
+}
+
+impl Handler for SkillsRollback {
+    type Input = SkillsRollbackInput;
+    type Output = SkillVersionsOutput;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "skills.rollback",
+            version: 1,
+            description: "Puts back the version from before the last update of one or more skills, \
+                          all in one step, and forgets the later one. Refused if there is none, or \
+                          if a skill or the project's own changes to one don't fit.",
+            side_effects: SideEffects::ChangesProject,
+            duration: DurationClass::Seconds,
+            cost: "Writes the lock file, and a copy of each skill if it is gone.",
+            needs_editor: false,
+            deadline_seconds: Some(45),
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: SkillsRollbackInput,
+    ) -> Result<Outcome<SkillVersionsOutput>, OperationError> {
+        let ids = input.ids.iter().map(|id| skill_id(id));
+        let ids = ids.collect::<Result<Vec<_>, _>>()?;
+        change(ctx, versions, |store| store.roll_back(&ids, ctx.dry_run()))
     }
 }
 
@@ -749,7 +963,9 @@ impl Handler for SkillsRemove {
         input: SkillInput,
     ) -> Result<Outcome<SkillChangeOutput>, OperationError> {
         let id = skill_id(&input.id)?;
-        change(ctx, |store| store.remove(&id, ctx.dry_run()))
+        change(ctx, one_skill, |store| {
+            Ok(vec![store.remove(&id, ctx.dry_run())?])
+        })
     }
 }
 
@@ -822,6 +1038,8 @@ mod tests {
             ("skills.list", json!({})),
             ("skills.inspect", one.clone()),
             ("skills.install", one.clone()),
+            ("skills.update", json!({ "skills": [one] })),
+            ("skills.rollback", json!({ "ids": ["some-skill"] })),
             ("skills.remove", one),
         ] {
             let result = send(vec![file("src")], name, input);

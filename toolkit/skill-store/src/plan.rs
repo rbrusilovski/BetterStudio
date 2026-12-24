@@ -1,14 +1,15 @@
 //! How to get the skills that a skill needs into a project. **A plan only adds skills that BetterStudio
-//! comes with.** It never removes or replaces one, because a step after that may be refused, and then
+//! comes with.** Where a skill is there in the wrong version, a [`Planner::way`] also updates some, all
+//! of them in one step. Neither ever removes one, because a step after that may be refused, and then
 //! something is lost that not everyone can bring back. Each step goes through the check of the command
-//! itself before the plan is given. Without a plan, the reason is what that check says.
+//! itself before it is given. Without a plan, the reason is what that check says.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterstudio_protocol::OperationDescriptor;
 use betterstudio_skill_package::{NeededSkill, Package, SkillId, SkillVersion};
 
-use crate::fit::{self, NONE_FITS, View, fits, needs_of};
+use crate::fit::{self, Here, NONE_FITS, Refusal, View, fits, needs_of};
 use crate::shelf::Shelf;
 
 /// What to install, in order.
@@ -40,6 +41,31 @@ struct Goal<'a> {
     new: bool,
 }
 
+/// One command of a way.
+pub(crate) enum Step<'a> {
+    Install(&'a Package),
+    /// All in one step.
+    Update(Vec<&'a Package>),
+}
+
+/// The most skills that a way changes. More would be no advice.
+const MOST_CHANGED: usize = 10;
+
+/// What a way is for.
+#[derive(Default)]
+pub(crate) struct Aim<'a> {
+    /// These versions, all in one update.
+    pub update: Vec<&'a Package>,
+    /// Or this skill of the project.
+    pub skill: Option<&'a SkillId>,
+    /// What it needs and the project doesn't meet.
+    pub needs: Vec<&'a NeededSkill>,
+    /// Whether that skill comes last, in a command of its own.
+    pub last: bool,
+    /// What the project has of it until then.
+    pub before: Option<Here<'a>>,
+}
+
 /// What the project could become.
 struct Draft<'a> {
     view: View<'a>,
@@ -65,6 +91,11 @@ impl<'a> Planner<'a> {
             checked: BTreeMap::new(),
             left: MOST_WORK,
         }
+    }
+
+    /// What the project has of a skill.
+    pub fn has(&self, id: &SkillId) -> Option<Here<'a>> {
+        self.project.get(id).copied()
     }
 
     /// How to meet these needs of `id`, none of which is in the project in any version. The newest
@@ -205,6 +236,159 @@ impl<'a> Planner<'a> {
             Some(refusal) => Err(refusal.text(id, now)),
             None => Ok(()),
         }
+    }
+
+    /// How to get to versions that go together, where a skill of the project has to change. Of each
+    /// skill that is in the way, the newest version is taken that goes with those already chosen.
+    /// Nothing else is tried, so it may find no way although there is one.
+    pub fn way(&mut self, aim: &Aim<'a>) -> Result<Vec<Step<'a>>, String> {
+        if let Some(why) = &self.closed {
+            return Err(why.clone());
+        }
+        let mut draft = Draft {
+            view: self.project.clone(),
+            put: BTreeMap::new(),
+        };
+        for package in &aim.update {
+            self.put(package, &mut draft);
+        }
+        loop {
+            self.look()?;
+            let unmet = aim.needs.iter().find(|need| !fits(need, &draft.view));
+            let settled: Vec<_> = draft.put.keys().copied().chain(aim.skill).collect();
+            let refusal = match (aim.skill, unmet) {
+                (Some(id), Some(need)) => Some((id, Refusal::Need(id, need))),
+                _ => settled.iter().find_map(|id| {
+                    let refusal = fit::refusal(id, &draft.view, self.shelf, false)?;
+                    Some((*id, refusal))
+                }),
+            };
+            let Some((of, refusal)) = refusal else {
+                return self.in_steps(aim, &draft);
+            };
+            let why = refusal.text(of, &draft.view);
+            let id = match refusal {
+                Refusal::Need(_, need) => &need.id,
+                Refusal::Unfit(other, _) => other,
+                _ => return Err(why),
+            };
+            if settled.contains(&id) || draft.put.len() == MOST_CHANGED {
+                return Err(why);
+            }
+            let package = self.other_version(id, &settled, aim, &draft, why)?;
+            self.put(package, &mut draft);
+        }
+    }
+
+    fn put(&self, package: &'a Package, draft: &mut Draft<'a>) {
+        let id = &package.manifest().id;
+        let mut here = fit::here(package);
+        if let Some(now) = self.project.get(id) {
+            here.changes = now.changes;
+        }
+        draft.view.insert(id, here);
+        draft.put.insert(id, package);
+    }
+
+    /// The version of `id` to have beside the `settled` skills, or why there is none. `why` is what
+    /// to say if BetterStudio has none in the range.
+    fn other_version(
+        &mut self,
+        id: &'a SkillId,
+        settled: &[&'a SkillId],
+        aim: &Aim<'a>,
+        draft: &Draft<'a>,
+        why: String,
+    ) -> Result<&'a Package, String> {
+        let now = self.project.get(id).copied();
+        if now.is_some_and(|now| now.own) {
+            return Err(why);
+        }
+        let required = |of: &mut dyn Iterator<Item = &&'a SkillId>| -> Vec<&'a NeededSkill> {
+            let needs = of.flat_map(|of| needs_of(of, &draft.view));
+            let needs = needs.filter(|need| need.id == *id && !need.optional);
+            let wanted = aim.needs.iter().filter(|need| need.id == *id);
+            needs.chain(wanted.copied()).collect()
+        };
+        let must = fit::fitting(id, &required(&mut settled.iter()), self.shelf);
+        // Better one that the others can use too, so that fewer have to change.
+        let mut others = draft.view.keys().filter(|other| **other != id);
+        let all = fit::fitting(id, &required(&mut others), self.shelf);
+        let mut first = None;
+        for package in all.into_iter().chain(must) {
+            self.look()?;
+            let version = package.manifest().version;
+            if now.is_some_and(|now| now.version == version) {
+                continue;
+            }
+            let lacks = fit::needs(package).iter().find(|need| {
+                !need.optional && settled.contains(&&need.id) && !fits(need, &draft.view)
+            });
+            let problem = if let Some(need) = lacks {
+                Some(fit::what(id, need))
+            } else if now.is_some_and(|now| !now.changes.fit(package)) {
+                Some(format!(
+                    "the project's own changes don't fit `{id}` {version}"
+                ))
+            } else {
+                fit::at_odds(package, &draft.view).or_else(|| self.check(package))
+            };
+            match problem {
+                None => return Ok(package),
+                Some(problem) => first = first.or(Some(problem)),
+            }
+        }
+        Err(first.unwrap_or(why))
+    }
+
+    /// The draft's changes in an order in which each command would go through.
+    fn in_steps(&mut self, aim: &Aim<'a>, draft: &Draft<'a>) -> Result<Vec<Step<'a>>, String> {
+        let mut now = self.project.clone();
+        if let (Some(id), true) = (aim.skill, aim.last) {
+            match aim.before {
+                Some(here) => now.insert(id, here),
+                None => now.remove(id),
+            };
+        }
+        let packages = draft.put.values().copied();
+        let (update, install): (Vec<_>, Vec<_>) =
+            packages.partition(|package| now.contains_key(&package.manifest().id));
+        let mut left: Vec<_> = install.into_iter().map(Step::Install).collect();
+        if !update.is_empty() {
+            left.push(Step::Update(update));
+        }
+        let mut steps = Vec::new();
+        while !left.is_empty() {
+            let mut first = None;
+            let mut done = None;
+            for (at, step) in left.iter().enumerate() {
+                let packages = match step {
+                    Step::Install(package) => std::slice::from_ref(package),
+                    Step::Update(packages) => packages,
+                };
+                let ids: Vec<_> = packages.iter().map(|p| &p.manifest().id).collect();
+                let mut next = now.clone();
+                next.extend(ids.iter().map(|id| (*id, draft.view[id])));
+                let tried = ids.iter().try_for_each(|id| self.join(id, &next, false));
+                match tried {
+                    Ok(()) => {
+                        done = Some((at, next));
+                        break;
+                    }
+                    Err(why) => first = first.or(Some(why)),
+                }
+            }
+            let Some((at, next)) = done else {
+                return Err(first.unwrap_or_default());
+            };
+            steps.push(left.remove(at));
+            now = next;
+        }
+        if let (Some(id), true) = (aim.skill, aim.last) {
+            now.insert(id, draft.view[id]);
+            self.join(id, &now, false)?;
+        }
+        Ok(steps)
     }
 
     /// What the command would refuse this package for, whatever the project has.

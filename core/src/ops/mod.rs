@@ -276,7 +276,7 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 21] = [
+    const BUILTIN: [&str; 23] = [
         "asset.check",
         "asset.import",
         "daemon.operations",
@@ -290,6 +290,8 @@ mod tests {
         "skills.install",
         "skills.list",
         "skills.remove",
+        "skills.rollback",
+        "skills.update",
         "studio.probe",
         "studio.read",
         "studio.run_tests",

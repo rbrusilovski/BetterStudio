@@ -81,6 +81,7 @@ fn install(set: &mut Set, shelf: &Shelf, package: &Package) -> Result<(), Operat
         version: m.version,
         own: false,
         package: Ok(package.clone()),
+        changes: Ok(None),
     };
     assert!(set.insert(m.id.clone(), member).is_none(), "an update");
     let computer = Computer::default();
@@ -91,7 +92,29 @@ fn install(set: &mut Set, shelf: &Shelf, package: &Package) -> Result<(), Operat
     done
 }
 
-/// Does what the message says. Every command in it must work, and it is always an install.
+/// As the command does, all of them in one step.
+fn update(set: &mut Set, shelf: &Shelf, packages: &[&Package]) -> Result<(), String> {
+    let mut next = set.clone();
+    for package in packages {
+        let m = package.manifest();
+        let there = next.get_mut(&m.id).expect("an install");
+        assert_ne!(there.version, m.version, "nothing to do");
+        there.version = m.version;
+        there.package = Ok((*package).clone());
+    }
+    let view = fit::view(&next);
+    for package in packages {
+        let id = &package.manifest().id;
+        if let Some(refusal) = fit::refusal(id, &view, shelf, false) {
+            return Err(refusal.text(id, &view));
+        }
+    }
+    drop(view);
+    *set = next;
+    Ok(())
+}
+
+/// Does what the message says. Every command in it must work, and it is an install or an update.
 fn follow(set: &mut Set, shelf: &Shelf, message: &str) -> usize {
     let commands = message
         .split('`')
@@ -99,33 +122,48 @@ fn follow(set: &mut Set, shelf: &Shelf, message: &str) -> usize {
     let mut steps = 0;
     for command in commands {
         steps += 1;
-        let ["install", id, "--version", version] = command.split(' ').collect::<Vec<_>>()[2..]
-        else {
-            panic!("{message}");
+        let package = |id, version| {
+            let version = SkillVersion::parse(version).unwrap();
+            let package = shelf.version(&SkillId::parse(id).unwrap(), version);
+            package.unwrap()
         };
-        let version = SkillVersion::parse(version).unwrap();
-        let package = shelf.version(&SkillId::parse(id).unwrap(), version);
-        if let Err(err) = install(set, shelf, package.unwrap()) {
-            panic!("{command}: {}\n{message}", err.message);
+        let done = match command.split(' ').collect::<Vec<_>>()[2..] {
+            ["install", id, "--version", version] => {
+                install(set, shelf, package(id, version)).map_err(|err| err.message)
+            }
+            ["update", ref wanted @ ..] => {
+                let wanted = wanted.iter().map(|text| text.split_once('@').unwrap());
+                let wanted: Vec<_> = wanted.map(|(id, version)| package(id, version)).collect();
+                update(set, shelf, &wanted)
+            }
+            _ => panic!("{message}"),
+        };
+        if let Err(why) = done {
+            panic!("{command}: {why}\n{message}");
         }
     }
     steps
 }
 
-/// Whether installing things, in any order, gets to a project that `done` is happy with.
-fn a_way(set: &Set, shelf: &Shelf, done: &dyn Fn(&Set) -> bool) -> bool {
+/// Whether installing things in any order, with `updates` also updating one at a time, gets to a
+/// project that `done` is happy with.
+fn a_way(set: &Set, shelf: &Shelf, updates: bool, done: &dyn Fn(&Set) -> bool) -> bool {
     let key = |set: &Set| -> Vec<_> { set.iter().map(|(id, m)| (id.clone(), m.version)).collect() };
     let (mut seen, mut left) = (BTreeSet::from([key(set)]), vec![set.clone()]);
     while let Some(set) = left.pop() {
         if done(&set) {
             return true;
         }
-        for id in shelf.ids().into_iter().filter(|id| !set.contains_key(id)) {
-            for package in shelf.of(id) {
-                let mut next = set.clone();
-                if install(&mut next, shelf, package).is_ok() && seen.insert(key(&next)) {
-                    left.push(next);
-                }
+        for package in shelf.ids().into_iter().flat_map(|id| shelf.of(id)) {
+            let m = package.manifest();
+            let mut next = set.clone();
+            let went = match set.get(&m.id) {
+                None => install(&mut next, shelf, package).is_ok(),
+                Some(there) if there.version == m.version => false,
+                Some(_) => updates && update(&mut next, shelf, &[package]).is_ok(),
+            };
+            if went && seen.insert(key(&next)) {
+                left.push(next);
             }
         }
     }
@@ -137,8 +175,11 @@ fn a_way(set: &Set, shelf: &Shelf, done: &dyn Fn(&Set) -> bool) -> bool {
 struct Count {
     plans: usize,
     long: usize,
+    updates: usize,
     none: usize,
     missed: usize,
+    /// Only with an update on the way. No advice looks for all of these.
+    missed_with_updates: usize,
 }
 
 /// What is said of `package`, which can't be used beside `set` because of its own needs, must be
@@ -150,16 +191,10 @@ fn is_true(set: &Set, shelf: &Shelf, package: &Package, message: &str, count: &m
     let unmet: Vec<_> = (fit::needs(package).iter())
         .filter(|need| !need.optional && !fits(need, &view))
         .collect();
-    // An update is needed only if a released version is right, and BetterStudio's only if not.
-    let mut can = true;
-    for need in &unmet {
-        let right = !fit::fitting(&need.id, &[need], shelf).is_empty();
-        can &= right && !view.contains_key(&need.id);
-    }
-    let old = unmet
-        .iter()
-        .any(|need| fit::fitting(&need.id, &[need], shelf).is_empty());
-    if old {
+    // A newer BetterStudio is needed only if no released version is right.
+    let right = |need: &&NeededSkill| !fit::fitting(&need.id, &[need], shelf).is_empty();
+    let can = unmet.iter().copied().all(|need| right(&need));
+    if !can {
         assert!(message.contains(NONE_FITS), "{message}");
     }
     let mut after = set.clone();
@@ -174,13 +209,17 @@ fn is_true(set: &Set, shelf: &Shelf, package: &Package, message: &str, count: &m
     if steps > 0 {
         count.plans += 1;
         count.long += usize::from(steps > 1);
+        count.updates += usize::from(message.contains("skills update "));
         assert!(can && good(&after), "{message}");
     } else {
         count.none += 1;
         // Such as one that starts with a skill that nothing needs. The message only says that none
         // was found.
-        if can && a_way(set, shelf, &good) {
+        if can && a_way(set, shelf, false, &good) {
             count.missed += 1;
+        // Every fourth, because there are many more ways to look at.
+        } else if can && count.none.is_multiple_of(4) && a_way(set, shelf, true, &good) {
+            count.missed_with_updates += 1;
         }
         assert!(!can || message.contains("as things are: ") || message.contains("circle"));
     }
@@ -244,9 +283,52 @@ fn every_plan_works_and_without_one_there_is_hardly_a_way() {
     }
     // So that the numbers can't quietly become none.
     assert!(new.plans > 200 && new.long > 50, "{new:?}");
+    assert!(new.updates > 20 && there.updates > 5, "{new:?} {there:?}");
+    assert!(new.missed_with_updates < 10, "{new:?}");
     assert!(new.none > 200 && new.missed < 10, "{new:?}");
     assert!(
-        there.plans > 50 && there.none > 10 && there.missed == 0,
+        there.plans > 50 && there.none > 0 && there.missed == 0,
         "{there:?}"
+    );
+}
+
+/// An update that can't be made alone is said with what has to go with it. That works too.
+#[test]
+fn what_goes_with_an_update_works() {
+    let (mut alone, mut with, mut none) = (0, 0, 0);
+    for seed in 0..300 {
+        let mut dice = Dice(seed);
+        let shelf = shelf(&mut dice);
+        let mut set = project(&mut dice, &shelf, &mut Count::default());
+        for package in shelf.ids().into_iter().flat_map(|id| shelf.of(id)) {
+            let m = package.manifest();
+            if set
+                .get(&m.id)
+                .is_none_or(|there| there.version == m.version)
+            {
+                continue;
+            }
+            let before = set.clone();
+            if update(&mut set, &shelf, &[package]).is_ok() {
+                alone += 1;
+                continue;
+            }
+            let aim = Aim {
+                update: vec![package],
+                ..Aim::default()
+            };
+            let steps = Planner::new(&fit::view(&before), &shelf, &[], None).way(&aim);
+            let Ok(steps) = steps else {
+                none += 1;
+                continue;
+            };
+            with += 1;
+            follow(&mut set, &shelf, &fit::in_words(&steps));
+            assert_eq!(set[&m.id].version, m.version);
+        }
+    }
+    assert!(
+        alone > 100 && with > 50 && none > 50,
+        "{alone} {with} {none}"
     );
 }
