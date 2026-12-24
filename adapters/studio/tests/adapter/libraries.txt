@@ -11,6 +11,7 @@ bit-vec
 bitflags
 block-buffer
 borrow-or-share
+borsh
 bstr
 bumpalo
 bytecount
@@ -29,6 +30,8 @@ cpufeatures
 crc32fast
 crypto-common
 data-encoding
+derive_more
+derive_more-impl
 digest
 dyn-clone
 either
@@ -46,6 +49,8 @@ find-msvc-tools
 flate2
 fluent-uri
 foldhash
+full_moon
+full_moon_derive
 futures
 futures-channel
 futures-core
@@ -94,6 +99,7 @@ ordered-float
 outref
 parking_lot
 parking_lot_core
+paste
 pastey
 percent-encoding
 pin-project-lite
@@ -137,6 +143,7 @@ signal-hook-registry
 simd-adler32
 slab
 smallvec
+smol_str
 socket2
 strum
 strum_macros
@@ -163,6 +170,7 @@ unicase
 unicode-general-category
 unicode-ident
 unicode-normalization
+unicode-xid
 uuid
 uuid-simd
 vcpkg

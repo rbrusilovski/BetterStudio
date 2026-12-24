@@ -126,12 +126,15 @@ fn status_shows_the_sources_and_then_what_is_missing() {
 #[test]
 fn without_a_snapshot_every_command_says_how_to_get_one() {
     let setup = Setup::new();
+    let script = setup.repo().join("script.luau");
+    std::fs::write(&script, "print(1)").unwrap();
     for (args, exit) in [
         (&["status"][..], 1),
         (&["leaks"], 1),
         (&["lookup", "Widget"], 7),
         (&["search", "what is a widget"], 7),
         (&["read", "docs:content/en-us/whirring.md"], 7),
+        (&["check", "script.luau"], 7),
     ] {
         let output = setup.command(args).output().unwrap();
         assert_eq!(code(&output), exit, "never a clean result");
@@ -192,6 +195,58 @@ fn lookup_shows_a_person_everything_with_its_source() {
     // Nothing a name holds reaches the terminal as it is.
     let (_, text) = run(&["Wid\u{1b}[2Jget"]);
     assert!(!text.contains('\u{1b}'), "{text:?}");
+}
+
+/// The same check as the daemon's (`equivalence.rs`), as a person sees it: no daemon, no project,
+/// and nothing of the script is ever run.
+#[test]
+fn check_shows_a_person_each_finding_with_its_line_and_source() {
+    let setup = Setup::new();
+    World::new().fetch(&setup.place()).unwrap();
+    let run = |script: &[u8], more: &[&str]| {
+        std::fs::write(setup.repo().join("script.luau"), script).unwrap();
+        let args = [&["check", "script.luau"], more].concat();
+        let output = setup.command(&args).output().unwrap();
+        let text = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+        (code(&output), text)
+    };
+    let script = "\
+local widget: Widget = make()
+widget:Assemble(spindle)
+local other: Widgit = make()
+print(widget.Glossy)
+";
+    let (exit, text) = run(script.as_bytes(), &[]);
+    assert_eq!(exit, 0, "{text}");
+    for said in [
+        "3:14 mistake (made_up)\n  written: Widgit\n",
+        "Not in Roblox's reference for this build",
+        "Spelled alike: Widget",
+        "2:8 outdated (deprecated)",
+        "4:14 unsure (inheritance_unknown)",
+        "Not checked:\n  whether an object",
+        "https://github.com/Example/docs/blob/",
+        "Snapshot: Studio 0.1.2.3",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    let (exit, text) = run(script.as_bytes(), &["--from", "1"]);
+    assert!(exit == 0 && !text.contains("mistake ("), "{text}");
+    // What it couldn't read is never a clean result.
+    let (exit, text) = run(b"print(1)\nlocal = 2\n", &[]);
+    assert!(exit == 0 && text.contains("Line 2 can't be read"), "{text}");
+    assert!(!text.contains("No mistake was found"), "{text}");
+    for (wrong, why) in [
+        (&b"print(1)\n\xff"[..], "line 2 of the script isn't UTF-8"),
+        (&vec![b' '; (1 << 20) + 1], "longer than 1 MB"),
+    ] {
+        let (exit, text) = run(wrong, &[]);
+        assert!(exit == 2 && text.contains(why), "{exit} {text}");
+    }
+    for wrong in ["nowhere.luau", "."] {
+        let output = setup.command(&["check", wrong]).output().unwrap();
+        assert_eq!(code(&output), 2, "{wrong}");
+    }
 }
 
 /// The same answers as the daemon's (`equivalence.rs`), as a person sees them.

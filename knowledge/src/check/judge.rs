@@ -1,0 +1,1304 @@
+//! What each expression of a script is, and whether Roblox's reference has the names it uses.
+//!
+//! Every question about a name goes to the lookup's [`Names`]. **A false mistake is worse than an
+//! unsure**, because an agent will "fix" code that worked. So a type is only taken as known when
+//! every way to get there says the same, and a name is only a mistake when nothing the script
+//! could mean would make it right.
+//!
+//! The expressions are in one list, with their parts before them, so going through it takes no
+//! recursion. It is gone through twice: a variable can get its value further down than where a
+//! function uses it.
+
+use std::collections::HashMap;
+
+use rusqlite::OptionalExtension as _;
+
+use super::script::{Def, Kind, Node, NodeId, Operator, Script, Span, Type, Use, VarId};
+use super::{Reason, Verdict};
+use crate::error::Result;
+use crate::lookup::names::{At, Names};
+use crate::lookup::near;
+use crate::store::{Snapshot, unreadable};
+
+/// A variable that is set more often than this can be anything. It also keeps a long script with
+/// one busy variable from taking long.
+const MOST_DEFINITIONS: usize = 16;
+
+/// What a call with a class's name gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gives {
+    /// A new object of that class and no other.
+    New,
+    Service,
+    /// An object of that class or one below it.
+    AtLeast,
+    /// Something else, such as `true`.
+    Other,
+}
+
+/// The types Luau itself has. None of them is Roblox's, so the reference doesn't list them.
+const LUAU_TYPES: [&str; 39] = [
+    "any",
+    "boolean",
+    "buffer",
+    "never",
+    "nil",
+    "number",
+    "integer",
+    "string",
+    "table",
+    "thread",
+    "unknown",
+    "userdata",
+    "vector",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "idiv",
+    "mod",
+    "pow",
+    "unm",
+    "concat",
+    "len",
+    "eq",
+    "lt",
+    "le",
+    "keyof",
+    "rawkeyof",
+    "index",
+    "rawget",
+    "setmetatable",
+    "getmetatable",
+    "metatable",
+    "union",
+    "intersect",
+    "refine",
+    "singleton",
+    "and",
+    "or",
+];
+
+/// What an expression is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ty {
+    /// The text doesn't say.
+    Unknown,
+    Nil,
+    /// A number, a function and so on: nothing of Roblox's.
+    Plain,
+    /// A table the script makes. With a metatable, it can have more than what the script puts in.
+    Own {
+        metatable: bool,
+    },
+    /// A text, and which where that is known.
+    Text(Option<Span>),
+    List(Box<Ty>),
+    Object {
+        class: At,
+        /// Not of a class below it.
+        exact: bool,
+    },
+    /// What a name that isn't a member gives, if the script works at all: a child with that name.
+    /// It is at least of this class.
+    Child(At),
+    /// A value of a datatype.
+    Value(At),
+    /// A datatype or library itself.
+    Table(At),
+    /// `Enum`
+    Enums,
+    /// `Enum.Finish`
+    Enum(At),
+    /// `Enum.Finish.Matte`
+    Item,
+    /// An event.
+    Event(At),
+    Function(At),
+}
+
+/// What a finding is about, to say more of it later.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum About {
+    /// A name that isn't there.
+    Missing {
+        /// The type it was expected on.
+        on: Option<At>,
+        /// How to ask the lookup for it.
+        asked: String,
+    },
+    /// Something in the reference.
+    Entry(At),
+    /// Something the reference can't settle about this type.
+    Type(At),
+    /// Only what the script has there.
+    Itself,
+}
+
+/// Something to tell about the script.
+#[derive(Debug, Clone)]
+pub(super) struct Found {
+    pub reason: Reason,
+    pub about: About,
+    /// Where the name starts.
+    pub at: usize,
+    pub written: Span,
+}
+
+/// What became of every use of an API.
+#[derive(Debug, Default)]
+pub(super) struct Judged {
+    pub found: Vec<Found>,
+    /// How many uses could be judged.
+    pub judged: usize,
+    /// How many couldn't.
+    pub unsure: usize,
+}
+
+/// Judges `script`, whose text is `text`.
+pub(super) fn judge(
+    snapshot: &Snapshot,
+    names: &Names,
+    text: &str,
+    script: &Script,
+) -> Result<Judged> {
+    let mut judge = Judge {
+        snapshot,
+        names,
+        text,
+        script,
+        types: Vec::with_capacity(script.nodes.len()),
+        reports: false,
+        end: match script.unread.first() {
+            // Its whole line, because that is all an answer says of the place.
+            Some(place) => text[..place.at].rfind('\n').map_or(0, |end| end + 1),
+            None => text.len() + 1,
+        },
+        found: HashMap::new(),
+        judged: Judged::default(),
+        fields: HashMap::new(),
+        written_types: HashMap::new(),
+        members: HashMap::new(),
+        // With these, every global can be something else.
+        own_environment: script.nodes.iter().any(|node| {
+            matches!(node.kind, Kind::Global)
+                && ["getfenv", "setfenv"].contains(&&text[node.name.clone()])
+        }),
+        tables: Vec::new(),
+    };
+    let all = (0..names.len()).filter(|at| names.get(*at).owner == *at);
+    let all = all.filter(|at| ["datatype", "library"].contains(&judge.kind(*at)));
+    judge.tables = all.filter(|at| judge.is_a_table(*at)).collect();
+    judge.sweep(false)?;
+    judge.sweep(true)?;
+    judge.type_names()?;
+    let mut judged = judge.judged;
+    judged.found = judge.found.into_values().collect();
+    Ok(judged)
+}
+
+struct Judge<'a> {
+    snapshot: &'a Snapshot,
+    names: &'a Names,
+    text: &'a str,
+    script: &'a Script,
+    /// What each expression is, as far as this has come.
+    types: Vec<Ty>,
+    /// Whether what is found now counts.
+    reports: bool,
+    /// Where the part of the script that could be read ends.
+    end: usize,
+    /// By the expression it is about. A type's name has its place after all of them.
+    found: HashMap<NodeId, Found>,
+    judged: Judged,
+    fields: HashMap<(At, &'static str), Option<serde_json::Value>>,
+    /// What the reference's types are here.
+    written_types: HashMap<String, Ty>,
+    /// The members found, by type and name.
+    members: HashMap<(At, char, &'a str), Vec<At>>,
+    own_environment: bool,
+    /// The datatypes and libraries that a script can reach by their names.
+    tables: Vec<At>,
+}
+
+impl<'a> Judge<'a> {
+    fn sweep(&mut self, reports: bool) -> Result<()> {
+        let script = self.script;
+        let mut before = std::mem::take(&mut self.types);
+        for (id, node) in script.nodes.iter().enumerate() {
+            // From where the script can't be read on, nothing is certain enough to report.
+            self.reports = reports && node.start.max(node.name.start) < self.end;
+            let of = self.expression(id, node, &before)?;
+            self.types.push(of);
+        }
+        before.clear();
+        Ok(())
+    }
+
+    fn slice(&self, span: &Span) -> &'a str {
+        &self.text[span.clone()]
+    }
+
+    /// A type that is already known: from this time through or, for what comes later, from the
+    /// one before.
+    fn known(&self, id: NodeId, before: &[Ty]) -> Ty {
+        let of = self.types.get(id).or_else(|| before.get(id));
+        of.cloned().unwrap_or(Ty::Unknown)
+    }
+
+    fn expression(&mut self, id: NodeId, node: &'a Node, before: &[Ty]) -> Result<Ty> {
+        Ok(match &node.kind {
+            Kind::Nil => Ty::Nil,
+            Kind::Plain => Ty::Plain,
+            Kind::Text(text) => Ty::Text(text.clone()),
+            Kind::Table => Ty::Own { metatable: false },
+            Kind::Unknown => Ty::Unknown,
+            Kind::Local { var, fact } => self.local(*var, *fact, before)?,
+            Kind::Global => self.global(id, self.slice(&node.name))?,
+            Kind::Member { on, sign, usage } => {
+                let name = self.slice(&node.name);
+                self.member(id, *on, *sign, name, *usage)?
+            }
+            Kind::Element { on, key, usage } => self.element(id, *on, *key, *usage)?,
+            Kind::Call { callee, args } => self.call(id, *callee, args)?,
+            Kind::Binary {
+                operator,
+                left,
+                right,
+            } => self.binary(*operator, *left, *right)?,
+            Kind::Minus(of) => match &self.types[*of] {
+                Ty::Value(at) => Ty::Value(*at),
+                _ => Ty::Plain,
+            },
+            Kind::OneOf(all) => {
+                let all: Vec<Ty> = all.iter().map(|id| self.types[*id].clone()).collect();
+                self.one_of(all)
+            }
+            Kind::Cast(of) => self.script_type(of)?,
+        })
+    }
+
+    // What things are.
+
+    /// What fits all of these: the same, or the class above the others. `nil` counts for nothing,
+    /// because nothing can be read from it.
+    fn one_of(&self, all: Vec<Ty>) -> Ty {
+        let mut all = all.into_iter().filter(|of| *of != Ty::Nil);
+        let Some(mut one) = all.next() else {
+            return Ty::Nil;
+        };
+        for other in all {
+            one = match (one, other) {
+                (a, b) if a == b => a,
+                (Ty::Text(_), Ty::Text(_)) => Ty::Text(None),
+                (Ty::Object { class: a, .. }, Ty::Object { class: b, .. }) => {
+                    let line = |class| std::iter::once(class).chain(self.names.ancestors(class));
+                    let above: Vec<At> = line(b).collect();
+                    let Some(class) = line(a).find(|at| above.contains(at)) else {
+                        return Ty::Unknown;
+                    };
+                    Ty::Object {
+                        class,
+                        exact: false,
+                    }
+                }
+                _ => return Ty::Unknown,
+            };
+        }
+        one
+    }
+
+    fn local(&mut self, var: VarId, fact: Option<usize>, before: &[Ty]) -> Result<Ty> {
+        let script = self.script;
+        let variable = &script.vars[var];
+        let mut of = match &variable.annotation {
+            Some(of) => self.script_type(of)?,
+            None if variable.defs.len() > MOST_DEFINITIONS => Ty::Unknown,
+            None => {
+                let mut all = Vec::new();
+                for def in &variable.defs {
+                    all.push(self.definition(def, before)?);
+                    if all.last() == Some(&Ty::Unknown) {
+                        break;
+                    }
+                }
+                self.one_of(all)
+            }
+        };
+        if variable.has_metatable {
+            of = match of {
+                Ty::Own { .. } => Ty::Own { metatable: true },
+                _ => Ty::Unknown,
+            };
+        }
+        // From the outermost `IsA` to the innermost.
+        let mut classes = Vec::new();
+        let mut fact = fact;
+        while let Some(at) = fact {
+            let fact_here = &script.facts[at];
+            if !fact_here.spoiled {
+                classes.push(self.slice(&fact_here.class));
+            }
+            fact = fact_here.outer;
+        }
+        for name in classes.into_iter().rev() {
+            let Some(&class) = self.names.types(Some("class"), name).first() else {
+                return Ok(Ty::Unknown);
+            };
+            let narrowed = Ty::Object {
+                class,
+                exact: false,
+            };
+            of = match of {
+                Ty::Object { class: known, .. }
+                    if known == class || self.names.ancestors(known).contains(&class) =>
+                {
+                    of
+                }
+                Ty::Object {
+                    class: known,
+                    exact: false,
+                } if self.names.ancestors(class).contains(&known) => narrowed,
+                Ty::Unknown | Ty::Child(_) => narrowed,
+                _ => Ty::Unknown,
+            };
+        }
+        Ok(of)
+    }
+
+    fn definition(&mut self, def: &Def, before: &[Ty]) -> Result<Ty> {
+        Ok(match def {
+            Def::Nil => Ty::Nil,
+            Def::Unknown => Ty::Unknown,
+            Def::Value(id) => self.known(*id, before),
+            Def::Item(over) => match self.known(*over, before) {
+                Ty::List(of) => *of,
+                _ => Ty::Unknown,
+            },
+            Def::Itself(on) => match self.known(*on, before) {
+                Ty::Own { .. } => Ty::Own { metatable: true },
+                _ => Ty::Unknown,
+            },
+            Def::Event(event, number) => match self.known(*event, before) {
+                Ty::Event(at) => {
+                    let parameters = self.field(at, "parameters")?;
+                    let of = parameters
+                        .as_ref()
+                        .and_then(|all| all.get(number)?.get("type")?.as_str().map(String::from));
+                    of.map_or(Ty::Unknown, |of| self.written_type(&of))
+                }
+                _ => Ty::Unknown,
+            },
+        })
+    }
+
+    /// A type as the script writes it.
+    fn script_type(&mut self, of: &Type) -> Result<Ty> {
+        Ok(match of {
+            Type::Any => Ty::Unknown,
+            Type::Of(id) => self.types.get(*id).cloned().unwrap_or(Ty::Unknown),
+            Type::List(of) => Ty::List(Box::new(self.script_type(of)?)),
+            Type::Enum(name) => match self.names.types(Some("enum"), self.slice(name)).first() {
+                Some(_) => Ty::Item,
+                None => Ty::Unknown,
+            },
+            Type::Named(name) => {
+                let name = self.slice(name);
+                if self.script.own_types.contains(name) {
+                    return Ok(Ty::Unknown);
+                }
+                match name {
+                    "string" => Ty::Text(None),
+                    "nil" => Ty::Nil,
+                    "number" | "boolean" => Ty::Plain,
+                    // Only as `Enum.Finish` is an enum's name a type in a script.
+                    _ if self.names.types(Some("enum"), name).is_empty() => self.written_type(name),
+                    _ => match self.names.types(Some("class"), name).first() {
+                        Some(&class) => Ty::Object {
+                            class,
+                            exact: false,
+                        },
+                        None => (self.names.types(Some("datatype"), name).first())
+                            .map_or(Ty::Unknown, |at| Ty::Value(*at)),
+                    },
+                }
+            }
+        })
+    }
+
+    /// A type as the reference writes it, such as `Widget?` or `List<Widget>`.
+    fn written_type(&mut self, of: &str) -> Ty {
+        if let Some(known) = self.written_types.get(of) {
+            return known.clone();
+        }
+        let found = self.read_type(of);
+        self.written_types.insert(of.into(), found.clone());
+        found
+    }
+
+    fn read_type(&self, of: &str) -> Ty {
+        let of = of.trim();
+        let of = of.strip_suffix('?').unwrap_or(of);
+        let of = of.strip_suffix("| nil").unwrap_or(of).trim();
+        let inside = (of.strip_prefix("List<").or(of.strip_prefix("Array<")))
+            .and_then(|rest| rest.strip_suffix('>'))
+            .or_else(|| of.strip_prefix('{')?.strip_suffix('}'));
+        if let Some(inside) = inside {
+            let plain = |c: char| c.is_alphanumeric() || "._? ".contains(c);
+            return if inside.chars().all(plain) {
+                Ty::List(Box::new(self.read_type(inside)))
+            } else {
+                Ty::Unknown
+            };
+        }
+        match of {
+            "()" | "nil" => return Ty::Nil,
+            "string" => return Ty::Text(None),
+            "number" | "int" | "int64" | "float" | "double" | "boolean" | "bool" => {
+                return Ty::Plain;
+            }
+            "Instances" => return Ty::List(Box::new(self.read_type("Instance"))),
+            _ => {}
+        }
+        let (kind, name) = match of.split_once('.') {
+            Some(("Datatype", name)) => (Some("datatype"), name),
+            Some(("Enum", name)) => (Some("enum"), name),
+            Some(("Class", name)) => (Some("class"), name),
+            Some(_) => return Ty::Unknown,
+            None => (None, of),
+        };
+        let mut found = self.names.types(kind, name);
+        // What makes objects has the name of their class.
+        if found.iter().any(|at| self.kind(*at) == "class") {
+            found.retain(|at| self.kind(*at) != "datatype");
+        }
+        let [one] = found.as_slice() else {
+            return Ty::Unknown;
+        };
+        match self.kind(*one) {
+            "class" => Ty::Object {
+                class: *one,
+                exact: false,
+            },
+            // One enum, or all of them: not said which.
+            "datatype" if ["Enum", "Enums"].contains(&name) => Ty::Unknown,
+            "datatype" => Ty::Value(*one),
+            "enum" => Ty::Item,
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn kind(&self, at: At) -> &'a str {
+        &self.names.get(at).kind
+    }
+
+    /// A field of the engine data, where there is one.
+    fn field(&mut self, at: At, field: &'static str) -> Result<Option<serde_json::Value>> {
+        if let Some(known) = self.fields.get(&(at, field)) {
+            return Ok(known.clone());
+        }
+        let value: Option<String> = self
+            .snapshot
+            .db()
+            .query_row(
+                "SELECT value FROM engine_data WHERE symbol = ?1 AND field = ?2",
+                [&*self.names.get(at).id, field],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(unreadable)?;
+        let value = value.and_then(|json| serde_json::from_str(&json).ok());
+        self.fields.insert((at, field), value.clone());
+        Ok(value)
+    }
+
+    /// What reading this entry of the reference gives.
+    fn gives(&mut self, at: At) -> Result<Ty> {
+        Ok(match self.kind(at) {
+            "event" => Ty::Event(at),
+            "property" | "constant" => match self.field(at, "type")? {
+                Some(serde_json::Value::String(of)) => self.written_type(&of),
+                _ => Ty::Unknown,
+            },
+            "method" | "function" | "constructor" => Ty::Function(at),
+            "enum_item" => Ty::Item,
+            _ => Ty::Unknown,
+        })
+    }
+
+    /// What calling this entry of the reference gives.
+    fn returns(&mut self, at: At) -> Result<Ty> {
+        if self.kind(at) == "constructor" {
+            return Ok(Ty::Value(self.names.get(at).owner));
+        }
+        let returns = self.field(at, "returns")?;
+        let of = returns
+            .as_ref()
+            .and_then(|all| all.get(0)?.get("type")?.as_str());
+        Ok(of.map_or(Ty::Unknown, |of| self.written_type(of)))
+    }
+
+    fn binary(&mut self, operator: Operator, left: NodeId, right: NodeId) -> Result<Ty> {
+        let (left, right) = (self.types[left].clone(), self.types[right].clone());
+        Ok(match operator {
+            // Where it goes on with the left one, that is `nil` or `false`.
+            Operator::And => right,
+            Operator::Or => self.one_of(vec![left, right]),
+            Operator::Compare => Ty::Plain,
+            Operator::Join => Ty::Text(None),
+            Operator::Math(sign) => {
+                let name = |of: &Ty| match of {
+                    Ty::Value(at) => Some(&*self.names.get(*at).name),
+                    Ty::Plain => Some("number"),
+                    _ => None,
+                };
+                let (Some(a), Some(b)) = (name(&left), name(&right)) else {
+                    return Ok(Ty::Unknown);
+                };
+                if (a, b) == ("number", "number") {
+                    return Ok(Ty::Plain);
+                }
+                // The reference writes a number after the other value, but `2 * v` works too.
+                let (on, other) = if a == "number" { (b, a) } else { (a, b) };
+                if a == "number" && sign != "*" {
+                    return Ok(Ty::Unknown);
+                }
+                let types = self.names.types(Some("datatype"), on);
+                let all = types.iter().flat_map(|at| self.names.members(*at));
+                let mut fitting = all.copied().filter(|at| {
+                    self.names.short(*at) == sign
+                        && self.names.operands_of(*at) == Some((on, other))
+                });
+                match fitting.next() {
+                    Some(at) => match self.field(at, "return_type")? {
+                        Some(serde_json::Value::String(of)) => self.written_type(&of),
+                        _ => Ty::Unknown,
+                    },
+                    None => Ty::Unknown,
+                }
+            }
+        })
+    }
+
+    // Judging.
+
+    fn right(&mut self) {
+        if self.reports {
+            self.judged.judged += 1;
+        }
+    }
+
+    /// Reports something about the expression `id`, whose name or text is at `at`.
+    fn report(&mut self, id: NodeId, reason: Reason, about: About, at: usize) {
+        if !self.reports {
+            return;
+        }
+        let node = &self.script.nodes[id];
+        let end = self.closed(id).max(at);
+        let found = Found {
+            reason,
+            about,
+            at,
+            written: node.start.min(at)..end,
+        };
+        if reason.is_unsure() {
+            self.judged.unsure += 1;
+            // `a.b.c`, where nobody knows what `a.b` is: one finding is enough for both.
+            if let Kind::Member { on, .. } | Kind::Element { on, .. } = node.kind
+                && let Some(before) = self.found.get(&self.behind(on))
+                && before.reason.is_unsure()
+            {
+                let before = self
+                    .found
+                    .remove(&self.behind(on))
+                    .expect("it was there just now");
+                let both = Found {
+                    // What came first is why nobody knows what comes after.
+                    reason: before.reason,
+                    about: before.about,
+                    ..found
+                };
+                self.found.insert(id, both);
+                return;
+            }
+        } else {
+            self.judged.judged += 1;
+        }
+        self.found.insert(id, found);
+    }
+
+    /// Where an expression ends, with the bracket after its key.
+    fn closed(&self, id: NodeId) -> usize {
+        let node = &self.script.nodes[id];
+        let end = node.name.end;
+        let closes = matches!(node.kind, Kind::Element { .. }) && self.text[end..].starts_with(']');
+        end + usize::from(closes)
+    }
+
+    /// What `id` gets its value from: for a call, the function.
+    fn behind(&self, id: NodeId) -> NodeId {
+        match self.script.nodes[id].kind {
+            Kind::Call { callee, .. } => callee,
+            _ => id,
+        }
+    }
+
+    fn unsure(&mut self, id: NodeId, reason: Reason) {
+        let at = self.script.nodes[id].name.start;
+        self.report(id, reason, About::Itself, at);
+    }
+
+    /// Reports a use of something that is in the reference: it is right, or outdated.
+    fn in_reference(&mut self, id: NodeId, at_text: usize, hits: &[At]) -> Result<()> {
+        if !self.reports {
+            return Ok(());
+        }
+        let mut outdated = !hits.is_empty();
+        for hit in hits {
+            let tags = self.field(*hit, "tags")?;
+            let tags = tags.as_ref().and_then(serde_json::Value::as_array);
+            outdated &= tags.is_some_and(|tags| tags.iter().any(|tag| tag == "Deprecated"));
+        }
+        if outdated {
+            self.report(id, Reason::Deprecated, About::Entry(hits[0]), at_text);
+        } else {
+            self.right();
+        }
+        Ok(())
+    }
+
+    fn is_missing(
+        &mut self,
+        id: NodeId,
+        at_text: usize,
+        name: &str,
+        on: Option<At>,
+        asked: String,
+    ) {
+        let reason = self.missing(name);
+        self.report(id, reason, About::Missing { on, asked }, at_text);
+    }
+
+    /// Whether a name that isn't where it was looked for is somewhere else. That an enum has an
+    /// item with the same name says nothing.
+    fn missing(&self, name: &str) -> Reason {
+        let mut named = self.names.called(name).into_iter();
+        if named.any(|at| self.kind(at) != "enum_item") {
+            Reason::Misplaced
+        } else {
+            Reason::MadeUp
+        }
+    }
+
+    fn global(&mut self, id: NodeId, name: &'a str) -> Result<Ty> {
+        if self.own_environment || self.script.own_globals.contains(name) {
+            return Ok(Ty::Unknown);
+        }
+        if let Some(variable) = self.names.variable(name) {
+            if name == "Enum" {
+                return Ok(Ty::Enums);
+            }
+            let of = self.names.type_of_variable(variable).map(String::from);
+            return Ok(of.map_or(Ty::Unknown, |of| self.written_type(&of)));
+        }
+        let table = (self.names.types(Some("datatype"), name).into_iter())
+            .chain(self.names.types(Some("library"), name))
+            .find(|at| self.is_a_table(*at));
+        if let Some(table) = table {
+            return Ok(Ty::Table(table));
+        }
+        let hits: Vec<At> = (self.names.called(name).into_iter())
+            .filter(|at| self.kind(*at) == "function")
+            .filter(|at| self.kind(self.names.get(*at).owner) == "global")
+            .collect();
+        if let Some(&first) = hits.first() {
+            let start = self.script.nodes[id].name.start;
+            self.in_reference(id, start, &hits)?;
+            return Ok(Ty::Function(first));
+        }
+        self.not_set(id, name);
+        Ok(Ty::Unknown)
+    }
+
+    /// Reports the undeclared global `name`, or something reached from it.
+    fn not_set(&mut self, id: NodeId, name: &str) {
+        let at = self.script.nodes[id].name.start;
+        let about = About::Missing {
+            on: None,
+            asked: name.into(),
+        };
+        self.report(id, Reason::NotSetHere, about, at);
+    }
+
+    /// Takes back that `id` is unsure, because more is known about it now.
+    fn take_back(&mut self, id: NodeId) {
+        if self.found.remove(&id).is_some() {
+            self.judged.unsure -= 1;
+        }
+    }
+
+    /// Whether a script can reach a datatype or library by its name: it has something that
+    /// doesn't need a value of it.
+    fn is_a_table(&self, at: At) -> bool {
+        self.kind(at) == "library"
+            || (self.names.members(at).iter())
+                .any(|at| ["constructor", "function", "constant"].contains(&self.kind(*at)))
+    }
+
+    /// The members called `name` on `owner` or above it.
+    fn on(&mut self, owner: At, sign: char, name: &'a str) -> Vec<At> {
+        let names = self.names;
+        let found = self.members.entry((owner, sign, name)).or_insert_with(|| {
+            let hits = names.member(owner, sign, name);
+            hits.into_iter().map(|hit| hit.at).collect()
+        });
+        found.clone()
+    }
+
+    fn member(
+        &mut self,
+        id: NodeId,
+        on: NodeId,
+        sign: char,
+        name: &'a str,
+        usage: Use,
+    ) -> Result<Ty> {
+        let at_text = self.script.nodes[id].name.start;
+        match self.types[on].clone() {
+            Ty::Object { class, exact } => {
+                self.on_object(id, on, class, exact, (sign, name, usage))
+            }
+            Ty::Child(class) => self.on_object(id, on, class, false, (sign, name, usage)),
+            Ty::Value(datatype) | Ty::Table(datatype) => {
+                let hits = self.on(datatype, sign, name);
+                if hits.is_empty() {
+                    let word = if self.kind(datatype) == "library" {
+                        "Library"
+                    } else {
+                        "Datatype"
+                    };
+                    let owner = &self.names.get(datatype).name;
+                    let asked = format!("{word}.{owner}{sign}{name}");
+                    self.is_missing(id, at_text, name, Some(datatype), asked);
+                    return Ok(Ty::Unknown);
+                }
+                self.is_there(id, sign, usage, hits)
+            }
+            Ty::Event(_) => match self.datatype("RBXScriptSignal") {
+                Some(signal) => {
+                    let hits = self.on(signal, sign, name);
+                    if hits.is_empty() {
+                        let asked = format!("Datatype.RBXScriptSignal{sign}{name}");
+                        self.is_missing(id, at_text, name, Some(signal), asked);
+                        return Ok(Ty::Unknown);
+                    }
+                    self.is_there(id, sign, usage, hits)
+                }
+                None => {
+                    self.unsure(id, Reason::UnknownType);
+                    Ok(Ty::Unknown)
+                }
+            },
+            Ty::Text(_) if sign == ':' => {
+                let library = self.names.types(Some("library"), "string");
+                let Some(&library) = library.first() else {
+                    self.unsure(id, Reason::UnknownType);
+                    return Ok(Ty::Unknown);
+                };
+                let hits = self.on(library, '.', name);
+                if hits.is_empty() {
+                    let asked = format!("Library.string.{name}");
+                    self.is_missing(id, at_text, name, Some(library), asked);
+                    return Ok(Ty::Unknown);
+                }
+                self.in_reference(id, at_text, &hits)?;
+                Ok(Ty::Function(hits[0]))
+            }
+            Ty::Enums => {
+                if let Some(&of) = self.names.types(Some("enum"), name).first() {
+                    self.in_reference(id, at_text, &[of])?;
+                    return Ok(Ty::Enum(of));
+                }
+                self.on_datatype_or(
+                    id,
+                    "Enums",
+                    (sign, name, usage),
+                    (None, format!("Enum.{name}")),
+                )
+            }
+            Ty::Enum(of) => {
+                let items = self.names.members(of).iter().copied();
+                let items: Vec<At> = items.filter(|at| self.names.short(*at) == name).collect();
+                if sign == '.' && !items.is_empty() {
+                    self.in_reference(id, at_text, &items)?;
+                    return Ok(Ty::Item);
+                }
+                let asked = format!("Enum.{}.{name}", self.names.get(of).name);
+                self.on_datatype_or(id, "Enum", (sign, name, usage), (Some(of), asked))
+            }
+            Ty::Item => {
+                let asked = format!("Datatype.EnumItem{sign}{name}");
+                let item = self.datatype("EnumItem");
+                self.on_datatype_or(id, "EnumItem", (sign, name, usage), (item, asked))
+            }
+            // The script's own table: nothing of Roblox's.
+            Ty::Own { metatable: false } | Ty::List(_) => Ok(Ty::Unknown),
+            Ty::Own { metatable: true } if self.script.own_fields.contains(name) => Ok(Ty::Unknown),
+            _ => self.on_unknown(id, on, name),
+        }
+    }
+
+    fn datatype(&self, name: &str) -> Option<At> {
+        self.names.types(Some("datatype"), name).first().copied()
+    }
+
+    /// A member of a datatype that the reference may not have; then the name is missing.
+    fn on_datatype_or(
+        &mut self,
+        id: NodeId,
+        datatype: &str,
+        (sign, name, usage): (char, &'a str, Use),
+        (on, asked): (Option<At>, String),
+    ) -> Result<Ty> {
+        let hits = (self.datatype(datatype)).map_or(Vec::new(), |at| self.on(at, sign, name));
+        if hits.is_empty() {
+            let at_text = self.script.nodes[id].name.start;
+            self.is_missing(id, at_text, name, on, asked);
+            return Ok(Ty::Unknown);
+        }
+        self.is_there(id, sign, usage, hits)
+    }
+
+    /// A member of something nobody knows.
+    fn on_unknown(&mut self, id: NodeId, on: NodeId, name: &str) -> Result<Ty> {
+        if !self.reports {
+            return Ok(Ty::Unknown);
+        }
+        // `Enum.Finsh.Matte`: the first name is wrong, and that says it all.
+        let before = self.found.get(&self.behind(on));
+        if before.is_some_and(|before| before.reason.verdict() == Verdict::Mistake) {
+            return Ok(Ty::Unknown);
+        }
+        let base = &self.script.nodes[on];
+        let undeclared = matches!(base.kind, Kind::Global)
+            && !self.own_environment
+            && !self.script.own_globals.contains(self.slice(&base.name));
+        // `_G` and `shared` are in the reference; what is in them isn't.
+        if undeclared && self.names.variable(self.slice(&base.name)).is_none() {
+            let written = self.slice(&base.name);
+            let class = self.names.types(Some("class"), written);
+            if let (Some(_), "new") = (class.first(), name) {
+                self.take_back(on);
+                let asked = format!("{written}.new");
+                let at = base.name.start;
+                let on = class.first().copied();
+                self.report(id, Reason::Misplaced, About::Missing { on, asked }, at);
+                return Ok(Ty::Unknown);
+            }
+            // `Vectr.new`: nothing sets it, and one letter further there is a table that has this.
+            let tables = self.tables.iter();
+            let tables = tables.map(|at| (&*self.names.get(*at).name, *at));
+            let close = near::closest(written, tables);
+            let has = |at: At| {
+                self.names
+                    .members(at)
+                    .iter()
+                    .any(|at| self.names.short(*at) == name)
+            };
+            if class.is_empty() && close.iter().any(|(_, at)| has(*at)) {
+                self.take_back(on);
+                let at = base.name.start;
+                let about = About::Missing {
+                    on: None,
+                    asked: written.into(),
+                };
+                self.report(on, Reason::MadeUp, about, at);
+                return Ok(Ty::Unknown);
+            }
+            self.not_set(id, written);
+            return Ok(Ty::Unknown);
+        }
+        self.unsure(id, Reason::UnknownType);
+        Ok(Ty::Unknown)
+    }
+
+    fn on_object(
+        &mut self,
+        id: NodeId,
+        on: NodeId,
+        class: At,
+        exact: bool,
+        (sign, name, usage): (char, &'a str, Use),
+    ) -> Result<Ty> {
+        let at_text = self.script.nodes[id].name.start;
+        let hits = self.on(class, sign, name);
+        if !hits.is_empty() {
+            return self.is_there(id, sign, usage, hits);
+        }
+        if sign == '.'
+            && usage == Use::Read
+            && let Some(service) = self.names.service_of(class, name)
+        {
+            self.in_reference(id, at_text, &[service])?;
+            return Ok(Ty::Object {
+                class: service,
+                exact: true,
+            });
+        }
+        if !self.names.has_engine_data() || self.names.lacks_a_parent(class) {
+            self.report(id, Reason::InheritanceUnknown, About::Type(class), at_text);
+            return Ok(Ty::Unknown);
+        }
+        let asked = format!("Class.{}{sign}{name}", self.names.get(class).name);
+        let below = |at: &At| {
+            let owner = self.names.get(*at).owner;
+            owner != *at && self.names.ancestors(owner).contains(&class)
+        };
+        if !exact && self.names.called(name).iter().any(below) {
+            let on = Some(class);
+            self.report(
+                id,
+                Reason::MaybeSubclass,
+                About::Missing { on, asked },
+                at_text,
+            );
+            return Ok(Ty::Unknown);
+        }
+        // An object can have a child with any name, and that is what the name gives then.
+        // Everything from the class with this method on can be one.
+        let mut line = std::iter::once(class).chain(self.names.ancestors(class));
+        let child = line.rfind(|at| self.names.has(*at, "FindFirstChild"));
+        if sign == '.'
+            && usage == Use::Read
+            && let Some(child) = child
+        {
+            let on = Some(class);
+            self.report(
+                id,
+                Reason::MaybeChild,
+                About::Missing { on, asked },
+                at_text,
+            );
+            return Ok(Ty::Child(child));
+        }
+        // `part.Tuched:Connect(…)`: a child has no `Connect`, so `Tuched` was meant as an event.
+        if matches!(self.types[on], Ty::Child(_))
+            && let Kind::Member { on: owner, .. } = self.script.nodes[on].kind
+            && let Some(signal) = self.datatype("RBXScriptSignal")
+            && !self.on(signal, sign, name).is_empty()
+        {
+            if self.reports {
+                self.judged.unsure -= 1;
+                let event = self.slice(&self.script.nodes[on].name);
+                let start = self.script.nodes[on].name.start;
+                let class = match self.types[owner] {
+                    Ty::Object { class, .. } => class,
+                    _ => class,
+                };
+                let asked = format!("Class.{}.{event}", self.names.get(class).name);
+                self.is_missing(on, start, event, Some(class), asked);
+                self.right();
+            }
+            return Ok(Ty::Unknown);
+        }
+        self.is_missing(id, at_text, name, Some(class), asked);
+        Ok(Ty::Unknown)
+    }
+
+    /// A member that is there. What it gives, and whether it is used as what it is.
+    fn is_there(&mut self, id: NodeId, sign: char, usage: Use, hits: Vec<At>) -> Result<Ty> {
+        let at_text = self.script.nodes[id].name.start;
+        let first = hits[0];
+        if sign == ':' && self.names.sign(first) != Some(':') {
+            let function = ["function", "constructor"].contains(&self.kind(first));
+            let reason = if function {
+                Reason::WrongSign
+            } else {
+                Reason::NotAMethod
+            };
+            self.report(id, reason, About::Entry(first), at_text);
+            return self.gives(first);
+        }
+        // Whether `.` is right for a method depends on what it is called with.
+        if sign == '.' && usage == Use::Called && self.names.sign(first) == Some(':') {
+            return Ok(Ty::Function(first));
+        }
+        self.in_reference(id, at_text, &hits)?;
+        // `Changed` can be an event and a property. Then nobody can say which is meant.
+        let mut all = Vec::new();
+        for hit in hits {
+            all.push(self.gives(hit)?);
+        }
+        let first = all.swap_remove(0);
+        let same = all.iter().all(|other| match (&first, other) {
+            (Ty::Function(_), Ty::Function(_)) => true,
+            (a, b) => a == b,
+        });
+        Ok(if same { first } else { Ty::Unknown })
+    }
+
+    fn element(&mut self, id: NodeId, on: NodeId, key: NodeId, usage: Use) -> Result<Ty> {
+        let key_type = self.types[key].clone();
+        let text = match &key_type {
+            Ty::Text(Some(text)) => Some(self.slice(text)),
+            _ => None,
+        };
+        match (self.types[on].clone(), text) {
+            (Ty::List(of), _) => Ok(*of),
+            (Ty::Own { metatable: false }, _) => Ok(Ty::Unknown),
+            (_, Some(name)) => self.member(id, on, '.', name, usage),
+            (
+                Ty::Object { .. }
+                | Ty::Child(_)
+                | Ty::Table(_)
+                | Ty::Value(_)
+                | Ty::Enums
+                | Ty::Enum(_)
+                | Ty::Item
+                | Ty::Event(_),
+                _,
+            ) => {
+                self.unsure(id, Reason::BuiltName);
+                Ok(Ty::Unknown)
+            }
+            // A number or a variable is how a script goes through its own list.
+            _ if matches!(key_type, Ty::Text(None)) => {
+                self.unsure(id, Reason::BuiltName);
+                Ok(Ty::Unknown)
+            }
+            _ => Ok(Ty::Unknown),
+        }
+    }
+
+    fn call(&mut self, id: NodeId, callee: NodeId, args: &[NodeId]) -> Result<Ty> {
+        let Ty::Function(function) = self.types[callee] else {
+            return Ok(Ty::Unknown);
+        };
+        let mut args = args;
+        let node = &self.script.nodes[callee];
+        if let Kind::Member { sign: '.', .. } = node.kind
+            && self.names.sign(function) == Some(':')
+        {
+            let start = node.name.start;
+            match self.is_on_itself(function, args.first()) {
+                Some(true) => self.in_reference(callee, start, &[function])?,
+                Some(false) => {
+                    self.report(callee, Reason::WrongSign, About::Entry(function), start);
+                }
+                None => {
+                    self.report(
+                        callee,
+                        Reason::MaybeWrongSign,
+                        About::Entry(function),
+                        start,
+                    );
+                }
+            }
+            args = args.get(1..).unwrap_or_default();
+        }
+        let name = &self.names.get(function).name;
+        // What these give depends on more than the reference says.
+        if name == "setmetatable" || name == "require" {
+            return Ok(Ty::Unknown);
+        }
+        match self.takes_a_class(function)? {
+            Some(gives) => self.class_named(id, callee, function, args.first(), gives),
+            None => self.returns(function),
+        }
+    }
+
+    /// Whether a method that is called with `.` gets what it is called on: `part.Destroy(part)` is
+    /// right, `part.Destroy()` and `part.Destroy("x")` can't be.
+    fn is_on_itself(&self, method: At, first: Option<&NodeId>) -> Option<bool> {
+        let of_class = self.kind(self.names.get(method).owner) == "class";
+        match first.map_or(&Ty::Nil, |first| &self.types[*first]) {
+            Ty::Unknown | Ty::Own { metatable: true } => None,
+            Ty::Object { .. } | Ty::Child(_) => Some(of_class),
+            Ty::Value(_) | Ty::Enums | Ty::Enum(_) | Ty::Item | Ty::Event(_) => Some(!of_class),
+            _ => Some(false),
+        }
+    }
+
+    /// Whether the first argument of `function` is a class's name, and what a call gives then.
+    fn takes_a_class(&mut self, function: At) -> Result<Option<Gives>> {
+        let owner = self.names.get(function).owner;
+        // What makes objects has the name of their class, so this one takes the class to make.
+        if self.kind(function) == "constructor"
+            && !self
+                .names
+                .types(Some("class"), &self.names.get(owner).name)
+                .is_empty()
+        {
+            return Ok(Some(Gives::New));
+        }
+        let parameters = self.field(function, "parameters")?;
+        let first = parameters.as_ref().and_then(|all| all.get(0));
+        let text = |field| first.and_then(|first| first.get(field)?.as_str());
+        let says_class =
+            text("name").is_some_and(|name| name.to_lowercase().ends_with("classname"));
+        if !says_class || text("type") != Some("string") {
+            return Ok(None);
+        }
+        if self.kind(owner) == "class" && self.names.is_provider(owner) {
+            return Ok(Some(Gives::Service));
+        }
+        Ok(Some(match self.returns(function)? {
+            Ty::Object { .. } => Gives::AtLeast,
+            _ => Gives::Other,
+        }))
+    }
+
+    /// A call with a class's name, such as `Instance.new("Widget")`.
+    fn class_named(
+        &mut self,
+        id: NodeId,
+        callee: NodeId,
+        function: At,
+        arg: Option<&NodeId>,
+        gives: Gives,
+    ) -> Result<Ty> {
+        let owner = self.names.get(function).owner;
+        // Some object, where nobody can say which.
+        let some = match gives {
+            Gives::New => match self.names.types(Some("class"), &self.names.get(owner).name)[..] {
+                [class, ..] => Ty::Object {
+                    class,
+                    exact: false,
+                },
+                [] => Ty::Unknown,
+            },
+            _ => self.returns(function)?,
+        };
+        let Some(&arg) = arg else {
+            return Ok(some);
+        };
+        let Ty::Text(Some(text)) = self.types[arg].clone() else {
+            self.report_class(id, callee, arg, Reason::BuiltName, None);
+            return Ok(some);
+        };
+        let name = self.slice(&text);
+        let Some(&class) = self.names.types(Some("class"), name).first() else {
+            let about = About::Missing {
+                on: None,
+                asked: format!("Class.{name}"),
+            };
+            self.report_class(id, callee, arg, self.missing(name), Some(about));
+            return Ok(some);
+        };
+        if gives == Gives::Service && !self.names.is_service(class) {
+            let about = About::Entry(class);
+            self.report_class(id, callee, arg, Reason::NotAService, Some(about));
+            return Ok(some);
+        }
+        let start = self.class_at(callee, arg).start;
+        self.in_reference(id, start, &[class])?;
+        Ok(match gives {
+            Gives::Other => some,
+            Gives::New | Gives::Service => Ty::Object { class, exact: true },
+            Gives::AtLeast => Ty::Object {
+                class,
+                exact: false,
+            },
+        })
+    }
+
+    /// Where the class's name is: in the call or, when a variable has it, the call itself.
+    fn class_at(&self, callee: NodeId, arg: NodeId) -> Span {
+        let node = &self.script.nodes[arg];
+        if node.name.is_empty() {
+            self.script.nodes[callee].name.clone()
+        } else {
+            node.name.clone()
+        }
+    }
+
+    fn report_class(
+        &mut self,
+        id: NodeId,
+        callee: NodeId,
+        arg: NodeId,
+        reason: Reason,
+        about: Option<About>,
+    ) {
+        let name = self.class_at(callee, arg);
+        let start = self.script.nodes[callee].start;
+        let closes = self.text[name.end..].starts_with(')');
+        let written = start.min(name.start)..name.end + usize::from(closes);
+        self.report(id, reason, about.unwrap_or(About::Itself), name.start);
+        if self.reports
+            && let Some(found) = self.found.get_mut(&id)
+        {
+            found.written = written;
+        }
+    }
+
+    // Types the script names.
+
+    fn type_names(&mut self) -> Result<()> {
+        let script = self.script;
+        for (number, of) in script.type_names.iter().enumerate() {
+            if of.name.start >= self.end {
+                continue;
+            }
+            let name = self.slice(&of.name);
+            let id = script.nodes.len() + number;
+            let found = |reason, about| Found {
+                reason,
+                about,
+                at: of.name.start,
+                written: of.name.clone(),
+            };
+            if of.of_enum {
+                match self.names.types(Some("enum"), name).first() {
+                    Some(&at) if self.is_deprecated(at)? => {
+                        self.found
+                            .insert(id, found(Reason::Deprecated, About::Entry(at)));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let about = About::Missing {
+                            on: None,
+                            asked: format!("Enum.{name}"),
+                        };
+                        self.found.insert(id, found(Reason::MadeUp, about));
+                    }
+                }
+                self.judged.judged += 1;
+                continue;
+            }
+            if script.own_types.contains(name) || LUAU_TYPES.contains(&name) {
+                continue;
+            }
+            let types = self.names.types(None, name);
+            let usable = |at: &&At| ["class", "datatype"].contains(&self.kind(**at));
+            match types.iter().find(usable) {
+                Some(&at) if self.is_deprecated(at)? => {
+                    self.found
+                        .insert(id, found(Reason::Deprecated, About::Entry(at)));
+                }
+                Some(_) => {}
+                None => {
+                    let about = About::Missing {
+                        on: None,
+                        asked: name.to_string(),
+                    };
+                    // An enum's name is only a type with `Enum.` in front.
+                    let reason = if types.is_empty() {
+                        Reason::MadeUp
+                    } else {
+                        Reason::Misplaced
+                    };
+                    self.found.insert(id, found(reason, about));
+                }
+            }
+            self.judged.judged += 1;
+        }
+        Ok(())
+    }
+
+    fn is_deprecated(&mut self, at: At) -> Result<bool> {
+        let tags = self.field(at, "tags")?;
+        let tags = tags.as_ref().and_then(serde_json::Value::as_array);
+        Ok(tags.is_some_and(|tags| tags.iter().any(|tag| tag == "Deprecated")))
+    }
+}

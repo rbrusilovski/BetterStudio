@@ -1,6 +1,7 @@
 //! `knowledge.lookup`, `knowledge.search` and `knowledge.read` (roadmap 2D): what Roblox's engine
 //! reference says about an exact name, what the accepted sources and our own findings say about a
 //! plain question, and a page of those sources, all from this computer's snapshot.
+//! `knowledge.check` (roadmap 2F): which uses of Roblox's API in a script are mistakes by it.
 //!
 //! **They only read.** The snapshot comes from `betterstudio knowledge fetch`, which a person runs
 //! in a terminal: nothing here may reach the internet (decision 0006 rule 8), so without a
@@ -9,6 +10,7 @@
 
 use std::sync::Arc;
 
+use betterstudio_knowledge::check::{self, Checked, Input};
 use betterstudio_knowledge::error::Error;
 use betterstudio_knowledge::lookup::{Lookup, Query, Reader, Refused};
 use betterstudio_knowledge::place::Place;
@@ -20,7 +22,7 @@ use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 
 /// Adds the `knowledge.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
-    // One for all three: it holds what was checked and indexed.
+    // One for all of them: it holds what was checked and indexed.
     let reader = Arc::new(Reader::default());
     registry.add(KnowledgeLookup {
         reader: Arc::clone(&reader),
@@ -28,7 +30,10 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(KnowledgeSearch {
         reader: Arc::clone(&reader),
     });
-    registry.add(KnowledgeRead { reader });
+    registry.add(KnowledgeRead {
+        reader: Arc::clone(&reader),
+    });
+    registry.add(KnowledgeCheck { reader });
 }
 
 /// `knowledge.lookup`: names in Roblox's engine reference.
@@ -125,23 +130,70 @@ impl Handler for KnowledgeRead {
     }
 }
 
+/// `knowledge.check`: the uses of Roblox's API in one script.
+#[derive(Debug)]
+struct KnowledgeCheck {
+    reader: Arc<Reader>,
+}
+
+impl Handler for KnowledgeCheck {
+    type Input = Input;
+    type Output = Checked;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "knowledge.check",
+            version: 1,
+            description: "Finds made-up, misplaced and outdated Roblox names in one Luau script, \
+                          without running it. Give its path in the project or its text. A finding \
+                          is a mistake, outdated or unsure: unsure means that the text can't \
+                          settle it, so don't change the script for that alone. No finding \
+                          doesn't show that the script works.",
+            side_effects: SideEffects::ReadOnly,
+            duration: DurationClass::Instant,
+            cost: "Reads this computer's copy of the reference, never the internet.",
+            needs_editor: false,
+            deadline_seconds: Some(30),
+        }
+    }
+
+    fn run(&self, ctx: &Context<'_>, input: Input) -> Result<Outcome<Checked>, OperationError> {
+        let script = match (input.path, input.text) {
+            (Some(path), None) => {
+                let path = ctx.resolve_path(&path)?;
+                check::read(path.path()).map_err(refuse)?
+            }
+            (None, Some(text)) => text,
+            _ => {
+                return Err(refuse(Refused::Query(
+                    "give either the script's `path` or its `text`".into(),
+                )));
+            }
+        };
+        let from = input.from.unwrap_or(0) as usize;
+        from_place(|place| self.reader.check(place, &script, from))
+    }
+}
+
 /// Answers from this computer's snapshot, or says why that can't be done.
 fn from_place<T>(
     read: impl FnOnce(&Place) -> Result<T, Refused>,
 ) -> Result<Outcome<T>, OperationError> {
     let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
-    read(&place)
-        .map(Outcome::output)
-        .map_err(|refused| match refused {
-            Refused::Query(message) => OperationError {
-                code: ErrorCode::InvalidRequest,
-                message,
-                resource: None,
-                details: Some(json!({ "reason": "bad_query" })),
-                retriable: false,
-            },
-            Refused::Snapshot(err) => unavailable(&err),
-        })
+    read(&place).map(Outcome::output).map_err(refuse)
+}
+
+fn refuse(refused: Refused) -> OperationError {
+    match refused {
+        Refused::Query(message) => OperationError {
+            code: ErrorCode::InvalidRequest,
+            message,
+            resource: None,
+            details: Some(json!({ "reason": "bad_query" })),
+            retriable: false,
+        },
+        Refused::Snapshot(err) => unavailable(&err),
+    }
 }
 
 /// There is no snapshot to answer from. An agent gets no guess, and no path of this computer.
@@ -210,6 +262,6 @@ mod tests {
         }
         used.sort();
         used.dedup();
-        assert_eq!(used, ["error", "lookup", "place", "search"]);
+        assert_eq!(used, ["check", "error", "lookup", "place", "search"]);
     }
 }

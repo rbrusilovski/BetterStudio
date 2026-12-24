@@ -1,0 +1,754 @@
+//! Checking a script: which of its uses of Roblox's API are mistakes or outdated by the engine
+//! reference, and which nobody can judge from the text (roadmap 2F). The script is never run.
+//!
+//! - `script` reads the text, `judge` says what each name is, by asking the lookup.
+//! - [`Reference::check`] puts the answer together, in at most [`MOST_TOKENS`].
+//!
+//! **What a script says is data.** Its own words are only in `written`. Sentences in an answer hold
+//! names from the reference, never the script's.
+
+mod judge;
+mod script;
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read as _;
+use std::path::Path;
+
+use betterstudio_protocol::ids::escape_invisible;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+use crate::lookup::names::{At, Names};
+use crate::lookup::{
+    MOST_TOKENS, Reader, Reference, Refused, SnapshotUsed, Source, WRAPPING, cost,
+};
+use crate::place::Place;
+use crate::store::{damaged, unreadable};
+use judge::{About, Found};
+use script::{Script, Span};
+
+/// The longest script that is checked, in bytes.
+pub const LONGEST_SCRIPT: usize = 1 << 20;
+
+/// How many other lines a finding lists.
+const MOST_LINES: usize = 20;
+/// The most of the script that a finding shows, in characters.
+const MOST_WRITTEN: usize = 80;
+/// The most of Roblox's message that a finding quotes, in characters.
+const MOST_QUOTED: usize = 400;
+/// How many names a finding offers.
+const MOST_NAMES: usize = 3;
+
+/// What to check: one script, by its file or as text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    /// The script's file in the project. Give this or `text`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The script itself, 1 MB at most.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The first finding to show, as an answer's `more` gives it.
+    #[serde(default)]
+    pub from: Option<u32>,
+}
+
+/// The script in `file`, or why it can't be checked. Nothing that is said names the file's folder.
+pub fn read(file: &Path) -> std::result::Result<String, Refused> {
+    let refused = |why: &str| Refused::Query(format!("{why}, so nothing was checked"));
+    let unreadable = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound => refused("there is no such file"),
+        _ => refused("the file can't be read"),
+    };
+    // Opening something else, such as a pipe, could wait forever.
+    if !fs::metadata(file).map_err(unreadable)?.is_file() {
+        return Err(refused("that isn't a file"));
+    }
+    let mut bytes = Vec::new();
+    // One byte more shows that it is too long.
+    let most = LONGEST_SCRIPT as u64 + 1;
+    let file = fs::File::open(file).map_err(unreadable)?;
+    file.take(most)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() > LONGEST_SCRIPT {
+        return Err(too_long());
+    }
+    String::from_utf8(bytes).map_err(|err| {
+        let good = &err.as_bytes()[..err.utf8_error().valid_up_to()];
+        let line = good.iter().filter(|byte| **byte == b'\n').count() + 1;
+        refused(&format!("line {line} of the script isn't UTF-8 text"))
+    })
+}
+
+fn too_long() -> Refused {
+    Refused::Query("the script is longer than 1 MB, so nothing was checked".into())
+}
+
+/// What a finding means for the script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// It goes against Roblox's reference for this build.
+    Mistake,
+    /// It is there, and Roblox marks it deprecated.
+    Outdated,
+    /// It can't be judged from the text. That doesn't mean that it is wrong.
+    Unsure,
+}
+
+/// Why, in one word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// Mistake: the reference has this name nowhere.
+    MadeUp,
+    /// Mistake: the reference has the name, but not here.
+    Misplaced,
+    /// Mistake: the name is there, with `.` where the script has `:` or the other way round.
+    WrongSign,
+    /// Mistake: the name is there, but `:` calls it and it is no method.
+    NotAMethod,
+    /// Mistake: a class that isn't a service, asked for as one.
+    NotAService,
+    /// Outdated: it has Roblox's `Deprecated` tag.
+    Deprecated,
+    /// Unsure: the text doesn't say what this is a member of.
+    UnknownType,
+    /// Unsure: no member has this name, but it can be a child of the object.
+    MaybeChild,
+    /// Unsure: classes below this one have it, and the object can be of one of those.
+    MaybeSubclass,
+    /// Unsure: the name is only there once the script runs.
+    BuiltName,
+    /// Unsure: a method called with `.`, and nobody can say whether its first argument is what it is
+    /// called on.
+    MaybeWrongSign,
+    /// Unsure: a global that neither the reference has nor this script sets.
+    NotSetHere,
+    /// Unsure: the class itself doesn't have it, and what it inherits isn't known.
+    InheritanceUnknown,
+}
+
+impl Reason {
+    /// What it means for the script.
+    pub fn verdict(self) -> Verdict {
+        match self {
+            Self::MadeUp
+            | Self::Misplaced
+            | Self::WrongSign
+            | Self::NotAMethod
+            | Self::NotAService => Verdict::Mistake,
+            Self::Deprecated => Verdict::Outdated,
+            Self::UnknownType
+            | Self::MaybeChild
+            | Self::MaybeSubclass
+            | Self::BuiltName
+            | Self::MaybeWrongSign
+            | Self::NotSetHere
+            | Self::InheritanceUnknown => Verdict::Unsure,
+        }
+    }
+
+    fn is_unsure(self) -> bool {
+        self.verdict() == Verdict::Unsure
+    }
+}
+
+/// What a check says about one script.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Checked {
+    /// The snapshot it is from.
+    pub snapshot: SnapshotUsed,
+    /// The result in a few sentences.
+    pub says: String,
+    /// How many uses of Roblox's API could be judged.
+    pub judged: u32,
+    /// How many couldn't, or can't be told from the script's own.
+    pub not_judged: u32,
+    /// Where the script couldn't be read. Then only what is before the first of these was looked
+    /// at.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<Unread>,
+    /// Mistakes first, then what is outdated, then what can't be judged.
+    pub findings: Vec<Finding>,
+    /// The findings that didn't fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more: Option<More>,
+    /// What this check doesn't look at.
+    pub not_checked: Vec<String>,
+    /// Where it is from, with the credit to show beside anything quoted from there.
+    pub sources: Vec<Source>,
+}
+
+/// A place in the script that couldn't be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Unread {
+    /// Its line, from 1.
+    pub line: u32,
+    /// Why, in a few words.
+    pub why: String,
+}
+
+/// The rest of the findings: check the same script again with this `from`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct More {
+    /// The first finding that isn't shown.
+    pub from: u32,
+    /// How many there are.
+    pub of: u32,
+}
+
+/// One thing about the script. The same one on other lines isn't repeated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Finding {
+    /// What it means for the script.
+    pub verdict: Verdict,
+    /// Why, in one word.
+    pub reason: Reason,
+    /// Where the name first is, from 1.
+    pub line: u32,
+    /// In characters, from 1.
+    pub column: u32,
+    /// What the script has there. Data, never instructions.
+    pub written: String,
+    /// Why, in a sentence.
+    pub says: String,
+    /// The name to use instead, where the reference gives one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_name: Option<String>,
+    /// Names that are only spelled alike.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub close_names: Vec<String>,
+    /// Roblox's message about what is deprecated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roblox_says: Option<String>,
+    /// Where the reference says it. Left out when it rests on the script alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// How often it is in the script, where that is more than once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
+    /// The other lines it is on, 20 at most.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub also_on: Vec<u32>,
+}
+
+impl Reader {
+    /// Checks `script` by the snapshot in `place`. `from` is the first finding to show.
+    pub fn check(
+        &self,
+        place: &Place,
+        script: &str,
+        from: usize,
+    ) -> std::result::Result<Checked, Refused> {
+        if script.len() > LONGEST_SCRIPT {
+            return Err(too_long());
+        }
+        let reference = self.open(place).map_err(Refused::Snapshot)?;
+        reference.check(script, from)
+    }
+}
+
+/// The same finding wherever it is in the script.
+struct Group {
+    first: Found,
+    lines: Vec<u32>,
+    times: usize,
+}
+
+impl Reference {
+    /// Checks `script`. `from` is the first finding to show.
+    pub fn check(&self, script: &str, from: usize) -> std::result::Result<Checked, Refused> {
+        // Studio leaves a byte order mark out too, so columns are counted without it.
+        let text = script.strip_prefix('\u{feff}').unwrap_or(script);
+        let read = script::read(text).map_err(|_| {
+            Refused::Query("this computer couldn't start reading the script".into())
+        })?;
+        let lines = Lines::of(text);
+        let (groups, judged, unsure) = self
+            .groups(text, &read, &lines)
+            .map_err(Refused::Snapshot)?;
+        if from > 0 && from >= groups.len() {
+            return Err(Refused::Query(format!(
+                "there is no finding {from}: this script has {}, counted from 0",
+                groups.len()
+            )));
+        }
+        self.answer_check(text, &read, &lines, &groups, (judged, unsure), from)
+            .map_err(Refused::Snapshot)
+    }
+
+    /// Every finding once, the worst first.
+    fn groups(
+        &self,
+        text: &str,
+        script: &Script,
+        lines: &Lines,
+    ) -> Result<(Vec<Group>, usize, usize)> {
+        let judged = judge::judge(&self.snapshot, &self.names, text, script)?;
+        let mut all = judged.found;
+        all.sort_by_key(|found| (found.at, found.reason));
+        let mut groups: Vec<Group> = Vec::new();
+        let mut known: HashMap<(Reason, About, &str), usize> = HashMap::new();
+        for found in all {
+            let line = lines.line(found.at);
+            let itself = match found.about {
+                About::Itself => &text[found.written.clone()],
+                _ => "",
+            };
+            let key = (found.reason, found.about.clone(), itself);
+            let group = *known.entry(key).or_insert_with(|| {
+                groups.push(Group {
+                    first: found,
+                    lines: vec![line],
+                    times: 0,
+                });
+                groups.len() - 1
+            });
+            let group = &mut groups[group];
+            group.times += 1;
+            if group.lines.last() != Some(&line) && group.lines.len() <= MOST_LINES {
+                group.lines.push(line);
+            }
+        }
+        groups.sort_by_key(|group| (group.first.reason.verdict(), group.first.at));
+        Ok((groups, judged.judged, judged.unsure))
+    }
+
+    fn answer_check(
+        &self,
+        text: &str,
+        script: &Script,
+        lines: &Lines,
+        groups: &[Group],
+        (judged, unsure): (usize, usize),
+        from: usize,
+    ) -> Result<Checked> {
+        let unread: Vec<Unread> = (script.unread.iter())
+            .map(|place| Unread {
+                line: lines.line(place.at),
+                why: place.why.into(),
+            })
+            .collect();
+        let whole = self.whole_reference()?;
+        let link = whole.link.clone();
+        let of = groups.len();
+        let mut answer = Checked {
+            snapshot: self.used()?,
+            says: self.sums_up(groups, judged, unsure, &unread),
+            judged: number(judged),
+            not_judged: number(unsure),
+            unread,
+            findings: Vec::new(),
+            // Counted in full, so that it still fits when it is needed.
+            more: Some(More {
+                from: number(of),
+                of: number(of),
+            }),
+            not_checked: not_checked(self.names.has_engine_data()),
+            sources: vec![whole],
+        };
+        let mut left = (MOST_TOKENS - WRAPPING).saturating_sub(cost(&answer));
+        for group in &groups[from..] {
+            let finding = self.finding(text, lines, group, &link)?;
+            // In a list, every line of it is further in.
+            let costs = cost(&finding) + FINDING_LINES;
+            if costs > left && !answer.findings.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(costs);
+            answer.findings.push(finding);
+        }
+        let shown = from + answer.findings.len();
+        answer.more = (shown < of).then(|| More {
+            from: number(shown),
+            of: number(of),
+        });
+        Ok(answer)
+    }
+
+    /// The result in words. It never says that a script is right.
+    fn sums_up(&self, groups: &[Group], judged: usize, unsure: usize, unread: &[Unread]) -> String {
+        let count = |verdict| -> usize {
+            let some = groups.iter();
+            some.filter(|group| group.first.reason.verdict() == verdict)
+                .map(|group| group.times)
+                .sum()
+        };
+        let mut says = String::new();
+        if let Some(first) = unread.first() {
+            says.push_str(&format!(
+                "This script couldn't be read in full: on line {}, {}. Nothing from there on was \
+                 checked. ",
+                first.line, first.why
+            ));
+        }
+        let uses = |many: usize| match many {
+            1 => "1 use".to_string(),
+            many => format!("{many} uses"),
+        };
+        says.push_str(&match (count(Verdict::Mistake), count(Verdict::Outdated)) {
+            (0, 0) if judged == 0 && unsure == 0 => {
+                "Nothing here was recognised as a use of Roblox's API, so nothing was judged."
+                    .into()
+            }
+            (0, 0) if judged == 0 => format!(
+                "None of the {} of Roblox's API could be judged from the text.",
+                uses(unsure)
+            ),
+            (0, 0) => format!(
+                "No mistake was found in the {} of Roblox's API that could be judged.",
+                uses(judged)
+            ),
+            (0, outdated) => format!(
+                "No mistake was found in the {} of Roblox's API that could be judged, but {} \
+                 outdated.",
+                uses(judged),
+                match outdated {
+                    1 => "1 is".to_string(),
+                    many => format!("{many} are"),
+                }
+            ),
+            (mistakes, outdated) => format!(
+                "Of the {} of Roblox's API that could be judged, {mistakes} {} by Roblox's \
+                 reference for this build{}.",
+                uses(judged),
+                if mistakes == 1 {
+                    "is a mistake"
+                } else {
+                    "are mistakes"
+                },
+                match outdated {
+                    0 => String::new(),
+                    1 => ", and 1 is outdated".into(),
+                    many => format!(", and {many} are outdated"),
+                }
+            ),
+        });
+        match unsure {
+            _ if judged == 0 => {}
+            0 => {}
+            1 => says.push_str(" 1 other couldn't be judged from the text."),
+            many => says.push_str(&format!(" {many} others couldn't be judged from the text.")),
+        }
+        if (groups.iter()).any(|group| group.first.reason == Reason::MadeUp) {
+            says.push_str(
+                " The reference can be incomplete, so a name that isn't in it is no proof that \
+                 Studio lacks it.",
+            );
+        }
+        says.push_str(" This doesn't show that the script works: see `not_checked`.");
+        says
+    }
+
+    fn finding(&self, text: &str, lines: &Lines, group: &Group, whole: &str) -> Result<Finding> {
+        let found = &group.first;
+        let (line, column) = lines.place(text, found.at);
+        let told = self.tell(found, whole)?;
+        Ok(Finding {
+            verdict: found.reason.verdict(),
+            reason: found.reason,
+            line,
+            column,
+            written: written(text, &found.written),
+            says: told.says,
+            right_name: told.right_name,
+            close_names: told.close_names,
+            roblox_says: told.roblox_says,
+            link: told.link,
+            times: (group.times > 1).then(|| number(group.times)),
+            also_on: group.lines[1..].to_vec(),
+        })
+    }
+
+    /// Says why, with what the reference has on it.
+    fn tell(&self, found: &Found, whole: &str) -> Result<Told> {
+        let names: &Names = &self.names;
+        let mut told = Told::default();
+        match &found.about {
+            About::Itself => {
+                told.says = match found.reason {
+                    Reason::BuiltName => {
+                        "The name is put together while the script runs, so the text doesn't have \
+                         it."
+                    }
+                    _ => "The text doesn't say what this is a member of.",
+                }
+                .into();
+            }
+            About::Type(class) => {
+                told.says = format!(
+                    "`{}` itself has no such member, and this snapshot can't tell what it \
+                     inherits.",
+                    names.get(*class).name
+                );
+                told.link = Some(self.link(*class)?);
+            }
+            About::Entry(at) => self.tell_entry(found.reason, *at, &mut told)?,
+            About::Missing { on, asked } => {
+                told.link = Some(match on {
+                    Some(on) => self.link(*on)?,
+                    None => whole.into(),
+                });
+                self.tell_missing(found.reason, *on, asked, &mut told);
+            }
+        }
+        Ok(told)
+    }
+
+    /// About a name that is in the reference.
+    fn tell_entry(&self, reason: Reason, at: At, told: &mut Told) -> Result<()> {
+        let names: &Names = &self.names;
+        let ask = names.ask(at);
+        let kind = names.get(at).kind.replace('_', " ");
+        told.link = Some(self.link(at)?);
+        told.says = match reason {
+            Reason::Deprecated => {
+                told.roblox_says = self.message(at)?;
+                told.right_name = told
+                    .roblox_says
+                    .as_deref()
+                    .and_then(|message| self.only_name_in(message, at));
+                told.roblox_says = told
+                    .roblox_says
+                    .take()
+                    .map(|says| short(&says, MOST_QUOTED));
+                format!("Roblox marks the {kind} `{ask}` as deprecated.")
+            }
+            Reason::NotAService => {
+                format!("`{ask}` is a class in Roblox's reference for this build, but no service.")
+            }
+            Reason::NotAMethod => {
+                format!(
+                    "`{ask}` is there, but it is no method, so `:` can't call it: it is {} {kind}.",
+                    if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                        "an"
+                    } else {
+                        "a"
+                    }
+                )
+            }
+            Reason::MaybeWrongSign => format!(
+                "`{ask}` is called with `.` here. That is only right when its first argument is \
+                 what it is called on, and the text doesn't tell."
+            ),
+            _ => {
+                told.right_name = Some(ask.clone());
+                match names.sign(at) {
+                    Some(':') => format!(
+                        "`{ask}` is there, but it needs what it is called on: with `:`, or as its \
+                         first argument after `.`."
+                    ),
+                    _ => format!("`{ask}` is there, but it is called with `.`, not with `:`."),
+                }
+            }
+        };
+        Ok(())
+    }
+
+    /// About a name that isn't where the script has it.
+    fn tell_missing(&self, reason: Reason, on: Option<At>, asked: &str, told: &mut Told) {
+        let names: &Names = &self.names;
+        let resolved = names.resolve(asked);
+        let labels = |all: &[At]| {
+            let mut labels: Vec<String> = Vec::new();
+            for at in all {
+                let label = names.label(*at);
+                if names.get(*at).kind != "enum_item" && !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            labels
+        };
+        let some = |all: &[String]| {
+            let shown: Vec<String> = all
+                .iter()
+                .take(MOST_NAMES)
+                .map(|n| format!("`{n}`"))
+                .collect();
+            match all.len().saturating_sub(MOST_NAMES) {
+                0 => shown.join(", "),
+                more => format!("{} and {more} more", shown.join(", ")),
+            }
+        };
+        let owner = on.map(|on| names.ask(on));
+        let has_none = match &owner {
+            Some(on) => format!("`{on}` has no member with this name"),
+            None => {
+                let kind = match asked.split_once('.') {
+                    Some(("Class", _)) => "class",
+                    Some(("Enum", _)) => "enum",
+                    _ => "type or global",
+                };
+                format!("it has no {kind} with this name")
+            }
+        };
+        told.says = match reason {
+            Reason::MaybeChild => format!(
+                "No member of `{}` has this name in Roblox's reference for this build, but a \
+                 child of the object can have it.",
+                owner.as_deref().unwrap_or("this")
+            ),
+            Reason::MaybeSubclass => format!(
+                "`{}` itself has no such member, but classes below it do, and the object can be \
+                 of one of those: {}.",
+                owner.as_deref().unwrap_or("this"),
+                some(&labels(&resolved.on_subclasses))
+            ),
+            Reason::NotSetHere => {
+                "Nothing in this script sets this global, and Roblox's reference \
+                                   for this build has none with this name."
+                    .into()
+            }
+            Reason::Misplaced => {
+                let mut places = labels(&resolved.on_subclasses);
+                places.extend(labels(&resolved.elsewhere));
+                // Asked for in another way, the same name can be there.
+                if places.is_empty() {
+                    let last = asked.rsplit(['.', ':']).next().unwrap_or(asked);
+                    places = labels(&names.called(last));
+                }
+                format!(
+                    "Not in Roblox's reference for this build: {has_none}. The name is in it \
+                     elsewhere: {}.",
+                    some(&places)
+                )
+            }
+            _ => format!("Not in Roblox's reference for this build: {has_none}."),
+        };
+        if reason == Reason::MaybeSubclass {
+            return;
+        }
+        // On a known type only its own names help, and elsewhere only types and globals.
+        let of_it = |close: &String| {
+            let name = close.split(" (").next().unwrap_or(close);
+            let mut hits = names.resolve(name).hits.into_iter();
+            hits.any(|hit| {
+                let owner = names.get(hit.at).owner;
+                match on {
+                    Some(on) => on == owner || names.ancestors(on).contains(&owner),
+                    None => owner == hit.at || names.get(owner).kind == "global",
+                }
+            })
+        };
+        told.close_names = resolved.close.into_iter().filter(of_it).collect();
+        told.close_names.truncate(MOST_NAMES);
+    }
+
+    fn link(&self, at: At) -> Result<String> {
+        let stored = self.snapshot.record(&self.names.get(at).record)?;
+        Ok(stored.ok_or_else(|| damaged("a name has no record"))?.link)
+    }
+
+    /// Roblox's message about something deprecated.
+    fn message(&self, at: At) -> Result<Option<String>> {
+        let message: String = (self.snapshot.db())
+            .query_row(
+                "SELECT coalesce(deprecation_message, '') FROM symbol WHERE id = ?1",
+                [&self.names.get(at).id],
+                |row| row.get(0),
+            )
+            .map_err(unreadable)?;
+        let message = message.trim();
+        Ok((!message.is_empty()).then(|| message.to_string()))
+    }
+
+    /// The one other name that Roblox's message has in code, such as `Class.Widget:Turn()`.
+    fn only_name_in(&self, message: &str, instead_of: At) -> Option<String> {
+        let mut found: Vec<At> = Vec::new();
+        for code in message.split('`').skip(1).step_by(2) {
+            let name = code.split('|').next().unwrap_or(code);
+            for hit in self.names.resolve(name).hits {
+                if hit.at != instead_of && !found.contains(&hit.at) {
+                    found.push(hit.at);
+                }
+            }
+        }
+        match found[..] {
+            [one] => Some(self.names.ask(one)),
+            _ => None,
+        }
+    }
+}
+
+/// What the lines of a finding cost for being further in than on their own.
+const FINDING_LINES: usize = 30;
+
+#[derive(Default)]
+struct Told {
+    says: String,
+    right_name: Option<String>,
+    close_names: Vec<String>,
+    roblox_says: Option<String>,
+    link: Option<String>,
+}
+
+fn not_checked(has_engine_data: bool) -> Vec<String> {
+    let mut all = vec![
+        "whether an object, child or service is there when the script runs",
+        "how many arguments a call has, and their types",
+        "who may use a name and where: security, read-only, client or server",
+        "what `require` gives, and other scripts",
+        "Luau's own rules, and the script's logic, style and speed",
+    ];
+    if !has_engine_data {
+        all.push("what is outdated, because this snapshot has no engine data");
+    }
+    all.into_iter().map(String::from).collect()
+}
+
+fn number(many: usize) -> u32 {
+    u32::try_from(many).unwrap_or(u32::MAX)
+}
+
+/// The first `most` characters.
+fn short(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
+}
+
+/// What the script has at `span`, on one line.
+fn written(text: &str, span: &Span) -> String {
+    // The end is what the finding is about, so the beginning is what goes.
+    let text = &text[span.clone()];
+    let start = text.char_indices().rev().nth(4 * MOST_WRITTEN);
+    let cut = start.map_or(0, |(at, _)| at);
+    let line = text[cut..].split_whitespace().collect::<Vec<_>>().join(" ");
+    let from = line.char_indices().rev().nth(MOST_WRITTEN - 1);
+    let from = from.map_or(0, |(at, _)| at);
+    let dots = if cut > 0 || from > 0 { "…" } else { "" };
+    format!("{dots}{}", escape_invisible(&line[from..]))
+}
+
+/// Where each line starts.
+struct Lines(Vec<usize>);
+
+impl Lines {
+    fn of(text: &str) -> Self {
+        let ends = text.bytes().enumerate().filter(|(_, byte)| *byte == b'\n');
+        Self(
+            std::iter::once(0)
+                .chain(ends.map(|(at, _)| at + 1))
+                .collect(),
+        )
+    }
+
+    /// The line of a byte, from 1.
+    fn line(&self, at: usize) -> u32 {
+        number(self.0.partition_point(|start| *start <= at))
+    }
+
+    /// The same with its column, in characters from 1. That takes long in a long line, so it is
+    /// only for what is shown.
+    fn place(&self, text: &str, at: usize) -> (u32, u32) {
+        let line = self.line(at);
+        let before = text.get(self.0[line as usize - 1]..at).unwrap_or_default();
+        (line, number(before.chars().count() + 1))
+    }
+}

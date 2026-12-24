@@ -13,6 +13,9 @@ betterstudio-protocol = { path = "../sdk/protocol" }
 betterstudio-skill-package = { path = "../toolkit/skill-package" }
 # Reads the gzip around GitHub's source archives. Pure Rust (miniz_oxide). MIT OR Apache-2.0.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Reads a Luau script for `check`, without running it. Rust only, and it stops at deep nesting by
+# itself. It doesn't build without `serde`. Used as published, never changed. MPL-2.0.
+full_moon = { version = "3.2", default-features = false, features = ["luau", "serde"] }
 # The snapshot is one SQLite file (spec §16): the same pinned crate the evidence store uses.
 rusqlite.workspace = true
 # The schemas of `lookup`'s input and answer, which the core's registry generates.

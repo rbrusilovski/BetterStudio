@@ -4,11 +4,11 @@
 
 **The repository is public and the copy isn't.** Nothing fetched, and nothing built from it, may be committed, put in a pull request, printed by a test or saved as evidence. What may be public is our own words, links, short credited samples and our own findings. From the engine data (row 3b: types, signatures, security and so on), nothing.
 
-This crate builds and reads the copy, called the snapshot, looks exact API names up in it, and finds passages for plain questions, beside what BetterStudio measured in Studio itself.
+This crate builds and reads the copy, called the snapshot, looks exact API names up in it, finds passages for plain questions, beside what BetterStudio measured in Studio itself, and checks a script's Roblox names.
 
 ## Commands
 
-A person runs these in a terminal. Agents have `lookup`, `search` and `read` too, as `knowledge.lookup` and so on. No daemon operation or MCP tool starts a download.
+A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `check` too, as `knowledge.lookup` and so on. No daemon operation or MCP tool starts a download.
 
 | Command | What it does |
 |---|---|
@@ -19,6 +19,7 @@ A person runs these in a terminal. Agents have `lookup`, `search` and `read` too
 | `betterstudio knowledge lookup <name>...` | Says what Roblox's reference has on up to 20 exact names |
 | `betterstudio knowledge search "<question>"` | Finds what the sources and our own findings say about a plain question |
 | `betterstudio knowledge read <page>` | Reads a page that a search found |
+| `betterstudio knowledge check <file>` | Finds made-up, misplaced and outdated Roblox names in a script, without running it |
 | `betterstudio knowledge leaks` | Looks for copies in every file of the repository you are in, as staged and as on disk |
 | `betterstudio knowledge leaks --since origin/main` | Looks only in your work: each commit and its message, what is staged, what isn't yet, and new files |
 | `betterstudio knowledge leaks <path>...` or `-` | Looks in files, folders or standard input |
@@ -73,6 +74,40 @@ A person runs these in a terminal. Agents have `lookup`, `search` and `read` too
 ### Adding a finding or a disagreement
 
 Both are in [`findings.json`](src/search/findings.json), which is public. So use our own words, and nothing from row 3b (no type, signature, security level, tag or parent). A finding needs the exact Studio build, the system, the date, what it applies to, and a record in this repository that shows the test. A finding's `about` is what a question finds it by, so write it in the words people use for the subject. A disagreement names at least two sides. For a page, that is its id (the source's `file` in an answer), the heading (empty for what stands before the first), what it says there, and `sha256` of the text under that heading. Where a lot stands under it, `names` is a name that the right part has. For an entry of the reference, the page is its file's id and the heading is the entry's name. The test `listed_disagreements_are_about_the_pinned_pages` shows whether it is right, also after moving the pinned commits: then read a changed page again before you put in its new fingerprint.
+
+## Checking a script
+
+`betterstudio knowledge check <file>` and `knowledge.check` give the same answer ([`src/check.rs`](src/check.rs)). The operation takes the script's `path` in the project or its `text`, 1 MB at most. Everything above about snapshots, damage and refusals holds here too. It keeps no list of Roblox's API of its own: it asks the lookup.
+
+**It reads the script and never runs it.** It follows what each name is, as far as the text says so: globals, `Enum`, constructors, new objects by class, services, declared types, and what properties and calls give. The first of these that the text doesn't settle makes the rest `unsure`.
+
+| `verdict` | `reason` | Means |
+|---|---|---|
+| `mistake` | `made_up` | Roblox's reference for this build has the name nowhere. That is no proof that Studio lacks it: a new or beta API can be missing there. |
+| | `misplaced` | The reference has the name, but not there. `says` tells where. |
+| | `wrong_sign` | A method called with `.` and without what it is called on, or a function called with `:`. |
+| | `not_a_method` | `:` calls it, and it is a property, an event or the like. |
+| | `not_a_service` | A class that isn't a service, asked for as one. |
+| `outdated` | `deprecated` | It has Roblox's `Deprecated` tag. A message alone doesn't count. Roblox's own message, when there is one, is in `roblox_says`. |
+| `unsure` | `unknown_type` | The text doesn't say what this is a member of. |
+| | `maybe_child` | No member has this name, but a child of the object can have it. |
+| | `maybe_subclass` | Classes below this one have it, and the object can be one of those. |
+| | `built_name` | The name is put together while the script runs. |
+| | `maybe_wrong_sign` | A method called with `.`, and its first argument may or may not be what it is called on. |
+| | `not_set_here` | A global that neither the reference has nor the script sets. |
+| | `inheritance_unknown` | Only after `remove-engine-data`: the class itself doesn't have it, and what it inherits isn't known. |
+
+- **`unsure` isn't a fault.** It says that nobody can tell from the text. Don't change a script for that alone.
+- **No mistake found doesn't mean that the script is right.** Every answer says how many uses were judged and how many weren't (`judged`, `not_judged`), and `not_checked` lists what this never looks at: what is there at run time, arguments, who may use a name and where, `require`, and the script's logic.
+- **A script it can't read in full is never called clean.** `unread` has the line, and only what stands before it was checked. Luau's own parser isn't used, so a very new piece of syntax can end up here. So does code nested more than 64 deep.
+- **The same finding on other lines is there once**, with `times` and `also_on` (20 lines at most). Mistakes come first. An answer has at most 6,000 tokens, and `more` has the `from` that gets the rest.
+- **`right_name` is only there when the reference itself gives it.** `close_names` are only spelled alike.
+- **Without engine data** nothing is called outdated, and members of an object that its own page doesn't have are `unsure`.
+- **What it misses:** old spellings that Studio still takes and the reference leaves out, such as methods in lower case, are called `made_up`. A misspelled member of the script's own tables is nobody's API, so nothing is said about it.
+
+On the 1,818 Luau samples in the accepted sources, 64% of the uses can be judged. The 79 mistakes it finds there were all read. Each is about a name that the pinned reference really doesn't have: beta APIs, one renamed enum item, one property, and types that the sample uses without declaring them.
+
+Reading the text is a library's work ([full_moon](https://github.com/Kampfkarren/full-moon), MPL-2.0). Broken text can make it give up with a panic. It runs on a thread of its own, where that is caught and the script is called unread, and nesting is limited so that the stack can't run out. So a script can't stop the daemon.
 
 ## Before you commit or publish
 
