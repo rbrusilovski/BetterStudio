@@ -183,7 +183,8 @@ pub fn parse_version(said: &[u8]) -> Option<Version> {
 
 /// One run of a script in Blender: a private folder that holds the script, what it is asked, the
 /// files it is to read and what it found. The folder goes when this is dropped, with anything Blender left in it.
-/// It stays if a Blender that a file has taken over made it one that can't be deleted.
+/// It stays if a Blender that a file has taken over, and that was in no sandbox, made it one that can't be
+/// deleted.
 #[derive(Debug)]
 pub struct Script {
     folder: TempDir,
@@ -213,7 +214,12 @@ pub fn private_folder() -> io::Result<TempDir> {
     let mut folder = tempfile::Builder::new();
     folder.prefix("betterstudio-");
     #[cfg(unix)]
-    folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    {
+        folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        // Its real place. On macOS the way there goes through a link, which the sandbox doesn't show.
+        folder.tempdir_in(fs::canonicalize(std::env::temp_dir())?)
+    }
+    #[cfg(windows)]
     folder.tempdir()
 }
 

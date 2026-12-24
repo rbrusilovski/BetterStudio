@@ -5,6 +5,9 @@ name: Blender
 # files or puts a sandbox around it changes. Free: the repo is public.
 
 on:
+  # TEMPORARY: to try this branch out before its pull request.
+  push:
+    branches: [claude/project-thread-mwnmav]
   pull_request:
     paths:
       - .github/workflows/blender.yml
@@ -95,7 +98,14 @@ jobs:
       - name: Build the tests
         run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
 
+      - name: TEMPORARY what ci.yml would run of this
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p betterstudio-toolkit --locked --no-fail-fast
+          cargo test -p betterstudio-cli --locked --test tools mesh_inspect
+
       - name: mesh.inspect
+        if: ${{ !cancelled() }}
         run: |
           failed=0
           while read -r program; do

@@ -80,7 +80,7 @@ const NOT_IN_RUST: [&str; 12] = [
 
 /// Where the workspace's code starts a program, at how many places, and what for: a program could
 /// upload too.
-const STARTS_PROGRAMS: [(&str, usize, &str); 15] = [
+const STARTS_PROGRAMS: [(&str, usize, &str); 16] = [
     ("adapters/filesystem/src/git.rs", 1, "Git"),
     (
         "adapters/studio/src/connection/mod.rs",
@@ -127,9 +127,14 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 15] = [
         "the person's Blender: for its version, and with SCRIPTS",
     ),
     (
+        "toolkit/src/blender/sandbox/macos.rs",
+        1,
+        "macOS's own `sandbox-exec`, which becomes the person's Blender: see [`IN_THE_SANDBOX`]",
+    ),
+    (
         "toolkit/src/process/unix.rs",
-        5,
-        "a shell that ends a tool's program in time, and its tests' `sleep`",
+        6,
+        "a shell that ends a tool's program in time, and its tests' `sleep` and `perl`",
     ),
     (
         "verification/src/store.rs",
@@ -256,6 +261,20 @@ const BLENDER_OPTIONS: [&str; 7] = [
     "--python",
     "--python-exit-code",
     "--version",
+];
+
+/// All that macOS's sandbox lets Blender do, line by line. Nothing here reaches the web or a service of
+/// macOS, or starts a second program: no `network`, `mach-lookup` or `process-fork`.
+const IN_THE_SANDBOX: [&str; 9] = [
+    "process-exec",
+    "process-info*",
+    "file-read* file-map-executable",
+    "file-read* file-write-create file-write-data file-write-unlink",
+    "file-read*",
+    "file-read-metadata",
+    "file-read*",
+    "file-write-data",
+    "sysctl-read",
 ];
 
 /// Every library the workspace is built from, its tests included. One that isn't on the list has to
@@ -720,6 +739,23 @@ fn the_scripts_in_blender_only_measure() {
         .filter(|text| text.starts_with("--"))
         .collect();
     assert_eq!(told, BLENDER_OPTIONS.into(), "look at what a new one does");
+}
+
+#[test]
+fn macos_sandbox_lets_blender_do_only_what_was_looked_at() {
+    let path = crate_dir().join("../../toolkit/src/blender/sandbox/macos.sb");
+    let text = std::fs::read_to_string(path).unwrap();
+    let code: Vec<&str> = text.lines().map(|l| l.split(';').next().unwrap()).collect();
+    let code = code.join("\n");
+    assert!(code.trim().starts_with("(version 1)\n(deny default)"));
+    let mut allowed: Vec<String> = (code.split("(allow").skip(1))
+        .map(|rule| rule.split(['(', ')']).next().unwrap())
+        .map(|what| what.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    // The one thing that isn't Blender's own: the graphics driver.
+    assert_eq!(allowed.pop().unwrap(), "iokit-open-user-client");
+    assert_eq!(allowed, IN_THE_SANDBOX, "look at what a new one lets out");
+    assert!(!code.contains("import"), "it takes in another profile");
 }
 
 /// Outside Studio, uploading takes a web request. The program has no library for one, no address of

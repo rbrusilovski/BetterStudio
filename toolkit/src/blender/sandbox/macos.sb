@@ -1,5 +1,6 @@
-; What Blender may do in the trial of stage 2I. All else is refused, and each line here is needed: without
-; it Blender 5.2.5 didn't start on macOS 26.7, unless it says otherwise.
+; What Blender may do on macOS (decision 0020). All else is refused. Each line here is needed: without it
+; Blender 5.2.5 didn't start on macOS 26.7, unless it says otherwise. A new one needs a trial that shows the
+; same, and a look at what else it lets out.
 ; PROGRAM: Blender itself. APP: its app. RUN: this run's private folder. Real paths, no links.
 (version 1)
 (deny default)
@@ -19,24 +20,21 @@
 ; can't ask about any part.
 (deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "IOPlatformUUID"))
 
-; Read its own app and macOS's libraries. Read and write its run's folder.
+; Read its own app and macOS's libraries.
 (allow file-read* file-map-executable
     (subpath (param "APP"))
     (subpath "/System/Library")
     (subpath "/usr/lib"))
-(allow file-read* file-write* (subpath (param "RUN")))
+; Read its run's folder, and make, change and delete what is in there. Not who may open it and not macOS's
+; marks that keep a file from being deleted, so that BetterStudio can always delete it all afterwards.
+(allow file-read* file-write-create file-write-data file-write-unlink (subpath (param "RUN")))
 
 ; Every program opens "/" when it starts. This shows the names in it, and nothing below it.
 (allow file-read* (literal "/"))
 
 ; Follow the paths to the two folders above. This shows that the folders on the way are there, not what is in
-; them. /var is a link, and without it Blender doesn't find its script. /tmp is one too, for a Mac whose
-; temporary folder is there. Without the folders above RUN, Blender runs but tries to use /tmp instead.
-(allow file-read-metadata
-    (literal "/var")
-    (literal "/tmp")
-    (path-ancestors (param "RUN"))
-    (path-ancestors (param "APP")))
+; them. Without the folders above RUN, Blender runs but tries to use /tmp instead.
+(allow file-read-metadata (path-ancestors (param "RUN")) (path-ancestors (param "APP")))
 
 ; Python opens these. They hold nothing.
 (allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
