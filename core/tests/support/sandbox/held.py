@@ -91,8 +91,9 @@ def shared_texts():
 
 
 def windows_of_the_station():
-    """The titles on each desktop of this window station that opens."""
-    names, found = [], []
+    """The titles on each desktop of this window station that opens. Windows needn't list them for it: their names
+    are easy to guess (`windows_starter.rs`)."""
+    names, found = [f"blender-{number}" for number in range(0, 1 << 16, 4)], []
     each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.LPWSTR, wintypes.LPARAM)
     note = each(lambda name, _: names.append(name) or True)
     user32.EnumDesktopsW(ctypes.c_void_p(user32.GetProcessWindowStation()), note, 0)
@@ -106,7 +107,7 @@ def windows_of_the_station():
         if desktop:
             opened += 1
             user32.EnumDesktopWindows(ctypes.c_void_p(desktop), look, 0)
-    return len(names), opened, " ".join(found)
+    return opened, " ".join(found)
 
 
 def works(do):
@@ -129,7 +130,7 @@ def meets(request):
     }
     write("ready", "1")
     others = wait_for("others")
-    listed, opened, titles = windows_of_the_station()
+    opened, titles = windows_of_the_station()
     clipboard, texts = the_clipboard(), shared_texts()
     got = {}
     for other in others:
@@ -150,7 +151,7 @@ def meets(request):
         "its file": works(lambda: open(os.path.join(HERE, "secret")).read()),
         "its window": secret in titles,
     }
-    return {"got": got, "own": own, "planted": planted, "desktops": [listed, opened]}
+    return {"got": got, "own": own, "planted": planted, "desktops opened": opened}
 
 
 # ---- what it leaves
