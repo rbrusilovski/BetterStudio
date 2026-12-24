@@ -37,7 +37,7 @@ In the trial, files in the home folder, the project, the temporary folder and an
 - most of the computer's part of the registry, and a few keys of the person's;
 - asking Windows' own services. Two that can start programs, the management service and the task scheduler, answer "access denied". Some of the others can start programs too, and none of those was tried.
 
-With no network, what it reads can only leave inside Blender's answer. The list isn't complete: we looked at files on `C:` two folders down, and at the top of the registry.
+Every way to the network that we tried was closed, so we know of no way out for what it reads but Blender's answer. The services we didn't try could be one. The list isn't complete: we looked at files on `C:` two folders down, and at the top of the registry.
 
 - **Yes:** rule 4 stands, and `toolkit/README.md` says what stays open. *Recommended.*
 - **No:** Windows has no sandbox that fits. The permissions that allow this are Windows' own, and changing them takes an administrator. Rule 4 falls, pull request 4 stops, and Rik or Tay decide whether Windows runs without a sandbox, marked as off, or refuses.
