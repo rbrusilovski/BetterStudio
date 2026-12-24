@@ -7,14 +7,13 @@
 #![cfg(unix)]
 
 use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use betterstudio_toolkit::process::{Ended, LONGEST_TURN, Limits, one_at_a_time, run};
-use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+use rustix::io::{FdFlags, fcntl_setfd};
 
 /// Held by each test: the first one's file would show up in the second.
 static ALONE: Mutex<()> = Mutex::new(());
@@ -28,11 +27,6 @@ fn listed(said: &[u8]) -> usize {
 
 /// How many files a tool's program has open.
 fn open_in_a_tool() -> usize {
-    listed(&said_by_a_tool())
-}
-
-/// The numbers of the files that a tool's program has open.
-fn said_by_a_tool() -> Vec<u8> {
     let mut command = Command::new("/bin/ls");
     command.arg("/dev/fd/");
     let limits = Limits {
@@ -45,7 +39,7 @@ fn said_by_a_tool() -> Vec<u8> {
         matches!(ran.ended, Ended::Exited(status) if status.success()),
         "{ran:?}"
     );
-    ran.stdout
+    listed(&ran.stdout)
 }
 
 /// The same for a program started as the adapters start theirs.
@@ -67,8 +61,8 @@ fn a_tool_gets_nothing_that_another_start_is_just_opening() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let alone = open_in_a_tool();
     let (opened, wait) = mpsc::channel();
+    let since = Instant::now();
     let other = thread::spawn(move || {
-        let since = Instant::now();
         one_at_a_time(|| {
             let pipe = File::open("/dev/null").unwrap();
             fcntl_setfd(&pipe, FdFlags::empty()).unwrap();
@@ -81,44 +75,22 @@ fn a_tool_gets_nothing_that_another_start_is_just_opening() {
     });
     wait.recv().unwrap();
     let got = open_in_a_tool();
+    // Also because a tool never gets an open file: see the next test.
+    let waited = since.elapsed() >= LONGEST_TURN / 4;
     let (_pipe, held_up) = other.join().unwrap();
     assert!(got == alone || held_up, "it got the other one's file");
+    assert!(waited, "it didn't wait for its turn");
 }
 
-const GIVEN: &str = "BETTERSTUDIO_TEST_GIVEN";
-
-/// Not a test: what [`a_tool_gets_nothing_that_this_process_was_started_with`] starts.
+/// Whoever starts BetterStudio may leave a connection of its own open to it, and macOS's own libraries open
+/// some. A program in a sandbox could use them all the same.
 #[test]
-fn started_with_a_file() {
-    let Ok(number) = std::env::var(GIVEN) else {
-        return;
-    };
-    let is_there = |said: &[u8]| {
-        String::from_utf8_lossy(said)
-            .split_whitespace()
-            .any(|open| open == number)
-    };
-    let mut command = Command::new("/bin/ls");
-    let without_the_toolkit = command.arg("/dev/fd/").output().unwrap();
-    assert!(is_there(&without_the_toolkit.stdout), "it was given");
-    let said = said_by_a_tool();
-    assert!(!is_there(&said), "{}", String::from_utf8_lossy(&said));
-}
-
-/// Whoever starts BetterStudio may leave a connection of its own open to it. A program in a sandbox could
-/// use that too.
-#[test]
-fn a_tool_gets_nothing_that_this_process_was_started_with() {
+fn a_tool_gets_nothing_that_this_process_has_open() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let file = fcntl_dupfd_cloexec(File::open("/dev/null").unwrap(), 140).unwrap();
+    let alone = open_in_a_tool();
+    let file = File::open("/dev/null").unwrap();
     fcntl_setfd(&file, FdFlags::empty()).unwrap();
-    let mut again = Command::new(std::env::current_exe().unwrap());
-    again.args(["--exact", "started_with_a_file"]);
-    again.env(GIVEN, file.as_raw_fd().to_string());
-    let ran = one_at_a_time(|| again.stdout(Stdio::piped()).spawn()).unwrap();
-    let ran = ran.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&ran.stdout);
-    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+    assert_eq!(open_in_a_tool(), alone);
 }
 
 /// A start can take long, as on a disk that has to wake up. This one goes on until the tool has run.

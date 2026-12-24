@@ -31,7 +31,7 @@ rmcp = { version = "=3.13.0", default-features = false }
 # SQLite. Default features off leaves out the statement cache and its crates. MIT; SQLite itself
 # is public domain.
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
-# Unix only: closes to a tool's program what this process was started with, and on macOS asks how much
+# Unix only: closes to a tool's program what this process has open, and on macOS asks how much
 # memory it uses, which rustix doesn't have (the toolkit). Already in Cargo.lock through rustix and
 # tokio. MIT OR Apache-2.0.
 libc = "0.2"

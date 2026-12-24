@@ -5,9 +5,6 @@ name: Blender
 # files or puts a sandbox around it changes. Free: the repo is public.
 
 on:
-  # TEMPORARY
-  push:
-    branches: [claude/project-thread-mwnmav]
   pull_request:
     paths:
       - .github/workflows/blender.yml
@@ -43,10 +40,14 @@ jobs:
       matrix:
         include:
           # Where to put it, what to download, and its checksum.
-          - os: macos-15
+          - os: macos-latest
             blenders: |
               5.2 Blender5.2/blender-5.2.5-macos-arm64.dmg 3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4
               5.3 Blender5.3/blender-5.3.0-macos-arm64.dmg 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720
+          - os: windows-latest
+            blenders: |
+              5.2 Blender5.2/blender-5.2.5-windows-x64.zip 1fad54a676c3bb08fdcb5a2ae1eaaf02f8c492af02bd5ca292bcdbb28b6bb29a
+              5.3 Blender5.3/blender-5.3.0-windows-x64.zip 3ac567a63d59d9934f7b9213bfb27ba05760e1fb366f8f55c381573ec3eabfa8
     defaults:
       run:
         shell: bash
@@ -91,76 +92,77 @@ jobs:
           done <<< "$BLENDERS"
           cat blenders
 
-      - name: TEMPORARY whose pipe or socket it is
-        run: |
-          cat > "$RUNNER_TEMP/list.py" <<'END'
-          import os, socket, stat, time
-          for f in range(3, 256):
-              try: m = os.fstat(f).st_mode
-              except OSError: continue
-              more = ""
-              if stat.S_ISSOCK(m):
-                  s = socket.socket(fileno=os.dup(f))
-                  more = f"{s.family} {s.type}"
-                  for get in (s.getsockname, s.getpeername):
-                      try: more += f" {get()!r}"
-                      except OSError as e: more += f" {e}"
-              print("OPEN", f, oct(m), more, flush=True)
-          time.sleep(4)
-          END
-          cat > "$RUNNER_TEMP/drive.py" <<'END'
-          import json, os, shutil, subprocess, sys, tempfile, time
-          program, scratch = os.path.realpath(sys.argv[1]), sys.argv[2]
-          box = "toolkit/src/blender/sandbox/"
-          for what, held, checked in [("free", 0, 0), ("free, check", 0, 1), ("held", 1, 0), ("held, check", 1, 1)]:
-              run = os.path.realpath(tempfile.mkdtemp())
-              shutil.copy(scratch + "/list.py", run); shutil.copy(box + "check.py", run)
-              # Without a sandbox nothing may get through either, or it ends there.
-              json.dump({"read": "/nowhere/a", "write": "/nowhere/b", "connect": 9}, open(run + "/check.json", "w"))
-              words = [program, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode", "--python-exit-code", "1"]
-              for script in ["check.py"] * checked + ["list.py"]: words += ["--python", f"{run}/{script}"]
-              if held:
-                  words = ["/usr/bin/sandbox-exec", "-f", os.path.abspath(box + "macos.sb"), "-D", "PROGRAM=" + program,
-                           "-D", "APP=" + os.path.dirname(os.path.dirname(program)), "-D", "RUN=" + run] + words
-              env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "PATH")} | {"TMPDIR": run}
-              it = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, cwd=run)
-              time.sleep(3)
-              print("##", what); print(subprocess.run(["lsof", "-n", "-P", "-p", str(it.pid), "-a", "-d", "0-255"], capture_output=True, text=True).stdout)
-              print(it.communicate()[0][-900:])
-          END
-          program=$(tail -1 "$RUNNER_TEMP/blenders")
-          python3 "$RUNNER_TEMP/drive.py" "$program" "$RUNNER_TEMP"
+      - name: Build the tests
+        run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
 
-      - name: TEMPORARY the same as BetterStudio starts it
+      - name: mesh.inspect
+        run: |
+          failed=0
+          while read -r program; do
+            BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test mesh_inspect --locked -- \
+              --ignored < /dev/null || failed=1
+          done < "$RUNNER_TEMP/blenders"
+          exit $failed
+
+      # Its files carry no permissions, as on most USB sticks.
+      - name: Make another drive
         if: ${{ !cancelled() }}
         run: |
-          BETTERSTUDIO_TEST_BLENDER=$(tail -1 "$RUNNER_TEMP/blenders")
-          export BETTERSTUDIO_TEST_BLENDER
-          lsof -n -P -p $$ | tail -20
-          python3 - "$RUNNER_TEMP/list.py" <<'END'
-          import sys
-          p = "core/tests/support/sandbox/own_stdout.py"
-          s = open(p).read()
-          assert s.count("\nmain()") == 1
-          open(p, "w").write(s.replace("\nmain()", "\n" + open(sys.argv[1]).read().replace("print(", "print_it(").replace("import os,", "import sys\ndef print_it(*a, **k): print(*a, file=sys.stderr, flush=True)\nimport os,") + "\nmain()"))
-          END
-          cat core/tests/support/sandbox/own_stdout.py | tail -30
-          sed -i '' 's/let lines: String = (0/eprintln!("{}", String::from_utf8_lossy(\&ran.stderr)); let lines: String = (0/' core/tests/blender_sandbox.rs
-          cargo test -p betterstudio-core --test blender_sandbox --locked --no-run
-          (for _ in $(seq 60); do lsof -n -P -c Blender -a -d 0-255; echo; sleep 0.7; done > lsof.txt) &
-          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture \
-            --test-threads 1 cant_take_back || true
-          echo "##### lsof"
-          head -150 lsof.txt
-          git checkout core
+          cd "$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = macOS ]; then
+            hdiutil create -quiet -size 40m -fs ExFAT -volname other other.dmg
+            hdiutil attach -quiet -nobrowse other.dmg
+            echo "BETTERSTUDIO_TEST_OTHER_DRIVE=/Volumes/other" >> "$GITHUB_ENV"
+          else
+            printf '%s\n' "create vdisk file=$(cygpath -w "$PWD/other.vhd") maximum=64" "attach vdisk" \
+              "create partition primary" "format fs=exfat quick" "assign letter=X" > make
+            diskpart //s make
+            echo 'BETTERSTUDIO_TEST_OTHER_DRIVE=X:\' >> "$GITHUB_ENV"
+          fi
 
-      - name: TEMPORARY what a person gets if their Mac needs a graphics name that we don't allow
+      - name: What a script in Blender can reach, without a sandbox and in one
         if: ${{ !cancelled() }}
+        env:
+          BETTERSTUDIO_TEST_OUTSIDE: 1
         run: |
-          grep -v AppleParavirtDeviceUserClient toolkit/src/blender/sandbox/macos.sb > p && mv p toolkit/src/blender/sandbox/macos.sb
-          git diff --stat
+          failed=0
           while read -r program; do
             echo "=== $program"
-            BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test mesh_inspect --locked -- \
-              --ignored real_the_fixtures < /dev/null 2>&1 | tail -30 || true
+            BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test blender_sandbox --locked -- \
+              --ignored --nocapture --test-threads 1 < /dev/null || failed=1
           done < "$RUNNER_TEMP/blenders"
+          exit $failed
+
+      # The account of the steps above is an administrator. No Rust is needed here: it runs what was built.
+      - name: The trial sandboxes from an ordinary account (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $exe = cargo test -p betterstudio-core --test blender_sandbox --locked --no-run --message-format=json 2>$null |
+            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'blender_sandbox' } | ForEach-Object executable
+          $dir = 'C:\trial'
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item $exe "$dir\sandbox.exe"
+          $word = ConvertTo-SecureString "T$(New-Guid)!" -AsPlainText -Force
+          New-LocalUser -Name tester -Password $word | Out-Null
+          Add-LocalGroupMember -Group Users -Member tester
+          icacls $dir /grant 'tester:(OI)(CI)M' /Q | Out-Null
+          icacls "$env:GITHUB_WORKSPACE\fixtures" /grant 'tester:(OI)(CI)RX' /T /Q | Out-Null
+          @'
+          @echo off
+          set USERNAME=tester
+          set USERPROFILE=C:\Users\tester
+          set LOCALAPPDATA=%USERPROFILE%\AppData\Local
+          set APPDATA=%USERPROFILE%\AppData\Roaming
+          set TEMP=%LOCALAPPDATA%\Temp
+          set TMP=%TEMP%
+          set BETTERSTUDIO_TEST_OTHER_DRIVE=X:\
+          set BETTERSTUDIO_TEST_OUTSIDE=1
+          sandbox.exe --ignored --nocapture --test-threads 1 trial_ > out.txt 2>&1
+          '@ | Set-Content "$dir\run.cmd"
+          $who = [pscredential]::new('tester', $word)
+          $ran = Start-Process cmd.exe -ArgumentList '/c run.cmd' -Credential $who -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru
+          Get-Content "$dir\out.txt"
+          # A name that fits no test passes too.
+          if (Select-String -Quiet 'ok\. 0 passed' "$dir\out.txt") { throw 'no test ran' }
+          exit $ran.ExitCode

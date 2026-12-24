@@ -63,29 +63,30 @@ Blender asks for much more, such as services of macOS, and does without.
 **Still open to a broken Blender:** the graphics driver, which is part of macOS's core; the computer's name; the Mac's model and probably what disks it has; the names in `/`; and macOS's own libraries. In `/Applications`, `/Library`, `/private/etc` and the rest of `/System` and `/usr` nothing could be read.
 
 **On Rik's Mac** (2026-12-24, pull request 1's test) no window asked for anything. Two things came out of it:
-- *The graphics processor.* Without `AGXDeviceUserClient`, 5.2.5 breaks down there. The other name we had guessed, `IOSurfaceRootUserClient`, isn't needed, so it is out of the profile.
-- *Empty settings files stayed behind,* one for each run, named `betterstudio.test.…`. The test made them, not BetterStudio, which writes no macOS settings: it plants another program's settings, and macOS keeps an empty file after they are deleted. The test now keeps them in a file of its own, and fails if macOS still has settings or a job of its after a run.
+- *The graphics processor.* Without `AGXDeviceUserClient`, 5.2.5 breaks down there. The other name we had guessed, `IOSurfaceRootUserClient`, isn't needed, so it is out of the profile. **Intel Macs and other graphics processors are untried.** If one needs another name, `mesh.inspect` gives no answer but the error `sandbox_not_confirmed`, which says that the sandbox may keep something from Blender that it needs. Seen by taking out the name that GitHub's Macs need ([run 51675866083](https://github.com/rbrusilovski/BetterStudio/actions/runs/51675866083), 5.2.5). macOS may also say that Blender quit unexpectedly.
+- *Empty settings files stayed behind,* one each time, named `betterstudio.test.…`. The test made them, not BetterStudio, which writes no macOS settings: it plants another program's settings, and macOS keeps an empty file after they are deleted. The test now keeps them in a file of its own, and fails if macOS still has settings or a job of its after a run.
 
 ### Switched on for macOS
 
-Pull request 3 moved the profile into the product. Now BetterStudio's own code starts Blender in it, and the same misbehaving script runs against that. On GitHub's Macs, macOS 26.7.3 and 15.8.3, each with Blender 5.2.5 and 5.3.0 ([run @@RUN@@](https://github.com/rbrusilovski/BetterStudio/actions/runs/@@RUN@@)):
+Pull request 3 moved the profile into the product. Now BetterStudio's own code starts Blender in it, and the same misbehaving script runs against that. With Blender 5.2.5 and 5.3.0, on GitHub's macOS 15.8.3 ([run 51673934413](https://github.com/rbrusilovski/BetterStudio/actions/runs/51673934413)) and macOS 26.7.3 (the "Blender" check of pull request 3):
 
 | | Result |
 |---|---|
 | Everything above, and two attempts more: give a private file a second name (a hard link), and leave a program behind that outlives the run | **PASS:** all work without the sandbox, all are stopped in it |
 | Read back what Blender itself has printed, where the check's word is | **PASS:** refused in each way tried |
 | Eight Blenders at once, each after the others' secrets | **PASS:** 56 of 56 read without the sandbox, 0 in it |
-| Three fixtures, five times each: the same answers, and the middle time at most 1 second longer | **PASS:** @@TIME@@ |
+| Three fixtures, five times each: the same answers, and the middle time at most 1 second longer | **PASS:** on macOS 15 no middle time was longer |
 | A Blender that leaves its process group ends at its limit on time or memory, on a cancel, and with a killed daemon | **PASS** |
 | A Blender app in another folder, with spaces and an accent in its path | **PASS** |
 | `mesh.inspect`'s 18 tests with a real Blender | **PASS** |
-| The sandbox swapped for one that does nothing, and for one that lets Blender ask about other programs | **PASS:** @@WEAK@@ |
+| macOS keeps no settings and no job of the test | **PASS.** With the old way to plant settings this fails, as it should |
+| The sandbox swapped for one that does nothing, and for one that only lets Blender ask about other programs | **PASS:** each time the check in the run noticed, and Blender was ended before it opened the file ([run 51671331557](https://github.com/rbrusilovski/BetterStudio/actions/runs/51671331557), macOS 15, 5.3.0) |
 
-**Two lines went out of the profile.** BetterStudio now gives it the paths without links, so Blender needn't follow `/var`, nor look at the folders above its run's. And in its run's folder Blender may no longer change who can open a file or lock one against deletion.
+**The profile became narrower.** BetterStudio now gives it the paths without links, so Blender needn't follow `/var`, nor look at the folders above its run's. In its run's folder Blender may no longer change who can open a file, or lock one against deletion. And one name of a graphics part went (above).
 
 **Two faults that this found, both in how BetterStudio starts any program:**
 - *A program that leaves its process group* (`setsid`) wasn't killed at its limit, on a cancel or with the daemon. The sandbox doesn't stop Blender from doing that. Now it is also killed by its own number.
-- *Open files and connections are inherited.* On GitHub, Blender got five pipes and sockets that belonged to GitHub's own runner ([run 51667870524](https://github.com/rbrusilovski/BetterStudio/actions/runs/51667870524), a FAIL). No sandbox stops a program from using what it was given. Now it gets only its input and output.
+- *Open files and connections are inherited.* On GitHub, Blender got four that belonged to GitHub's own runner, and one that the test's program had opened, probably through a library of macOS ([run 51667870524](https://github.com/rbrusilovski/BetterStudio/actions/runs/51667870524), a FAIL). No sandbox stops a program from using what it was given. Now it gets only its input and output.
 
 **A sandbox in a sandbox doesn't start.** If a program in a macOS sandbox, such as an agent's, starts BetterStudio's daemon, macOS refuses ours (`sandbox_apply: Operation not permitted`), so BetterStudio refuses to run Blender and says what to do.
 

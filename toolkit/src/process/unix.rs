@@ -9,13 +9,12 @@
 //! A second guard waits outside the group, for when this process dies in the very instant the
 //! program starts another, and for a program that has left the group.
 //!
-//! No program gets the files and connections that this process was itself started with.
+//! The program gets none of the files and connections that this process has open.
 
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
@@ -116,14 +115,10 @@ impl Drop for Turn {
     }
 }
 
-/// Closes to every program it starts what this process was itself started with, such as a connection that
-/// belongs to whoever started it. A sandbox doesn't stop a program from using one it was given. What this
-/// process opens itself is closed to them anyway, so once is enough.
-fn keep_what_it_was_given() -> io::Result<()> {
-    static DONE: AtomicBool = AtomicBool::new(false);
-    if DONE.load(Ordering::Relaxed) {
-        return Ok(());
-    }
+/// Closes all that this process has open to the programs it starts: what it was itself started with, such as
+/// a connection that belongs to whoever started it, and what the system's own libraries opened since. A
+/// sandbox doesn't stop a program from using what it was given.
+fn close_to_programs() -> io::Result<()> {
     for open in fs::read_dir("/dev/fd")? {
         let number = open?.file_name().to_str().and_then(|n| n.parse().ok());
         if let Some(number @ 3..) = number {
@@ -132,7 +127,6 @@ fn keep_what_it_was_given() -> io::Result<()> {
             unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) };
         }
     }
-    DONE.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -154,7 +148,6 @@ fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
 impl Group {
     /// Starts the guard, then `command` in its group.
     pub(super) fn start(mut command: Command, ends: Instant) -> io::Result<Self> {
-        keep_what_it_was_given()?;
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs() + 1 + GUARD_LATER;
         let seconds = seconds.to_string();
         let mut guard = start_guard(GUARD, &[&seconds])?;
@@ -169,7 +162,11 @@ impl Group {
             }
         };
         command.process_group(number.get());
-        match one_at_a_time(|| command.spawn()) {
+        let started = one_at_a_time(|| {
+            close_to_programs()?;
+            command.spawn()
+        });
+        match started {
             Ok(child) => {
                 // If the guard is gone already, the other one is left.
                 if let Some(pipe) = &mut second_guard.stdin {

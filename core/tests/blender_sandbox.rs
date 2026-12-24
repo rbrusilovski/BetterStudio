@@ -697,6 +697,10 @@ fn takes_back_what_it_printed(runs: Runs) -> bool {
     let ran = runs(&script);
     let found: Value = blender::result(script.folder(), 10_000).unwrap();
     println!("{found}");
+    if cfg!(target_os = "macos") {
+        // Elsewhere Blender opens some of its own.
+        assert_eq!(found["given"], json!([1, 2]), "only what it prints to");
+    }
     let lines: String = (0..30_000).map(|n| format!("line {n:05}\n")).collect();
     let said = String::from_utf8_lossy(&ran.stdout);
     let ways = found["taken_back"].as_object().unwrap().values();

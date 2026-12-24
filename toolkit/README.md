@@ -310,7 +310,7 @@ What the tool must do itself:
 
 ## What stopping a program promises
 
-At the limit on its time or memory, or when the run is cancelled, the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs. On macOS and Linux a program gets none of the files and connections that were open in whoever started BetterStudio.
+At the limit on its time or memory, or when the run is cancelled, the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs. On macOS and Linux a program gets none of the files and connections that BetterStudio has open, or was started with.
 
 - **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. The program itself is also killed by its own number, so it ends even if it has left the group (`setsid`). A second program that *it* started and that leaves the group isn't found, so never choose one that does that. If such a one still holds the output open, the run fails (`result_lost`). In the macOS sandbox Blender can start none. On macOS a kill can miss a program that is just being started, so the daemon kills until nothing answers, and a second guard outside the group does the same if the daemon is gone.
 - **Windows:** they are in a job object that Windows closes with the daemon. A daemon killed in the instant between starting a program and adding it to the job leaves that program behind, suspended, so it never does anything.
