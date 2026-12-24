@@ -46,6 +46,9 @@ pub const LIST: &[&str] = &[
     r"~\AppData\Roaming",
 ];
 
+/// Has CreateWindowStationW fail if there is one already (winuser.h).
+const CWF_CREATE_ONLY: u32 = 1;
+
 /// Where [`a_daemon_runs`] says which folder its run has.
 const DAEMON: &str = "BETTERSTUDIO_TEST_DAEMON";
 
@@ -518,7 +521,7 @@ fn real_held_blenders_dont_meet() {
                 // Its own it does find, so it looked in the right way.
                 assert_eq!(
                     found["own"],
-                    json!({ "its file": true, "its window": true })
+                    json!({ "its file": true, "its window": true, "its shared text": true })
                 );
             }
         });
@@ -543,6 +546,9 @@ fn real_what_held_blender_leaves_goes() {
         for (way, got) in found["output"].as_object().unwrap() {
             assert!(got.as_str().unwrap().starts_with("error"), "{way}: {found}");
         }
+        for (what, made) in found["the top of its profile"].as_object().unwrap() {
+            assert_eq!(made, "it worked", "{what}: nothing was left to clear");
+        }
         temporary = found["its temporary folder"].as_str().unwrap().into();
         assert!(!temporary.starts_with(&own));
     });
@@ -565,6 +571,7 @@ fn real_no_blender_without_its_place_for_windows() {
             &Stop::default(),
         )
     };
+    let mut was_first = true;
     leaves_nothing(|| {
         // Another program was first, and keeps it to itself.
         let rights: Vec<u16> = OsStr::new("D:(A;;GA;;;OW)")
@@ -586,11 +593,17 @@ fn real_no_blender_without_its_place_for_windows() {
                 ptr::null_mut(),
             );
             assert_ne!(made, 0);
-            let station = CreateWindowStationW(ptr::null(), 0, 0x0008 | 0x0002, &security);
+            let station =
+                CreateWindowStationW(ptr::null(), CWF_CREATE_ONLY, 0x0008 | 0x0002, &security);
+            let error = io::Error::last_os_error();
             LocalFree(security.lpSecurityDescriptor.cast());
+            if station.is_null() {
+                println!("NOT RUN: another program, such as a browser, was first here ({error})");
+                was_first = false;
+                return;
+            }
             station
         };
-        assert!(!station.is_null());
         match quick() {
             Err(NotStarted::Sandbox { why, fix }) => {
                 assert!(why.contains("Another program"), "{why}");
@@ -601,7 +614,9 @@ fn real_no_blender_without_its_place_for_windows() {
         // SAFETY: the station is open, and closed once.
         unsafe { CloseWindowStation(station) };
     });
-    found(&quick().unwrap());
+    if was_first {
+        found(&quick().unwrap());
+    }
 }
 
 /// Windows lets a program in the sandbox read little outside Program Files, not even its own libraries.

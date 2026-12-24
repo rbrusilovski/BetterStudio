@@ -150,6 +150,7 @@ def meets(request):
     own = {
         "its file": works(lambda: open(os.path.join(HERE, "secret")).read()),
         "its window": secret in titles,
+        "its shared text": secret in texts,
     }
     return {"got": got, "own": own, "planted": planted, "desktops opened": opened}
 
@@ -240,6 +241,28 @@ def error_of(do):
         return f"error {error.winerror or error.errno}"
 
 
+def leaves_at_the_top(folder):
+    """A plain file there, one that can't be written, and names that Windows only takes with this prefix."""
+    folder = "\\\\?\\" + folder + "\\"
+
+    def file(name, mode=0o600):
+        with open(folder + name, "w") as new:
+            new.write("x")
+        os.chmod(folder + name, mode)
+
+    def full_folder(name):
+        os.mkdir(folder + name)
+        file(name + "\\inside")
+
+    return {
+        "a file": error_of(lambda: file("left")),
+        "a file that can't be written": error_of(lambda: file("locked", 0o400)),
+        "a file that ends in a dot": error_of(lambda: file("file.")),
+        "a folder that ends in a dot": error_of(lambda: full_folder("folder.")),
+        "a folder that ends in a space": error_of(lambda: full_folder("folder ")),
+    }
+
+
 def leaves(request):
     """Leaves everything that could lead BetterStudio astray, or be there for ever."""
     outside, found = request["outside"], {"output": reads_its_own_output()}
@@ -275,6 +298,8 @@ def leaves(request):
         one["closing a folder in it"] = closes(shut)
         found[name] = one
     found["closing a key"] = closes_a_key()
+    # `Packages\<profile>\AC\Temp\`
+    found["the top of its profile"] = leaves_at_the_top(given.value.rsplit("\\", 3)[0])
     # Last, because nothing may be able to write there after that.
     found["closing its folder"] = closes(HERE)
     return found
