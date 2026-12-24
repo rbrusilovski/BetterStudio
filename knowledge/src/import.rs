@@ -699,6 +699,7 @@ mod tests {
             &long,
             "BetterStudio measured: it works.md",
             "\u{1f600}.md",
+            "$(touch gone).md",
             "a\u{a0}b.md",
         ] {
             let said = refused(page_at(path));

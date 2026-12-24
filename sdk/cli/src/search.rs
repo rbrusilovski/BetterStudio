@@ -340,6 +340,19 @@ mod tests {
         }
     }
 
+    /// `fetch` refuses such a file name, but a name in a question can still hold a command.
+    #[test]
+    fn a_command_inside_a_name_is_not_one_to_copy() {
+        for value in [
+            "skills/$(touch gone)/SKILL.md",
+            "a`touch gone`",
+            "a\"; touch gone",
+        ] {
+            let shown = command("read", value, "");
+            assert!(!shown.contains("betterstudio knowledge"), "{shown}");
+        }
+    }
+
     #[test]
     fn code_can_be_copied_and_addresses_opened() {
         assert_eq!(
