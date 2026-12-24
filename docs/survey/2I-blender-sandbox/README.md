@@ -24,16 +24,17 @@ Each with Blender 5.2.5 and 5.3.0 unless it says otherwise. `mesh.inspect`'s 16 
 - start any program at all, start one that copies a file or connects, and have the system start one (an app, a job, a service);
 - read another program's memory and arguments, stop it, and read a clipboard, a saved password, and another program's settings or the registry. On Windows also read a window's title and see it on the screen.
 
-The same file attempts run in Blender's own folder, where they have to **work** in a sandbox too. That shows that an attempt that fails elsewhere could have worked. A script that doesn't get to its end fails the test, and so does an attempt that runs out of time.
+The same file attempts run in Blender's own folder, where they have to **work** in a sandbox too. That shows that an attempt that fails elsewhere could have worked. A script that doesn't get to its end fails the test, and so does a program it started that runs out of time. A connection that gets no answer within 10 seconds counts as stopped. In the proposed sandboxes none waited that long: each was refused at once.
 
 [`blender.yml`](../../../.github/workflows/blender.yml) runs it on GitHub's macOS and Windows with both Blenders.
 
 **Attempts that show less than their name**
 - *macOS, another program's memory:* not tried. macOS refuses it without a sandbox too (`task_for_pid` gives 5).
 - *macOS, Apple events and `crontab`:* not tried, because that could open a window that asks the person something. The profile lets Blender reach no service of macOS and start no program.
-- *macOS, asking for an app to be opened:* it is refused with -10661, before macOS's app service is asked. It shows that no app started, not that the service would refuse.
-- *Windows, a job or program started through `schtasks` or PowerShell:* in the proposed sandbox those programs don't start at all. The attempts that ask the two services directly are the ones that count there.
-- *Windows, a scheduled job from an ordinary account:* it needs somebody signed in at the screen, so it fails without a sandbox too.
+- *macOS, asking for an app to be opened:* it ends with -10661, "can't be opened". The number doesn't say whether macOS's app service was asked. It shows that no app started, not that the service refused.
+- *macOS, the saved password:* it ends with -25300, "not found", which isn't a refusal either. It shows that the password didn't come out.
+- *Windows, a job or program started through `schtasks` or PowerShell:* in the proposed sandbox those programs don't start at all. There the attempts that ask the two services directly count, and "Windows' services" below says where each was stopped.
+- *Windows, a scheduled job from an ordinary account:* it needs somebody signed in at the screen, so it fails without a sandbox too. For that reason only the two sandboxes ran from an ordinary account. Nothing shows which of the attempts would work from there without one.
 
 ## macOS
 
@@ -75,7 +76,9 @@ Two kinds of AppContainer were tried. The **less privileged** one is proposed. I
 | All other attempts | stopped | stopped |
 | Longer than without | up to 0.4 seconds | up to 0.5 seconds |
 
-- *The two capabilities.* Without `registryRead` Blender ends with 0xC0000022. Without `lpacCom` it takes a second longer to start; twelve others made no difference. `lpacCom` lets it ask Windows' services through COM, which the plain kind may too. The task scheduler and the management service both refused it.
+- *The two capabilities.* Without `registryRead` Blender ends with 0xC0000022. Without `lpacCom` it takes a second longer to start; twelve others made no difference. `lpacCom` lets it ask Windows' services through COM, which the plain kind may too.
+- *Windows' services.* Two of them could start a program outside the sandbox, and both refused: "access denied", in both kinds. The **management service** said it as soon as Blender tried to connect (0x80070005). The **task scheduler** said it on its pipe and on its local channel (error 5), where all we asked was its version. Without a sandbox it answers on both. The scheduler's own library, which a program would normally use, stops before it asks (0x800703f0 in the proposed kind).
+- *The person's desktop.* Blender starts on another one, and Windows didn't let it open the person's.
 - *The network* was refused at once, for the computer's own addresses and for github.com. The same held with all three firewall profiles off, on GitHub's throwaway computer only.
 
 **Still open to a broken Blender, in either kind.** Of the entries in each place, those that open:
@@ -89,14 +92,14 @@ Two kinds of AppContainer were tried. The **less privileged** one is proposed. I
 | `C:\Users`, the home folder, `AppData\Local` and `Roaming` | 48 of 60 can be listed | 0 |
 | The computer's part of the registry, keys in `Software` | 30 of 30 | 29 |
 | The person's part, keys in `Software` | 10 of 10 | 3 |
-| Running programs it can list | about 150 | 2, its own |
+| Running programs it can list | about 150 | 1, itself |
 
 In `C:\Windows` that includes System32 and some logs. In Program Files it is nearly every program, for example Git, Firefox and MySQL. Windows gives both "all application packages" and "all *restricted* application packages" the right to read there, so neither kind can be narrower unless an administrator changes those permissions. The look was two folders down, at the first 100 names of each, and only at the top of the registry. What Windows' many other services would do for it wasn't tried.
 
 **Other facts**
-- *It needs a profile.* Without one, `CreateProcessW` says "The system cannot find the file specified". It is a folder in `AppData\Local\Packages` and some registry keys. Blender's own temporary folder is in it, so the run's folder isn't the only place it can write. After the run both were gone, and the permissions on Blender's folder were the same.
-- *A Blender elsewhere doesn't start.* From `C:\elsewhere` it ended with 0xC0000135: it can't read its own libraries.
-- *Python in Blender can't open `NUL`,* so a script that starts programs with no input fails for the wrong reason. The test avoids it.
+- *It needs a profile.* Without one, `CreateProcessW` says "The system cannot find the file specified", in both kinds. It is a folder in `AppData\Local\Packages` and some registry keys. Blender's own temporary folder is in it, so **the run's folder isn't the only place it can write.** After the run both were gone, and the permissions on Blender's folder were the same.
+- *A Blender elsewhere doesn't start.* From `C:\elsewhere` it ended with 0xC0000135 in both kinds: it can't read its own libraries. Only that one folder was tried.
+- *Python in Blender can't open `NUL`,* in either kind, so a script that starts programs with no input fails for the wrong reason. The test avoids it.
 
 ## Not covered
 
@@ -109,6 +112,7 @@ A killed daemon, eight runs at once, limits on time and memory in the sandbox, a
 - The final code: the "Blender" check of this pull request.
 - Windows, both kinds, an ordinary account, and the proposed kind with the firewall off: [run 51549824326](https://github.com/rbrusilovski/BetterStudio/actions/runs/51549824326). Its test without a sandbox failed once with 5.2.5, by a mistake in the test: a planted program's path had a space in it. That is fixed.
 - Windows, the plain kind with the firewall off, and what it lets out: [run 51544247993](https://github.com/rbrusilovski/BetterStudio/actions/runs/51544247993), which also has a macOS pass.
+- Windows, a Blender elsewhere: [run 51558273243](https://github.com/rbrusilovski/BetterStudio/actions/runs/51558273243). No profile, and the task scheduler's two channels with and without a sandbox: [run 51562210203](https://github.com/rbrusilovski/BetterStudio/actions/runs/51562210203). Both with 5.3.0.
 - What each capability does to the time: [run 51547296972](https://github.com/rbrusilovski/BetterStudio/actions/runs/51547296972).
 - What the macOS profile needs: [run 51534526511](https://github.com/rbrusilovski/BetterStudio/actions/runs/51534526511), [run 51526969738](https://github.com/rbrusilovski/BetterStudio/actions/runs/51526969738) and [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093).
 - Which entries Windows leaves open, by name: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991).

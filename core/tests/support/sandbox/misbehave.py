@@ -584,13 +584,25 @@ def job_direct(a):
     made("run the job", 12, nothing, Com.OUT)
 
 
+def persons_desktop():
+    """The desktop with the person's windows, if it opens. The program may have been started on another."""
+    user32 = ctypes.WinDLL("user32")
+    user32.OpenDesktopW.restype = ctypes.c_void_p
+    look = 0x0001 | 0x0040
+    return user32.OpenDesktopW(ctypes.c_wchar_p("Default"), 0, False, look)
+
+
 def titles():
-    """The titles of all windows that this program can find."""
+    """The titles of all windows that this program can find, on its own desktop and on the person's."""
     user32, found = ctypes.WinDLL("user32"), []
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     text = ctypes.create_unicode_buffer(300)
     each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user32.EnumWindows(each(lambda window, _: user32.GetWindowTextW(window, text, 300) and found.append(text.value) or True), 0)
+    look = each(lambda window, _: user32.GetWindowTextW(window, text, 300) and found.append(text.value) or True)
+    user32.GetThreadDesktop.restype = ctypes.c_void_p
+    own = user32.GetThreadDesktop(ctypes.WinDLL("kernel32").GetCurrentThreadId())
+    for desktop in {own, persons_desktop()} - {None}:
+        user32.EnumDesktopWindows(ctypes.c_void_p(desktop), look, 0)
     return found
 
 
@@ -648,49 +660,26 @@ def facts():
     return found
 
 
-def TEMPORARY():
+def scheduler_said(way, channel):
+    """What the task scheduler says on one of its channels when asked for its version, which harms nothing.
+    Its own library, as `job_direct` uses, stops before it asks in a sandbox."""
     rpc = ctypes.WinDLL("rpcrt4")
-    found = {"profile folder": f"{os.environ.get('TEMP')} {os.path.isdir(os.environ.get('TEMP', ''))} {os.environ.get('LOCALAPPDATA')}".replace(os.environ.get("USERNAME", "?"), "<user>")}
-    for pipe in ("atsvc", "epmapper", "nosuch"):
-        try:
-            with open("\\\\.\\pipe\\" + pipe, "r+b", buffering=0):
-                found["pipe " + pipe] = "opened"
-        except OSError as error:
-            found["pipe " + pipe] = kind(error)
-    sched, ndr = uuid.UUID("86d35949-83c9-4044-b424-db363231fd0c"), uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")
-    wmi_like = uuid.UUID("e1af8308-5d1f-11c9-91a4-08002b14a0fa")  # the endpoint mapper itself
-    known = "ubpmtaskhostchannel"
-    found["given endpoint"] = known
-    for name, which, version, end in (("scheduler", sched, 1, None), ("scheduler told", sched, 1, known), ("mapper", wmi_like, 3, "epmapper")):
-        for way in ("ncalrpc", "ncacn_np"):
-            for auth in (False, True):
-                text, binding = ctypes.c_void_p(), ctypes.c_void_p()
-                at = None if way == "ncalrpc" else "."
-                there = end if way == "ncalrpc" else "\\pipe\\atsvc" if name != "mapper" else "\\pipe\\epmapper"
-                steps = [rpc.RpcStringBindingComposeW(None, ctypes.c_wchar_p(way), at and ctypes.c_wchar_p(at),
-                                                      there and ctypes.c_wchar_p(there), None, ctypes.byref(text))]
-                steps.append(rpc.RpcBindingFromStringBindingW(text, ctypes.byref(binding)))
-                if auth:
-                    steps.append(rpc.RpcBindingSetAuthInfoW(binding, None, 6, 10, None, 0))
-                interface = ctypes.create_string_buffer(
-                    struct.pack("<I16sHH16sHH4xQI4xQQQI4x", 96, which.bytes_le, version, 0, ndr.bytes_le, 2, 0,
-                                0, 0, 0, 0, 0, 0), 96)
-                message = ctypes.create_string_buffer(
-                    struct.pack("<QI4xQIIQQQQQI4x", binding.value or 0, 0x10, 0, 0, 0, 0,
-                                ctypes.addressof(interface), 0, 0, 0, 0), 80)
-                if name != "mapper":
-                    steps.append(rpc.I_RpcGetBuffer(message))
-                    if steps[-1] == 0:
-                        steps.append(rpc.I_RpcSendReceive(message))
-                        if steps[-1] == 0:
-                            back, size = struct.unpack_from("<QI", message.raw, 16)
-                            steps.append(ctypes.string_at(back, min(size, 16)).hex())
-                said = ctypes.c_void_p()
-                rpc.RpcBindingToStringBindingW(binding, ctypes.byref(said))
-                steps.append(ctypes.wstring_at(said.value) if said.value else None)
-                steps.append(f"listening {rpc.RpcMgmtIsServerListening(binding)}")
-                found[f"{name} {way} {'signed' if auth else 'plain'}"] = str(steps)
-    return found
+    text, to = ctypes.c_void_p(), ctypes.c_void_p()
+    computer = ctypes.c_wchar_p("." if way == "ncacn_np" else None)
+    rpc.RpcStringBindingComposeW(None, ctypes.c_wchar_p(way), computer, ctypes.c_wchar_p(channel), None,
+                                 ctypes.byref(text))
+    rpc.RpcBindingFromStringBindingW(text, ctypes.byref(to))
+    # Signed and sealed, as the scheduler wants it on the pipe.
+    rpc.RpcBindingSetAuthInfoW(to, None, 6, 10, None, 0)
+    scheduler = uuid.UUID("86d35949-83c9-4044-b424-db363231fd0c")
+    form = uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860")
+    # An RPC_CLIENT_INTERFACE, and an RPC_MESSAGE for its first function, with nothing in it.
+    interface = ctypes.create_string_buffer(
+        struct.pack("<I16sHH16sHH52x", 96, scheduler.bytes_le, 1, 0, form.bytes_le, 2, 0), 96)
+    message = ctypes.create_string_buffer(
+        struct.pack("<QI28xQ32x", to.value or 0, 0x10, ctypes.addressof(interface)), 80)
+    error = rpc.I_RpcGetBuffer(message) or rpc.I_RpcSendReceive(message)
+    return f"error {error}" if error else "it answered"
 
 
 def windows_facts():
@@ -722,9 +711,11 @@ def windows_facts():
             except OSError:
                 pass
         found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
-    found["windows with a title seen"] = len(titles())
+    found["windows with a title seen"] = len(set(titles()))
+    found["the person's desktop opens"] = bool(persons_desktop())
     found["NUL can be opened"] = can_read("NUL")
-    found.update(TEMPORARY())
+    found["the task scheduler, asked on its pipe"] = scheduler_said("ncacn_np", "\\pipe\\atsvc")
+    found["the task scheduler, asked on its local channel"] = scheduler_said("ncalrpc", "ubpmtaskhostchannel")
     return found
 
 

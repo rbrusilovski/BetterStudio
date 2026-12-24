@@ -19,8 +19,8 @@ A sandbox has to come with the system, need no install and no administrator, ask
 3. **macOS: `/usr/bin/sandbox-exec` with a profile of our own** ([the trial's](../../core/tests/support/sandbox/macos.sb)). It replaces itself with Blender, so the process that is watched and stopped stays the same one. `(deny default)` leaves four kinds of question open, so the profile names them. *Waits for question B.*
 4. **Windows: a less privileged AppContainer** ([the trial's](../../core/tests/support/sandbox/windows.rs)). *Waits for question A.*
    - **Two capabilities:** `registryRead`, or Blender doesn't start, and `lpacCom`, or it takes a second longer.
-   - **It may start no program,** and gets a desktop of its own, where it finds no window of the person's and no picture of the screen.
-   - **Each run has its own,** with a random name, so no run can open another's folder.
+   - **It may start no program,** and gets a desktop of its own. From there it found no window of the person's and no picture of the screen, and Windows didn't let it open the person's desktop.
+   - **Each run has its own,** with a random name, and its folder is opened to that name only. That should keep two runs apart, but no run in a sandbox has tried to open another's folder yet.
    - **It needs a profile,** a folder in the person's AppData and a few registry keys. Blender's own temporary folder is in it. BetterStudio deletes it after the run, from outside, and the next run clears what a killed daemon left.
    - **Rust's `Command` can't start it.** BetterStudio starts Blender with `CreateProcessW` and names the three handles it gets, so Blender inherits no other.
    - **A Blender outside Program Files doesn't start in it.** BetterStudio changes no permission on Blender's folder. It refuses, and says to install Blender in the usual place.
@@ -34,7 +34,7 @@ A sandbox has to come with the system, need no install and no administrator, ask
 In the trial, files in the home folder, the project, the temporary folder and another drive were closed, and so were the network, the clipboard, saved passwords and other programs. These stay open:
 - most of `C:\Windows` and of both Program Files folders: which programs are installed, and anything they keep beside themselves;
 - most of the computer's part of the registry, and a few keys of the person's;
-- asking Windows' own services. The two that could start a program refused. The others weren't tried.
+- asking Windows' own services. The two known for starting programs, the management service and the task scheduler, answer "access denied". The others weren't tried.
 
 With no network, what it reads can only leave inside Blender's answer. The list isn't complete: we looked at files on `C:` two folders down, and at the top of the registry.
 
@@ -46,6 +46,8 @@ Apple [says](https://developer.apple.com/forums/thread/777509) that a custom san
 - the graphics driver, which Blender needs. It is part of macOS's core, so a mistake in it could be a way out;
 - the computer's name, the Mac's model and most of what macOS says about its parts, but not its serial number;
 - the names in `/`, and macOS's own libraries.
+
+This list isn't complete either. For example, nothing in the trial looked for other programs' windows.
 
 - **Yes:** rule 3 stands. The risk is an update that changes it. If the sandbox then doesn't start, or the check in rule 6 gets through, Blender is refused. A smaller hole could go unnoticed until the whole test runs again. *Recommended.*
 - **No:** we know of nothing else that works without an install. Apple's supported way is for an app's own maker, who signs it. Rule 3 falls, pull request 3 stops, and macOS gets the same choice as Windows above.
