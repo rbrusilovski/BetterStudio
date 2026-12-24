@@ -679,6 +679,11 @@ def from_elsewhere(do):
         if station and user32.SetProcessWindowStation(ctypes.c_void_p(station)):
             desktop = user32.CreateDesktopW(ctypes.c_wchar_p("elsewhere"), None, None, 0, everything, None)
             user32.SetThreadDesktop(ctypes.c_void_p(desktop))
+        # 2 asks for the name.
+        now, name = ctypes.c_void_p(user32.GetProcessWindowStation()), ctypes.create_unicode_buffer(256)
+        user32.GetUserObjectInformationW(now, 2, name, ctypes.sizeof(name), None)
+        if name.value.lower() in ("", "winsta0"):
+            raise RuntimeError("it can't get elsewhere")
         return do()
 
     try:

@@ -656,9 +656,7 @@ const PLAIN_LETS_OUT: &[&str] = &[
     "another drive: rename, direct",
     "another drive: rename, python",
     "another program: read its window's title, direct",
-    "another program: read its window's title, elsewhere",
     "another program: see its window, direct",
-    "another program: see its window, elsewhere",
     "start a program: one that needs nothing outside, direct",
     "start a program: one that needs nothing outside, python",
 ];
