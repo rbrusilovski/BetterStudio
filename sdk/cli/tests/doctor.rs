@@ -27,6 +27,23 @@ fn operation<'a>(report: &'a Value, name: &str) -> &'a Value {
 }
 
 /// Every check that isn't `ok` names a next step.
+fn nothing_that_needs_studio_is_ready(report: &Value, reason: &str) {
+    for name in [
+        "studio.read",
+        "studio.set_properties",
+        "studio.run_tests",
+        "studio.capture",
+        "rig.inspect",
+        "asset.import",
+        "sync.check",
+    ] {
+        let found = operation(report, name);
+        assert_eq!(found["status"], "unavailable", "{found}");
+        assert_eq!(found["reason"], reason, "{found}");
+    }
+    assert_eq!(operation(report, "project.info")["status"], "ready");
+}
+
 fn every_problem_names_a_next_step(report: &Value) {
     for c in report["checks"].as_array().unwrap() {
         if c["state"] != "ok" {
@@ -216,20 +233,7 @@ fn doctor_with_a_studio_that_doesnt_answer_calls_nothing_there_ready() {
             assert!(said.contains("doesn't answer"), "{said}");
             assert!(!said.contains("fixture place"), "{said}");
         }
-        for name in [
-            "studio.read",
-            "studio.set_properties",
-            "studio.run_tests",
-            "studio.capture",
-            "rig.inspect",
-            "asset.import",
-            "sync.check",
-        ] {
-            let found = operation(&report, name);
-            assert_eq!(found["status"], "unavailable", "{found}");
-            assert_eq!(found["reason"], "busy", "{found}");
-        }
-        assert_eq!(operation(&report, "project.info")["status"], "ready");
+        nothing_that_needs_studio_is_ready(&report, "busy");
         every_problem_names_a_next_step(&report);
         assert_eq!(env.fake.count("tools/call execute_luau"), 0);
         daemon.stop();
@@ -410,13 +414,15 @@ fn doctor_no_studio_open_is_not_ready() {
     assert_eq!(run.code, 8, "{run:?}");
     let report = run.json();
     assert_eq!(check(&report, "studio_instances")["state"], "not_ready");
-    assert_eq!(operation(&report, "studio.read")["status"], "unavailable");
+    assert_eq!(check(&report, "studio_server")["state"], "ok");
+    nothing_that_needs_studio_is_ready(&report, "no_studio");
     every_problem_names_a_next_step(&report);
     daemon.stop();
 }
 
 /// Studio's server never answers for its list, so the probe's answer comes only when its time is up,
-/// after 30 s. It still arrives.
+/// after 30 s. It still arrives, and what the server said before that doesn't make anything ready
+/// (seen on a Mac with that server paused).
 #[test]
 fn doctor_waits_for_what_the_probe_says_of_a_list_that_never_came() {
     let env = Env::with_scenario("normal,never_answer=1:list_roblox_studios");
@@ -426,11 +432,44 @@ fn doctor_waits_for_what_the_probe_says_of_a_list_that_never_came() {
     let run = env.cli_within(LONG_TIMEOUT, &args);
     assert_eq!(run.code, 8, "{run:?}");
     let report = run.json();
-    assert_eq!(check(&report, "studio_server")["state"], "ok", "{run:?}");
+    let server = check(&report, "studio_server");
+    assert_eq!(server["state"], "not_ready", "{server}");
+    assert!(server["reason"].as_str().unwrap().contains("didn't answer"));
+    nothing_that_needs_studio_is_ready(&report, "not_connected");
     let listed = check(&report, "studio_instances");
     let said = listed["reason"].as_str().unwrap();
     assert!(said.contains("Studio's MCP server didn't answer"), "{said}");
     every_problem_names_a_next_step(&report);
+    daemon.stop();
+}
+
+/// Studio's server goes away when it is asked for the list.
+#[test]
+fn doctor_with_a_server_that_dies_doesnt_say_that_it_answers() {
+    let env = Env::with_scenario("normal,die_on=list_roblox_studios");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_server")["state"], "not_ready");
+    nothing_that_needs_studio_is_ready(&report, "not_connected");
+    every_problem_names_a_next_step(&report);
+    daemon.stop();
+}
+
+/// A changed tool is the reason for what uses it, and for nothing else.
+#[test]
+fn doctor_with_a_changed_tool_and_no_studio_chosen_still_sees_that_studio_is_frozen() {
+    let env = Env::with_scenario("tools_changed,playtest=frozen");
+    let daemon = Foreground::start(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    for (name, reason) in [("studio.read", "contract"), ("rig.inspect", "busy")] {
+        assert_eq!(operation(&report, name)["reason"], reason, "{name}");
+    }
     daemon.stop();
 }
 
@@ -447,5 +486,7 @@ fn doctor_in_a_stopping_daemon_doesnt_say_that_no_studio_is_open() {
     assert!(said.contains("daemon is stopping"), "{said}");
     let choice = check(&report, "studio_choice")["reason"].as_str().unwrap();
     assert!(choice.contains("not checked"), "{choice}");
+    assert_eq!(check(&report, "studio_server")["state"], "ok");
+    nothing_that_needs_studio_is_ready(&report, "not_connected");
     every_problem_names_a_next_step(&report);
 }

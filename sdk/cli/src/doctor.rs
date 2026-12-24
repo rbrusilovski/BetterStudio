@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use betterstudio_core::project::{Project, ProjectError};
 use betterstudio_protocol::channel::PROTOCOL_VERSION;
-use betterstudio_protocol::{ENVELOPE_VERSION, OperationList, SideEffects, Status, StudioChoice};
+use betterstudio_protocol::{
+    ENVELOPE_VERSION, ErrorCode, OperationList, SideEffects, Status, StudioChoice,
+};
 use betterstudio_sdk::client::{Client, ClientError};
 use betterstudio_sdk::frontdoor::reports::{
     CheckState, DoctorCheck, DoctorReport, OperationReadiness, ProbeView, Readiness,
@@ -369,8 +371,9 @@ pub(crate) const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio 
 
 /// `readiness` of an operation that needs Studio, for the Studio it would go to: the remembered one,
 /// when it is listed. The probe names none, so it speaks for whichever Studio could do it, and only
-/// for `studio.*`. It doesn't say which Studio has a fixture copy open, so a `studio.run_tests` that
-/// is ready, playing or not known may still be so because of another one (decision 0008 rule 9).
+/// for four `studio.*` operations. It doesn't say which Studio has a fixture copy open, so a
+/// `studio.run_tests` that is ready, playing or not known may still be so because of another one
+/// (decision 0008 rule 9).
 fn in_the_chosen_studio(
     mut readiness: OperationReadiness,
     probe: &ProbeView,
@@ -380,6 +383,7 @@ fn in_the_chosen_studio(
     if readiness.reason.as_deref() == Some("contract") {
         return readiness;
     }
+    let listed = |state: &str| probe.studios().iter().any(|s| s.state == state);
     let chosen = choice.as_ref().ok().and_then(Option::as_ref);
     let chosen = chosen.and_then(|c| probe.studios().iter().find(|s| s.studio_id == c.studio_id));
     let reason = match chosen.map(|s| s.state.as_str()) {
@@ -388,18 +392,27 @@ fn in_the_chosen_studio(
         // Only a test run is `busy` where a Studio answers: none of those that do has a fixture copy
         // open, and another one may.
         Some("ready") if readiness.reason.as_deref() == Some(BUSY) => "not_a_fixture",
-        None if probe
-            .operations
-            .iter()
-            .any(|o| o.operation == "studio.read" && o.reason.as_deref() == Some(BUSY)) =>
-        {
-            BUSY
-        }
-        _ => return readiness,
+        Some(_) => return readiness,
+        // No Studio to go by: what holds for all of them counts.
+        None if listed("ready") => return readiness,
+        None if listed("not_answering") => BUSY,
+        None if probe.instances.error.is_none() => "no_studio",
+        None if (probe.operations.iter()).any(|o| o.reason.as_deref() == Some("os")) => "os",
+        None => "not_connected",
     };
     readiness.status = Readiness::Unavailable;
     readiness.reason = Some(reason.into());
     readiness
+}
+
+/// Whether Studio's server was asked for the open Studios and gave no answer: its name and version
+/// are then from before. Not when time ran out before it was asked, or the daemon is stopping.
+fn went_silent(view: &ProbeView) -> bool {
+    view.instances.error.as_ref().is_some_and(|e| {
+        let has = |name: &str| e.details.as_ref().is_some_and(|d| d.get(name).is_some());
+        matches!(e.code, ErrorCode::Timeout | ErrorCode::NotConnected)
+            && (has("after_ms") || has("transport"))
+    })
 }
 
 /// Whether an operation can't run for a reason a person could do something about. A test run that
@@ -572,6 +585,17 @@ fn studio_checks(
         ),
     });
     checks.push(match (&view.server.value, &view.server.error) {
+        (Some(server), _) if went_silent(view) => with(
+            check(
+                "studio_server",
+                CheckState::NotReady,
+                format!(
+                    "Studio's MCP server started, but didn't answer when asked for the open Studios: \
+                     {WAIT_FOR_STUDIO}"
+                ),
+            ),
+            server.clone(),
+        ),
         (Some(server), _) => with(
             check(
                 "studio_server",
