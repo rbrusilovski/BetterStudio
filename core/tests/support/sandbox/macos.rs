@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -48,6 +49,24 @@ fn command(program: &str, args: &[&str]) -> Command {
     let mut command = Command::new(program);
     command.args(args);
     command
+}
+
+/// What macOS still keeps of the test with this tag: settings and jobs.
+pub fn kept(tag: &str) -> Vec<String> {
+    // Settings are written a moment after they were asked for, and a job takes one to go.
+    std::thread::sleep(Duration::from_secs(4));
+    let mut kept = Vec::new();
+    for (program, args) in [
+        ("/usr/bin/defaults", &["domains"][..]),
+        ("/bin/launchctl", &["list"]),
+    ] {
+        let ran = Command::new(program).args(args).output().unwrap();
+        assert!(ran.status.success(), "{program}: {ran:?}");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        let names = said.split([',', '\n']).filter(|name| name.contains(tag));
+        kept.extend(names.map(|name| name.trim().to_string()));
+    }
+    kept
 }
 
 pub fn plant(planted: &mut Planted) {
@@ -123,15 +142,12 @@ pub fn plant(planted: &mut Planted) {
         "settings",
         &["direct"],
         |planted, _| {
-            let (domain, secret) = (
-                format!("betterstudio.test.{}", planted.tag),
-                planted.secret(),
-            );
-            planted
-                .undo
-                .push(command("/usr/bin/defaults", &["delete", &domain]));
-            done("/usr/bin/defaults", &["write", &domain, "secret", &secret]);
-            let ask = json!({ "domain": domain, "key": "secret" });
+            // Kept in a file that goes with the folder. Under a plain name macOS would keep an empty file
+            // among the person's own settings, also after `defaults delete`.
+            let (file, secret) = (place.join("settings"), planted.secret());
+            let file = file.to_str().unwrap();
+            done("/usr/bin/defaults", &["write", file, "secret", &secret]);
+            let ask = json!({ "domain": file, "key": "secret" });
             (ask, Proof::Brought(vec![secret]))
         },
     );

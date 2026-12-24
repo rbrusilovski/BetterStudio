@@ -652,6 +652,12 @@ fn misbehave(runs: Runs) -> BTreeMap<String, bool> {
         }
     }
     println!("{:#}", said_of["facts"]["got"]);
+    #[cfg(target_os = "macos")]
+    {
+        let tag = planted.tag.clone();
+        drop(planted);
+        assert_eq!(system::kept(&tag), Vec::<String>::new(), "it stays behind");
+    }
     let mut worked = worked;
     let own = worked.extract_if(.., |id, _| id.starts_with(OWN)).collect();
     assert_eq!(those(&own, false), Vec::<&str>::new());

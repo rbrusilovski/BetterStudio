@@ -53,6 +53,5 @@
 (allow iokit-open-user-client
     ; A Mac that is itself a virtual machine, as GitHub's.
     (iokit-user-client-class "AppleParavirtDeviceUserClient")
-    ; Any other Mac. A guess: GitHub's doesn't need these two, and no other was tried yet.
-    (iokit-user-client-class "AGXDeviceUserClient")
-    (iokit-user-client-class "IOSurfaceRootUserClient"))
+    ; A Mac with a graphics processor of its own. Shown on an M5 with macOS 27.2.
+    (iokit-user-client-class "AGXDeviceUserClient"))

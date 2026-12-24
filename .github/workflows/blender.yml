@@ -167,6 +167,27 @@ jobs:
           done < "$RUNNER_TEMP/blenders"
           exit $failed
 
+      - name: TEMPORARY settings that stay behind have to be noticed
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          BETTERSTUDIO_TEST_BLENDER=$(tail -1 "$RUNNER_TEMP/blenders")
+          export BETTERSTUDIO_TEST_BLENDER
+          defaults domains | tr ',' '\n' | grep betterstudio || echo "NONE BEFORE"
+          python3 - <<'END'
+          p = "core/tests/support/sandbox/macos.rs"
+          s = open(p).read()
+          old = 'let (file, secret) = (place.join("settings"), planted.secret());\n            let file = file.to_str().unwrap();'
+          assert s.count(old) == 1
+          s = s.replace(old, """let (file, secret) = (format!("betterstudio.test.{}", planted.tag), planted.secret());
+                      let file = file.as_str();
+                      planted.undo.push(command("/usr/bin/defaults", &["delete", file]));""")
+          open(p, "w").write(s)
+          END
+          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture \
+            --test-threads 1 real_macos_nothing 2>&1 | tail -15 || true
+          defaults domains | tr ',' '\n' | grep betterstudio || echo "NONE AFTER"
+          git checkout core
+
       # The account of the steps above is an administrator. No Rust is needed here: it runs what was built.
       - name: The trial sandboxes from an ordinary account (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
