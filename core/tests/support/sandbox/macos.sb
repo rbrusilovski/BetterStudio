@@ -1,16 +1,42 @@
-; What Blender may do in the trial of stage 2I. All else is refused.
-; PROGRAM: Blender itself. APP: the folder of its app. RUN: this run's private folder. Real paths, no links.
+; What Blender may do in the trial of stage 2I. All else is refused, and each line here is needed: without
+; it Blender 5.2.5 didn't start on macOS 26.7, unless it says otherwise.
+; PROGRAM: Blender itself. APP: its app. RUN: this run's private folder. Real paths, no links.
 (version 1)
 (deny default)
 
-; Start Blender, and nothing else.
+; Be started, and start nothing else: without process-fork there is no second process.
 (allow process-exec (literal (param "PROGRAM")))
 
-; Its own app, macOS's libraries, and its run's folder.
+; Read its own app and macOS's libraries. Read and write its run's folder.
 (allow file-read* file-map-executable
     (subpath (param "APP"))
     (subpath "/System/Library")
     (subpath "/usr/lib"))
 (allow file-read* file-write* (subpath (param "RUN")))
+
+; Every program opens "/" when it starts. This shows the names in it, and nothing below it.
+(allow file-read* (literal "/"))
+
+; Its run's folder is a temporary folder only if the folders above it can be asked for. Without this Blender
+; runs, but tries to use /tmp, which it can't. Shows that they are there, not what is in them.
+(allow file-read-metadata (path-ancestors (param "RUN")) (path-ancestors (param "APP")))
+
+; Python opens these. They hold nothing.
 (allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write-data (literal "/dev/null"))
+
+; Facts about the computer, such as its number of processors. Not kern.proc*, which lists other programs and
+; their arguments, and not kern.hostname, which is often the person's name.
+(allow sysctl-read
+    (sysctl-name-prefix "hw.")
+    (sysctl-name-prefix "kern.os")
+    (sysctl-name "kern.version")
+    (sysctl-name "kern.bootargs")
+    (sysctl-name "security.mac.lockdown_mode_state"))
+
+; Open the graphics processor. Blender does so without a window too, and breaks down if it can't.
+(allow iokit-open-user-client
+    (iokit-user-client-class "IOSurfaceRootUserClient")
+    (iokit-user-client-class "AGXDeviceUserClient")
+    ; A Mac that is itself a virtual machine, as GitHub's.
+    (iokit-user-client-class "AppleParavirtDeviceUserClient"))

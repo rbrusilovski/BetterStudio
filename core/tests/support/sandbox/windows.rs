@@ -459,25 +459,3 @@ fn trial_windows_with_a_less_privileged_appcontainer() {
         })
     });
 }
-
-/// TEMPORARY: a Blender outside Program Files.
-#[test]
-#[ignore = "needs a real Blender"]
-fn explore_elsewhere() {
-    let script = betterstudio_toolkit::blender::script("print('here')").unwrap();
-    let there = Path::new(r"C:\elsewhere\blender.exe");
-    let ran = in_an_appcontainer("plain", script.command(there), &script)
-        .output()
-        .unwrap();
-    println!("== elsewhere: {ran:?}");
-    println!("== while it runs: {:?}", {
-        let script = betterstudio_toolkit::blender::script("import time; time.sleep(5)").unwrap();
-        let mut ran = in_an_appcontainer("plain", script.command(&real_blender()), &script)
-            .spawn()
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        let kept = kept().0;
-        ran.wait().unwrap();
-        kept
-    });
-}

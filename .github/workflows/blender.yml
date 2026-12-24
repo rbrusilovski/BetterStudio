@@ -6,7 +6,7 @@ name: Blender
 
 on:
   pull_request:
-    paths: &paths
+    paths:
       - .github/workflows/blender.yml
       - toolkit/src/blend/**
       - toolkit/src/blender/**
@@ -32,21 +32,22 @@ concurrency:
 
 jobs:
   blender:
-    name: blender ${{ matrix.version }} (${{ matrix.os }})
+    name: blender (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Where to put it, what to download, and its checksum.
           - os: macos-latest
-            version: 5.2.5
-            file: Blender5.2/blender-5.2.5-macos-arm64.dmg
-            sha256: 3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4
+            blenders: |
+              5.2 Blender5.2/blender-5.2.5-macos-arm64.dmg 3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4
+              5.3 Blender5.3/blender-5.3.0-macos-arm64.dmg 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720
           - os: windows-latest
-            version: 5.2.5
-            file: Blender5.2/blender-5.2.5-windows-x64.zip
-            sha256: 1fad54a676c3bb08fdcb5a2ae1eaaf02f8c492af02bd5ca292bcdbb28b6bb29a
+            blenders: |
+              5.2 Blender5.2/blender-5.2.5-windows-x64.zip 1fad54a676c3bb08fdcb5a2ae1eaaf02f8c492af02bd5ca292bcdbb28b6bb29a
+              5.3 Blender5.3/blender-5.3.0-windows-x64.zip 3ac567a63d59d9934f7b9213bfb27ba05760e1fb366f8f55c381573ec3eabfa8
     defaults:
       run:
         shell: bash
@@ -61,86 +62,91 @@ jobs:
       # Pinned as in ci.yml, for the same reasons.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Download Blender and check it
+      - name: Download each Blender, check it, and put it in the usual place
+        env:
+          BLENDERS: ${{ matrix.blenders }}
         run: |
-          curl --fail --silent --show-error --retry 3 -o "$RUNNER_TEMP/blender" \
-            "https://download.blender.org/release/${{ matrix.file }}"
-          echo "${{ matrix.sha256 }} *$RUNNER_TEMP/blender" > "$RUNNER_TEMP/sum"
-          if command -v sha256sum; then sha256sum -c "$RUNNER_TEMP/sum"; else shasum -a 256 -c "$RUNNER_TEMP/sum"; fi
-
-      - name: Put it in the usual place (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" "$RUNNER_TEMP/blender"
-          cp -R "$RUNNER_TEMP/image/Blender.app" /Applications/
-          hdiutil detach -quiet "$RUNNER_TEMP/image"
-
-      - name: Put it in the usual place (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          mkdir -p "/c/Program Files/Blender Foundation"
-          7z x -y -bso0 -bsp0 "-oC:\\Program Files\\Blender Foundation" "$RUNNER_TEMP\\blender"
-          mv "/c/Program Files/Blender Foundation/"blender-* "/c/Program Files/Blender Foundation/Blender 5.2"
+          cd "$RUNNER_TEMP"
+          while read -r version file sum; do
+            [ -n "$version" ] || continue
+            curl --fail --silent --show-error --retry 3 -o download "https://download.blender.org/release/$file"
+            python3 - "$sum" <<'END'
+          import hashlib, sys
+          found = hashlib.sha256(open("download", "rb").read()).hexdigest()
+          sys.exit(None if found == sys.argv[1] else f"another file: {found}")
+          END
+            if [ "$RUNNER_OS" = macOS ]; then
+              hdiutil attach -quiet -nobrowse -readonly -mountpoint image download
+              cp -R image/Blender.app "/Applications/Blender $version.app"
+              hdiutil detach -quiet image
+              program="/Applications/Blender $version.app/Contents/MacOS/Blender"
+            else
+              7z x -y -bso0 -bsp0 -ounpacked download
+              mkdir -p "/c/Program Files/Blender Foundation"
+              # Copied, not moved: so it gets the permissions of Program Files.
+              cp -r unpacked/blender-* "/c/Program Files/Blender Foundation/Blender $version"
+              rm -r unpacked
+              program="C:\\Program Files\\Blender Foundation\\Blender $version\\blender.exe"
+            fi
+            echo "$program" >> blenders
+          done <<< "$BLENDERS"
+          cat blenders
 
       - name: Build the tests
         run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
 
-      - name: mesh.inspect with a real Blender
-        run: cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored
-
-      - name: What a script in Blender can reach without a sandbox
-        if: ${{ !cancelled() }}
-        run: >
-          cargo test -p betterstudio-core --test blender_sandbox --locked --
-          --ignored --nocapture --test-threads 1 real_
-
-      - name: The trial sandboxes
-        if: ${{ !cancelled() }}
-        run: >
-          cargo test -p betterstudio-core --test blender_sandbox --locked --
-          --ignored --nocapture --test-threads 1 trial_
-
-      - name: Explore (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: bash .github/trial/mac.sh
-
-      - name: Explore
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+      - name: mesh.inspect
         run: |
-          cp -r "/c/Program Files/Blender Foundation/Blender 5.2" /c/elsewhere
-          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture explore_
-          powershell -c "Get-NetFirewallProfile | Select Name, Enabled; Get-Service mpssvc, bfe"
-          netsh advfirewall set allprofiles state off
-          powershell -c "Get-NetFirewallProfile | Select Name, Enabled"
-          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture trial_windows_with_a_plain | grep "network\|result\|connect"
-          netsh advfirewall set allprofiles state on
+          failed=0
+          while read -r program; do
+            BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test mesh_inspect --locked -- \
+              --ignored < /dev/null || failed=1
+          done < "$RUNNER_TEMP/blenders"
+          exit $failed
 
-      - name: As an ordinary user (Windows)
+      - name: What a script in Blender can reach, without a sandbox and in the trial ones
+        if: ${{ !cancelled() }}
+        run: |
+          failed=0
+          while read -r program; do
+            echo "=== $program"
+            BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test blender_sandbox --locked -- \
+              --ignored --nocapture --test-threads 1 < /dev/null || failed=1
+          done < "$RUNNER_TEMP/blenders"
+          exit $failed
+
+      # The account of the steps above is an administrator. No Rust is needed here: it runs what was built.
+      - name: The trial sandboxes from an ordinary account (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $exe = cargo test -p betterstudio-core --test blender_sandbox --locked --no-run --message-format=json 2>$null |
             ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'blender_sandbox' } | ForEach-Object executable
+          $dir = 'C:\trial'
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item $exe "$dir\sandbox.exe"
           $word = ConvertTo-SecureString "T$(New-Guid)!" -AsPlainText -Force
           New-LocalUser -Name tester -Password $word | Out-Null
           Add-LocalGroupMember -Group Users -Member tester
-          $dir = 'C:\trial'; New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item $exe "$dir\sandbox.exe"
           icacls $dir /grant 'tester:(OI)(CI)M' /Q | Out-Null
           icacls "$env:GITHUB_WORKSPACE\fixtures" /grant 'tester:(OI)(CI)RX' /T /Q | Out-Null
           @'
           @echo off
+          set USERNAME=tester
           set USERPROFILE=C:\Users\tester
           set LOCALAPPDATA=%USERPROFILE%\AppData\Local
           set APPDATA=%USERPROFILE%\AppData\Roaming
           set TEMP=%LOCALAPPDATA%\Temp
           set TMP=%TEMP%
-          set USERNAME=tester
-          cd /d C:\trial
-          whoami /groups > out.txt
-          sandbox.exe --ignored --nocapture --test-threads 1 real_ >> out.txt 2>&1
-          sandbox.exe --ignored --nocapture --test-threads 1 trial_windows_with_a_plain >> out.txt 2>&1
+          sandbox.exe --ignored --nocapture --test-threads 1 trial_ > out.txt 2>&1
           '@ | Set-Content "$dir\run.cmd"
           $who = [pscredential]::new('tester', $word)
-          Start-Process cmd.exe -ArgumentList '/c C:\trial\run.cmd' -Credential $who -LoadUserProfile -WorkingDirectory $dir -Wait
+          $ran = Start-Process cmd.exe -ArgumentList '/c run.cmd' -Credential $who -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru
           Get-Content "$dir\out.txt"
+          exit $ran.ExitCode
+
+      - name: Explore (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          bash .github/trial/mac.sh "/Applications/Blender 5.2.app"
+          bash .github/trial/mac.sh "/Applications/Blender 5.3.app"
