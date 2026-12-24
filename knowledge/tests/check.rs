@@ -373,6 +373,22 @@ functions:
     parameters: []
     returns: []
     tags: []
+  - name: table.move
+    parameters: []
+    returns: []
+    tags: []
+  - name: table.clone
+    parameters: []
+    returns: []
+    tags: []
+  - name: table.remove
+    parameters: []
+    returns: []
+    tags: []
+  - name: table.freeze
+    parameters: []
+    returns: []
+    tags: []
 ";
 
 const COROUTINE: &str = "\
@@ -1664,6 +1680,34 @@ fn what_only_a_type_that_can_be_untrue_makes_wrong_is_unsure() {
         "local all = { { Speed = 1 } } for _, g: Gadget in all do g.Boil = 1 end",
         "local all = { { Speed = 1 } } local g: Gadget = all[1] g.Boil = 1",
         "local g: Gadget = setmetatable({}, {}) g.Boil = 1",
+        // A mock that is put into a list or a table, in any way and under any name.
+        "local all: { Gadget } = {} table.insert(all, { Speed = 1 } :: any) \
+         for _, g: Gadget in all do g.Boil = 1 end",
+        "local all: { Gadget } = {} table.insert(all, 1, { Speed = 1 }) \
+         for _, g: Gadget in all do g.Boil = 1 end",
+        "local all: { Gadget } = {} all[1] = { Speed = 1 } local g: Gadget = all[1] g.Boil = 1",
+        "local all: { any } = {} all[1] = { Speed = 1 } local g: Gadget = all[1] g.Boil = 1",
+        "local all: { Gadget } = {} table.move({ { Speed = 1 } }, 1, 1, 1, all) \
+         for _, g: Gadget in all do g.Boil = 1 end",
+        "local all: { Gadget } = {} local same = all table.insert(same, { Speed = 1 }) \
+         for _, g: Gadget in table.clone(all) do g.Boil = 1 end",
+        "local grid: { { Gadget } } = {} grid[1][2] = { Speed = 1 } \
+         local g: Gadget = grid[1][2] g.Boil = 1",
+        "local grid: { { Gadget } } = {} for _, row in grid do row[1] = { Speed = 1 } end \
+         local g: Gadget = grid[2][1] g.Boil = 1",
+        "local all: { [string]: Gadget } = { a = { Speed = 1 } :: any } \
+         local g: Gadget = all.a g.Boil = 1",
+        "local all: { [string]: Gadget } = {} all.a = { Speed = 1 } \
+         local g: Gadget = all['a'] g.Boil = 1",
+        "local q = ... local all: { [string]: Gadget } = {} all[q] = { Speed = 1 } \
+         local g: Gadget = all.a g.Boil = 1",
+        "local all = { a = { Speed = 1 } } local g: Gadget = all.a g.Boil = 1",
+        "local all = setmetatable({ a = { Speed = 1 } }, {}) local g: Gadget = all.a g.Boil = 1",
+        "local g: Gadget = table.freeze({ Speed = 1 }) g.Boil = 1",
+        "local all: { Gadget } = {} table.insert(all, { Speed = 1 }) \
+         local g: Gadget = table.remove(all) g.Boil = 1",
+        // A known cost: anything can be in what a cast says nothing of.
+        "local q = ... local all = q :: any local g: Gadget = all.Best g:Explode()",
         // Of the right kind only in part.
         "local all: { Gadget } = { yard.Best, yard:Fetch('Kettle') } all[1]:Explode()",
         // A cast in a list inside a list.
@@ -1767,9 +1811,59 @@ fn what_only_a_type_that_can_be_untrue_makes_wrong_is_unsure() {
              local g: Gadget = cur g:Explode()",
             &["1:88 made_up g:Explode", "1:46 unknown_type cur.Holder"],
         ),
+        // What nobody can see in the text says nothing against the type, and neither does `nil`.
+        (
+            "local all: { Gadget } = {} table.insert(all, yard.Handle) all[2] = nil \
+             for _, g: Gadget in all do g:Explode() end",
+            &["1:101 made_up g:Explode", "1:51 maybe_child yard.Handle"],
+        ),
+        (
+            "local g: Gadget = nil g = yard.Best g:Explode()",
+            &["1:39 made_up g:Explode"],
+        ),
+        (
+            "local all = { a = nil :: any } all.a = yard.Best local g: Gadget = all.a g:Explode()",
+            &["1:76 made_up g:Explode"],
+        ),
+        (
+            "local g: Gadget = make({}) g:Explode()",
+            &["1:30 made_up g:Explode", "1:19 not_set_here make"],
+        ),
+        // Only what is there by the same key counts.
+        (
+            "for _, row in { { 'Door', yard.Best }, { 'Lamp', yard.Best } } do \
+             local g: Gadget = row[2] g:Explode() end",
+            &["1:94 made_up g:Explode"],
+        ),
+        (
+            "local all = { size = {}, [1] = 'Door', a = yard.Best } all.b = {} \
+             local g: Gadget = all.a g:Explode()",
+            &["1:93 made_up g:Explode"],
+        ),
+        (
+            "local all = { a = {} } all.a.size = {} all.a.b = yard.Best \
+             local g: Gadget = all.a.b g:Explode()",
+            &[
+                "1:88 made_up g:Explode",
+                "1:30 unknown_type all.a.size",
+                "1:46 unknown_type all.a.b",
+            ],
+        ),
+        (
+            "local q = ... :: any if q:IsA('Gadget') then local g: Gadget = q g:Explode() end",
+            &["1:68 made_up g:Explode", "1:27 unknown_type q:IsA"],
+        ),
+        (
+            "local h: typeof(yard.Handle) = yard.Handle h:Explode()",
+            &["1:46 made_up h:Explode", "1:22 maybe_child yard.Handle"],
+        ),
         // The type itself is a name too.
         ("local q = ... print(q :: Gadgit)", &["1:26 made_up Gadgit"]),
     ]);
+    // However long a list is, what is in it is looked at.
+    let long = "yard.Best, ".repeat(300);
+    let long = format!("local all: {{ Gadget }} = {{ {long} }}\nall[1]:Explode()");
+    shop.finds(&[(&long, &["2:8 made_up all[1]:Explode"])]);
 }
 
 /// Check 9.
@@ -1854,6 +1948,12 @@ fn the_answer_names_the_first_line_it_did_not_judge() {
             "yard:Explode()\nlocal function f(\na,\n1) yard:Go() end",
             4,
             "Nothing from line 3 on",
+        ),
+        // An attribute begins something new, so the line above it is judged.
+        (
+            "yard:Explode()\n@native\n1 = 2",
+            3,
+            "Nothing from line 2 on",
         ),
     ] {
         let checked = shop.check(script);

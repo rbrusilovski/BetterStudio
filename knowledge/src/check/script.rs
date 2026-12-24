@@ -78,8 +78,8 @@ pub(super) enum Kind {
     Plain,
     /// `Some` for the text itself; `None` for one with escapes or code in it.
     Text(Option<Span>),
-    /// `{…}`, with the values that have no name.
-    Table(Vec<NodeId>),
+    /// `{…}`, with what is in it.
+    Table(Vec<(Key, NodeId)>),
     Local {
         var: VarId,
         /// What an `IsA` around it says it is.
@@ -124,6 +124,17 @@ pub(super) struct Node {
     pub name: Span,
     /// From where the expression starts.
     pub start: usize,
+}
+
+/// Where something is in a table that is written out.
+#[derive(Debug)]
+pub(super) enum Key {
+    /// Its number among those without a key.
+    Number(usize),
+    /// `name = value`
+    Name(Span),
+    /// `[key] = value`
+    Of(NodeId),
 }
 
 /// A type as the script writes it.
@@ -1016,7 +1027,10 @@ impl<'a> Reader<'a> {
                 self.push(Kind::Text(text), start..end, start)
             }
             Expression::TableConstructor(table) => self.table(table),
-            Expression::Number(_) => self.plain(Kind::Plain),
+            Expression::Number(number) => {
+                let at = span(number);
+                self.push(Kind::Plain, at.clone(), at.start)
+            }
             Expression::String(text) => self.text(text),
             Expression::Symbol(symbol) => match symbol.token_type() {
                 TokenType::Symbol {
@@ -1147,28 +1161,29 @@ impl<'a> Reader<'a> {
     }
 
     fn table(&mut self, table: &full_moon::ast::TableConstructor) -> NodeId {
-        let mut without_names = Vec::new();
+        let mut values = Vec::new();
+        let mut without_key = 0;
         for field in table.fields() {
-            let value = match field {
+            let (key, value): (Key, &Expression) = match field {
                 Field::ExpressionKey { key, value, .. } => {
-                    self.expression(key);
-                    value
+                    (Key::Of(self.expression(key).id), value)
                 }
                 Field::NameKey { key, value, .. } => {
                     let name = self.slice(span(key)).to_string();
                     self.script.own_fields.insert(name);
-                    value
+                    (Key::Name(span(key)), value)
                 }
-                Field::NoKey(value) => value,
+                Field::NoKey(value) => {
+                    without_key += 1;
+                    (Key::Number(without_key), value)
+                }
                 _ => continue,
             };
             let id = self.expression(value).id;
             self.script.stored.push(id);
-            if !matches!(field, Field::NameKey { .. }) {
-                without_names.push(id);
-            }
+            values.push((key, id));
         }
-        self.plain(Kind::Table(without_names))
+        self.plain(Kind::Table(values))
     }
 
     /// `a.b:c(d)[e]`

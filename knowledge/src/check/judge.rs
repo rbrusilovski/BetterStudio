@@ -16,7 +16,7 @@ use std::rc::Rc;
 use rusqlite::OptionalExtension as _;
 
 use super::access;
-use super::script::{Def, Kind, Node, NodeId, Operator, Script, Span, Type, Use, VarId};
+use super::script::{self, Def, Kind, Node, NodeId, Operator, Script, Span, Type, Use, VarId};
 use super::{KnownKind, Reason, Verdict};
 use crate::error::Result;
 use crate::lookup::names::{At, LONGEST_NAME, Names};
@@ -35,15 +35,21 @@ const MOST_LISTS: usize = 4;
 /// is one function further up.
 const MOST_SWEEPS: usize = 8;
 
-/// How many places are looked at for what a variable with a written type gets. After that, the type
-/// doesn't count.
-const MOST_PLACES: usize = 256;
+/// How many places of a script are looked at in all for what its variables with a written type get.
+/// The types of those that come after that don't count.
+const MOST_PLACES: usize = 1_000_000;
 
 /// The library functions that write into a list they are given.
 const WRITE_INTO: [&str; 3] = ["table.insert", "table.move", "rawset"];
 
 /// Those that give back what they are given, or give it to who runs the rest of a coroutine.
 const HAND_OVER: [&str; 2] = ["assert", "coroutine.yield"];
+
+/// Those that give back the table they are given, or a new one with the same in it.
+const GIVE_BACK: [&str; 3] = ["assert", "table.clone", "table.freeze"];
+
+/// Those that give what is in the table they are given.
+const TAKE_OUT: [&str; 2] = ["table.remove", "table.unpack"];
 
 /// What a call with a class's name gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +127,7 @@ const NOTATION: [&str; 16] = [
 ];
 
 /// What an expression is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Ty {
     /// The text doesn't say.
     Unknown,
@@ -162,6 +168,31 @@ enum Ty {
     /// An event. `None` when it gives something else on some classes that the object can be of.
     Event(Option<At>),
     Function(At),
+}
+
+/// By what something is put into a table or read from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Key<'a> {
+    /// The text doesn't say.
+    Any,
+    Number(usize),
+    Name(&'a str),
+}
+
+/// Something that can be in a table, or that has something in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum What {
+    Node(NodeId),
+    /// What is put into the table of this variable, but not the table itself.
+    In(VarId),
+}
+
+/// `place[key][key] = what`. Without a key, everything in `what` is in `place` too.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Put<'a> {
+    place: What,
+    keys: Vec<Key<'a>>,
+    what: What,
 }
 
 /// What a finding is about, to say more of it later.
@@ -720,7 +751,7 @@ impl<'a> Judge<'a> {
             Type::Any => Ty::Unknown,
             // A type says less than the expression it is taken from.
             Type::Of(id) => match self.types.get(*id) {
-                Some(Ty::Object { class, .. }) => Ty::Object {
+                Some(Ty::Object { class, .. } | Ty::Child(class)) => Ty::Object {
                     class: *class,
                     exact: false,
                 },
@@ -963,7 +994,9 @@ impl<'a> Judge<'a> {
                 },
                 Kind::Minus(of) => links.push((*of, id)),
                 Kind::OneOf(all) => links.extend(all.iter().map(|one| (*one, id))),
-                Kind::Table(values) => links.extend(values.iter().map(|value| (*value, id))),
+                Kind::Table(values) => {
+                    links.extend(without_names(values).map(|value| (value, id)));
+                }
                 Kind::Cast(value, _) => {
                     if self.bears_out(*value, &self.types[id]) {
                         links.push((*value, id));
@@ -974,6 +1007,9 @@ impl<'a> Judge<'a> {
                 Kind::Nil | Kind::Plain | Kind::Text(_) | Kind::Global | Kind::Unknown => {}
             }
         }
+        let any_type = script.vars.iter().any(|var| var.annotation.is_some());
+        let puts = if any_type { self.puts() } else { Vec::new() };
+        let mut places = MOST_PLACES;
         for (var, variable) in script.vars.iter().enumerate() {
             let written = match &variable.annotation {
                 Some(of) => Some(self.script_type(of)?),
@@ -996,7 +1032,7 @@ impl<'a> Judge<'a> {
                     links.push((of_list(self.same[var]), of_list(list)));
                 }
                 if let Some(written) = &written
-                    && self.contradicts(def, written)
+                    && self.contradicts(def, written, &puts, &mut places)
                 {
                     resting.push(of_var(var));
                 }
@@ -1030,9 +1066,10 @@ impl<'a> Judge<'a> {
     fn bears_out(&self, id: NodeId, written: &Ty) -> bool {
         match (&self.script.nodes[id].kind, written) {
             (Kind::Table(values), Ty::List { of, .. }) => {
-                values.iter().all(|value| self.bears_out(*value, of))
+                without_names(values).all(|value| self.bears_out(value, of))
             }
-            _ => self.is_a(&self.types[id], written),
+            // `nil :: any` is only a place for what comes later.
+            _ => self.types[id] == Ty::Nil || self.is_a(&self.types[id], written),
         }
     }
 
@@ -1067,92 +1104,278 @@ impl<'a> Judge<'a> {
         }
     }
 
+    /// Everything that the text puts into a table or a list, in order.
+    fn puts(&self) -> Vec<Put<'a>> {
+        let mut puts = Vec::new();
+        let mut put = |into: NodeId, keys: &[Key<'a>], what: What| {
+            if let Some((var, before)) = self.place_of(into) {
+                let place = What::In(var);
+                let keys = [&before, keys].concat();
+                puts.push(Put { place, keys, what });
+            }
+        };
+        for (id, value) in &self.script.written {
+            put(*id, &[], What::Node(*value));
+        }
+        for (var, variable) in self.script.vars.iter().enumerate() {
+            for def in &variable.defs {
+                // What gets into `row` is in `grid[1]` too after `local row = grid[1]`.
+                match def {
+                    Def::Value(id) => put(*id, &[], What::In(self.same[var])),
+                    Def::Item(id) => put(*id, &[Key::Any], What::In(self.same[var])),
+                    _ => {}
+                }
+            }
+        }
+        for node in &self.script.nodes {
+            if let Kind::Call { callee, args } = &node.kind
+                && let Ty::Function(function) = self.types[*callee]
+            {
+                match (&*self.names.ask(function), args.as_slice()) {
+                    ("table.insert", [list, .., value]) => {
+                        put(*list, &[Key::Any], What::Node(*value));
+                    }
+                    ("rawset", [list, key, value]) => {
+                        put(*list, &[self.key(*key)], What::Node(*value));
+                    }
+                    ("table.move", [from, ..]) => {
+                        put(*args.get(4).unwrap_or(from), &[], What::Node(*from));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (id, node) in self.script.nodes.iter().enumerate() {
+            if let Kind::Table(values) = &node.kind {
+                puts.extend(values.iter().map(|(key, value)| Put {
+                    place: What::Node(id),
+                    keys: vec![match key {
+                        script::Key::Number(number) => Key::Number(*number),
+                        script::Key::Name(name) => Key::Name(self.slice(name)),
+                        script::Key::Of(key) => self.key(*key),
+                    }],
+                    what: What::Node(*value),
+                }));
+            }
+        }
+        puts.sort_unstable();
+        puts
+    }
+
+    fn key(&self, id: NodeId) -> Key<'a> {
+        let node = &self.script.nodes[id];
+        match (&self.types[id], &node.kind) {
+            (Ty::Text(Some(name)), _) => Key::Name(self.slice(name)),
+            (_, Kind::Plain) => self.slice(&node.name).parse().map_or(Key::Any, Key::Number),
+            _ => Key::Any,
+        }
+    }
+
+    /// The variable that `id` is a part of, and by what keys: `grid[1].name`.
+    fn place_of(&self, mut id: NodeId) -> Option<(VarId, Vec<Key<'a>>)> {
+        let mut keys = Vec::new();
+        while keys.len() <= MOST_LISTS {
+            let node = &self.script.nodes[id];
+            id = match &node.kind {
+                Kind::Member { on, sign: '.', .. } => {
+                    keys.push(Key::Name(self.slice(&node.name)));
+                    *on
+                }
+                Kind::Element { on, key, .. } => {
+                    keys.push(self.key(*key));
+                    *on
+                }
+                Kind::Cast(value, _) => *value,
+                Kind::Local { var, .. } => {
+                    keys.reverse();
+                    return Some((self.same[*var], keys));
+                }
+                _ => return None,
+            };
+        }
+        None
+    }
+
     /// Whether a variable with the type `written` gets something from `def` that the type can't be
-    /// true of, as far as the text shows it: also in one branch of several, by way of another
-    /// variable, or in a list.
-    fn contradicts(&self, def: &Def, written: &Ty) -> bool {
-        let list_of = |of: &Ty| Ty::List {
-            of: Box::new(of.clone()),
-            given: false,
+    /// true of, or that only a cast says it is, as far as the text shows it: also in one branch of
+    /// several, by way of another variable, or in a table. `places` is how many can still be looked at.
+    fn contradicts(&self, def: &Def, written: &Ty, puts: &[Put<'a>], places: &mut usize) -> bool {
+        let (id, keys) = match def {
+            Def::Value(id) => (*id, Vec::new()),
+            Def::Item(over) => (*over, vec![Key::Any]),
+            _ => return false,
         };
-        let gets = |def: &Def, written: &Ty| match def {
-            Def::Value(id) => Some((*id, written.clone())),
-            Def::Item(over) => Some((*over, list_of(written))),
-            _ => None,
-        };
-        let mut open = Vec::from_iter(gets(def, written));
-        let mut looked_at = 0;
-        let mut seen = Vec::new();
-        while let Some((id, written)) = open.pop() {
-            looked_at += 1;
-            // A list that long is cut off, so it always ends here.
-            if looked_at > MOST_PLACES {
+        // Each with the type that what is in it by these keys must have. The last key comes first.
+        let mut open = vec![(What::Node(id), written.clone(), keys)];
+        let (mut seen, mut seen_vars) = (HashSet::new(), HashSet::new());
+        while let Some((what, written, mut keys)) = open.pop() {
+            if *places == 0 {
                 return true;
             }
+            *places -= 1;
+            let id = match what {
+                What::Node(id) => id,
+                What::In(_) => {
+                    if seen.insert((what, written.clone(), keys.clone())) {
+                        self.look_in(what, &written, &keys, puts, places, &mut open);
+                    }
+                    continue;
+                }
+            };
             let node = &self.script.nodes[id];
-            let of = &self.types[id];
+            let of = keys.iter().try_fold(&self.types[id], |of, _| match of {
+                Ty::List { of, .. } => Some(&**of),
+                _ => None,
+            });
+            if of.is_some_and(|of| self.cannot_be(of, &written)) {
+                return true;
+            }
             match &node.kind {
                 Kind::OneOf(all) => {
-                    let some = all.iter().take(MOST_PLACES);
-                    open.extend(some.map(|id| (*id, written.clone())));
+                    let all = all.iter();
+                    open.extend(all.map(|id| (What::Node(*id), written.clone(), keys.clone())));
                 }
                 Kind::Binary {
                     operator: Operator::Or,
                     left,
                     right,
-                } => open.extend([(*left, written.clone()), (*right, written)]),
+                } => {
+                    open.push((What::Node(*left), written.clone(), keys.clone()));
+                    open.push((What::Node(*right), written, keys));
+                }
                 Kind::Binary {
                     operator: Operator::And,
                     right,
                     ..
-                } => open.push((*right, written)),
-                Kind::Table(values) if let Ty::List { of, .. } = &written => {
-                    let some = values.iter().take(MOST_PLACES);
-                    open.extend(some.map(|id| (*id, (**of).clone())));
-                }
-                Kind::Element { on, key, .. }
-                    if *of == Ty::Unknown
-                        && !matches!(self.script.nodes[*key].kind, Kind::Text(Some(_))) =>
-                {
-                    open.push((*on, list_of(&written)));
-                }
-                Kind::Call { callee, .. } if self.makes_a_table(*callee) => {
-                    if self.cannot_be(&Ty::Own { metatable: true }, &written) {
+                } => open.push((What::Node(*right), written, keys)),
+                Kind::Cast(value, _) => {
+                    if !self.bears_out(*value, &self.types[id]) {
                         return true;
                     }
                 }
-                Kind::Local { var, .. } => {
-                    if self.cannot_be(of, &written) {
+                Kind::Table(_) => self.look_in(what, &written, &keys, puts, places, &mut open),
+                Kind::Member { on, sign: '.', .. } if keys.len() < MOST_LISTS => {
+                    keys.push(Key::Name(self.slice(&node.name)));
+                    open.push((What::Node(*on), written, keys));
+                }
+                Kind::Element { on, key, .. } if keys.len() < MOST_LISTS => {
+                    keys.push(self.key(*key));
+                    open.push((What::Node(*on), written, keys));
+                }
+                Kind::Call { callee, args } => {
+                    let by = &self.script.nodes[*callee];
+                    let gives_a_table =
+                        matches!(by.kind, Kind::Global) && self.slice(&by.name) == "setmetatable";
+                    let table = Ty::Own { metatable: true };
+                    if gives_a_table && keys.is_empty() && self.cannot_be(&table, &written) {
                         return true;
+                    }
+                    let name = match self.types[*callee] {
+                        Ty::Function(at) => self.names.ask(at),
+                        _ => "".into(),
+                    };
+                    if TAKE_OUT.contains(&&*name) && keys.len() < MOST_LISTS {
+                        keys.push(Key::Any);
+                    } else if !gives_a_table && !GIVE_BACK.contains(&&*name) {
+                        continue;
+                    }
+                    if let Some(first) = args.first() {
+                        open.push((What::Node(*first), written, keys));
+                    }
+                }
+                Kind::Local {
+                    var,
+                    fact,
+                    elsewhere,
+                } => {
+                    let classes = self.classes_by_is_a(*var, *fact, *elsewhere);
+                    if keys.is_empty() && self.is_shown(&self.types[id], &classes) {
+                        continue;
+                    }
+                    if !seen_vars.insert((*var, written.clone(), keys.clone())) {
+                        continue;
                     }
                     let variable = &self.script.vars[*var];
-                    let shows_more = variable.annotation.is_none() || *of == Ty::Unknown;
-                    if shows_more && !seen.contains(var) {
-                        seen.push(*var);
-                        let more = variable.defs.iter().take(MOST_PLACES);
-                        open.extend(more.filter_map(|def| gets(def, &written)));
+                    // Whether its own type is true is asked for itself.
+                    if variable.annotation.is_none() || self.types[id] == Ty::Unknown {
+                        for def in variable.defs.iter().take(*places) {
+                            let (id, more) = match def {
+                                Def::Value(id) => (*id, None),
+                                Def::Item(over) if keys.len() < MOST_LISTS => {
+                                    (*over, Some(Key::Any))
+                                }
+                                _ => continue,
+                            };
+                            let mut keys = keys.clone();
+                            keys.extend(more);
+                            open.push((What::Node(id), written.clone(), keys));
+                        }
                     }
+                    open.push((What::In(self.same[*var]), written, keys));
                 }
-                _ => {
-                    if self.cannot_be(of, &written) {
-                        return true;
-                    }
-                }
+                _ => {}
             }
         }
         false
     }
 
-    fn makes_a_table(&self, callee: NodeId) -> bool {
-        let node = &self.script.nodes[callee];
-        matches!(node.kind, Kind::Global) && self.slice(&node.name) == "setmetatable"
+    /// Adds what the text puts in there by these keys to what is `open`.
+    fn look_in(
+        &self,
+        place: What,
+        written: &Ty,
+        keys: &[Key<'a>],
+        puts: &[Put<'a>],
+        places: &mut usize,
+        open: &mut Vec<(What, Ty, Vec<Key<'a>>)>,
+    ) {
+        let first = match (keys.last(), written) {
+            (Some(key), _) => Some(*key),
+            (None, Ty::List { .. }) => Some(Key::Any),
+            (None, _) => None,
+        };
+        let from = |key: Option<Key>| {
+            let is_before = |put: &Put| (put.place, put.keys.first().copied()) < (place, key);
+            let begin = puts.partition_point(is_before);
+            puts[begin..]
+                .iter()
+                .take_while(move |put| put.place == place)
+        };
+        // Those by an unknown key, and before them the ones that have all that another table has.
+        let by_any = from(None).take_while(|put| {
+            first == Some(Key::Any) || put.keys.first().is_none_or(|key| *key == Key::Any)
+        });
+        let by_this = from(first).take_while(|put| {
+            first.is_some_and(|key| key != Key::Any) && put.keys.first() == first.as_ref()
+        });
+        for put in by_any.chain(by_this) {
+            if *places == 0 {
+                return;
+            }
+            *places -= 1;
+            let (mut written, mut keys) = (written, keys.to_vec());
+            let fits = put.keys.iter().all(|key| {
+                let asked = match (keys.pop(), written) {
+                    (Some(asked), _) => asked,
+                    (None, Ty::List { of, .. }) => {
+                        written = of;
+                        Key::Any
+                    }
+                    (None, _) => return false,
+                };
+                asked == Key::Any || *key == Key::Any || asked == *key
+            });
+            if fits {
+                open.push((put.what, written.clone(), keys));
+            }
+        }
     }
 
     /// Whether nothing that is `value` can be `written`.
     fn cannot_be(&self, value: &Ty, written: &Ty) -> bool {
         match (value, written) {
             // Nothing is said of what is plain, whatever it is.
-            (Ty::Unknown | Ty::Nil, _) | (_, Ty::Unknown | Ty::Nil | Ty::Plain) => false,
+            (Ty::Unknown, _) | (_, Ty::Unknown | Ty::Nil | Ty::Plain) => false,
             (Ty::Own { .. }, Ty::List { .. } | Ty::Own { .. }) | (Ty::Text(_), Ty::Text(_)) => {
                 false
             }
@@ -2275,6 +2498,13 @@ pub(super) fn is_deprecated(snapshot: &Snapshot, names: &Names, at: At) -> Resul
 pub(super) fn has_tag(snapshot: &Snapshot, names: &Names, at: At, tag: &str) -> Result<bool> {
     let tags = engine_data(snapshot, names, at, "tags")?;
     Ok(is_among(tag, tags.as_ref()))
+}
+
+/// The values of a table that aren't written as `name = value`.
+fn without_names(values: &[(script::Key, NodeId)]) -> impl Iterator<Item = NodeId> {
+    let named = |key: &script::Key| matches!(key, script::Key::Name(_));
+    let values = values.iter().filter(move |(key, _)| !named(key));
+    values.map(|(_, value)| *value)
 }
 
 fn is_among(tag: &str, tags: Option<&serde_json::Value>) -> bool {
