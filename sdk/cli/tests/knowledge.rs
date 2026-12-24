@@ -392,10 +392,11 @@ fn ctrl_c_ends_a_check() {
     assert_eq!(left, 0, "the other program and its folder are gone");
 }
 
-/// Such as by a computer that runs out of memory. That says nothing against the script.
+/// Such as by a computer that runs out of memory. Nothing shows what sent the signal, so the error says
+/// only how the check ended.
 #[cfg(unix)]
 #[test]
-fn a_check_that_something_else_ends_is_not_the_scripts_fault() {
+fn a_check_that_a_signal_ends_says_so() {
     let setup = Setup::new();
     let endless = Endless::start(&setup);
     let mut kill = Command::new("pkill");
