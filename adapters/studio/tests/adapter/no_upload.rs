@@ -182,6 +182,10 @@ const SCRIPTS: [(&str, Uses); 2] = [
 const CHECK_SCRIPT: &str = "toolkit/src/blender/sandbox/check.py";
 
 const CHECK_USES: Uses = &[
+    (
+        "ctypes",
+        &["CDLL", "byref", "c_int", "c_size_t", "create_string_buffer"],
+    ),
     ("json", &["load"]),
     ("os", &["path.abspath", "path.dirname", "path.join"]),
     ("socket", &["create_connection"]),
@@ -683,6 +687,10 @@ fn the_scripts_in_blender_only_measure() {
                 r#"socket.create_connection(("127.0.0.1", port), timeout=CONNECT_SECONDS).close()"#;
             assert_eq!(code.matches("socket.").count(), 1);
             assert!(code.contains(connects), "it connects elsewhere, or sends");
+            // All of the system's own library that it calls: a question that changes nothing.
+            assert_eq!(code.matches("CDLL").count(), 1);
+            assert!(code.contains("system = ctypes.CDLL(None).sysctl\n"));
+            assert!(code.contains("(ctypes.c_int * 3)(1, 49, number)\n"));
         }
     }
 

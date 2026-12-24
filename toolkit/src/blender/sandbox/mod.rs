@@ -163,11 +163,15 @@ impl Planted {
             listener,
         };
         fs::write(planted.file(), "planted")?;
-        let check = json!({
+        let mut check = json!({
             "read": planted.file(),
             "write": planted.new_file(),
             "connect": planted.listener.local_addr()?.port(),
         });
+        // A sandbox there can stop these three and still tell of other programs (decision 0020, rule 6).
+        if cfg!(target_os = "macos") {
+            check["look_into_programs"] = std::process::id().into();
+        }
         fs::write(folder.join("check.json"), check.to_string())?;
         fs::write(folder.join(CHECK_SCRIPT), CHECK)?;
         Ok(planted)
@@ -205,7 +209,7 @@ pub enum Checked {
     Holds,
     /// Something got through that it has to refuse.
     GotThrough {
-        /// `read`, `write` or `connect`.
+        /// `read`, `write`, `connect` or `look_into_programs`.
         what: Vec<&'static str>,
         /// Whether the check found it, which ends Blender before it opens the file. Otherwise it may
         /// have been the file's doing.
@@ -226,7 +230,7 @@ fn said(printed: &[u8]) -> Option<Vec<&'static str>> {
         return Some(Vec::new());
     }
     let known = |word| {
-        ["read", "write", "connect"]
+        ["read", "write", "connect", "look_into_programs"]
             .into_iter()
             .find(|name| *name == word)
     };
@@ -245,8 +249,8 @@ mod tests {
                 Some(vec![]),
             ),
             (
-                "\r\nbetterstudio-check: read connect\r\n",
-                Some(vec!["read", "connect"]),
+                "\r\nbetterstudio-check: read look_into_programs\r\n",
+                Some(vec!["read", "look_into_programs"]),
             ),
             // What a file could add.
             (
