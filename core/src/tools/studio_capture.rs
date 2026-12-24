@@ -81,7 +81,9 @@ impl Tool for StudioCapture {
                           one, is refused too, also a true one of a plain menu or loading screen. \
                           Where a mark can't settle it (on Windows, where this is unproven, in a \
                           very narrow view, or if it couldn't be drawn), black is refused as well, \
-                          and a hidden view with much drawn on it can pass; a warning says so. Also \
+                          and a hidden view with much drawn on it can pass; a warning says so. In a \
+                          playtest with Roblox's own interface switched off (Cmd+Shift+G) a large \
+                          menu is refused. Also \
                           fails if the picture can't be opened, if the camera isn't where it \
                           was asked to be, or if Studio isn't seen drawing the view. It can't tell \
                           what the picture shows: look at it. That it is new is judged only by \

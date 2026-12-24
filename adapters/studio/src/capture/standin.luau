@@ -203,6 +203,13 @@ end
 function InstanceType:GetAttribute(name)
 	return self.attributes[name]
 end
+function InstanceType:Clone()
+	local new = Instance.new(self.ClassName)
+	for _, key in { "Size", "Position", "BackgroundColor3", "BorderSizePixel" } do
+		new[key] = self["_" .. key] or self[key]
+	end
+	return new
+end
 function InstanceType:Destroy()
 	self.Parent = nil
 end
@@ -219,9 +226,50 @@ Color3 = {
 		return { r, g, b }
 	end,
 }
+local GUI_OBJECTS =
+	{ "Frame", "ScrollingFrame", "TextLabel", "TextButton", "ImageLabel", "ImageButton", "ViewportFrame" }
+function InstanceType:IsA(class)
+	return self.ClassName == class
+		or class == "GuiObject" and table.find(GUI_OBJECTS, self.ClassName) ~= nil
+		or class == "LayerCollector" and table.find({ "ScreenGui", "SurfaceGui" }, self.ClassName) ~= nil
+end
 CoreGui = Instance.new("CoreGui")
+PlayerGui = Instance.new("PlayerGui")
+-- Puts something of `class` in `parent`, where it is on the view of 1280 by 720.
+function shows(parent, class, x, y, width, height, also)
+	local new = Instance.new(class)
+	new.Visible = true
+	new.BackgroundTransparency = 0
+	new.AbsoluteRotation = 0
+	new.Text = ""
+	new.AbsolutePosition = { X = x, Y = y - 58 }
+	new.AbsoluteSize = { X = width, Y = height }
+	for key, value in also or {} do
+		new[key] = value
+	end
+	new.Parent = parent
+	return new
+end
+
+-- What Studio says it draws: `studio.drawn` for the game's own interface, and what is in CoreGui unless
+-- `studio.coreOff`. `studio.lags` is how many reads it is behind.
+local said = {}
+local Stats = setmetatable({}, {
+	__index = function(_, key)
+		assert(key == "UI2DTriangleCount" and not studio.uncounted, "that can't be read")
+		local count = if type(studio.drawn) == "function" then studio.drawn() else studio.drawn or 0
+		if not studio.coreOff then
+			for _, gui in CoreGui.children do
+				count += 2 * #gui.children
+			end
+		end
+		table.insert(said, count)
+		return said[math.max(#said - (studio.lags or 0), 1)]
+	end,
+})
 
 local services = {
+	Stats = Stats,
 	CoreGui = CoreGui,
 	HttpService = {
 		JSONDecode = function(_, text)
@@ -231,6 +279,12 @@ local services = {
 			return json_encode(value)
 		end,
 	},
+	GuiService = {
+		GetGuiInset = function()
+			return { X = 0, Y = 58 }
+		end,
+	},
+	Players = { LocalPlayer = { PlayerGui = PlayerGui } },
 	RunService = {
 		IsEdit = function()
 			return studio.edit

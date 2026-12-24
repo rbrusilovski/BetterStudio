@@ -26,6 +26,8 @@
 //! - BetterStudio's mark, which a picture has only of a hidden view (`hidden`, `hidden_notice`,
 //!   `menu_hidden`): `no_mark` (it can't be drawn), `mark_goes` (something else takes it away),
 //!   `mark_unseen` (it is there, but Studio doesn't draw it).
+//! - A playtest's own interface: `menu` and `menu_hidden` cover the view, `cover_unknown` can't be read.
+//!   Studio's count of what it draws shows the mark, but for `mark_unseen`, `rise_lost` and `fall_lost`.
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
 //!
@@ -264,6 +266,18 @@ impl Fake {
         let token = params["token"].clone();
         let is_mine = self.cameras.kept[view]["moved"]["token"] == token;
         let is_moved = self.cameras.kept[view]["moved"].is_object();
+        if client && params["mark"].is_string() && !self.capture("cover_unknown") {
+            let lost = if step == "look" {
+                "rise_lost"
+            } else {
+                "fall_lost"
+            };
+            out["counted"] = json!(!self.capture("mark_unseen") && !self.capture(lost));
+            let menu = self.capture("menu") || self.capture("menu_hidden");
+            out["covered"] = json!(if menu { 1.0 } else { 0.0 });
+        } else if client && params["mark"].is_string() {
+            out["counted"] = json!(false);
+        }
         match step.as_str() {
             "look" => {
                 if is_moved && !is_mine {

@@ -515,3 +515,119 @@ fn a_view_straight_down_has_an_up() {
     let camera = studio.step("aim", params).camera.unwrap().at();
     assert_eq!(camera.direction, [0.0, -1.0, 0.0]);
 }
+
+/// Whether Studio's count rose and fell by exactly the mark. It must never say so of a mark that Studio
+/// didn't draw, whatever the game draws meanwhile.
+#[test]
+fn a_mark_counts_as_drawn_only_if_studios_own_count_shows_it() {
+    let counted = |setup: &str| {
+        let studio = Studio::new();
+        studio.set("studio.edit = false");
+        studio.set(setup);
+        let look = studio.mark("a");
+        let done = studio.step("done", json!({ "mark": "a" }));
+        assert_eq!(done.marked, Some(true), "{setup}");
+        assert_eq!(studio.marks(), 0, "{setup}");
+        (look.counted, done.counted)
+    };
+    let (yes, no) = (Some(true), Some(false));
+    assert_eq!(counted(""), (yes, yes));
+    assert_eq!(counted("studio.drawn = 700"), (yes, yes));
+    assert_eq!(counted("studio.lags = 3"), (yes, yes), "it says so late");
+    assert_eq!(counted("studio.uncounted = true"), (None, None));
+    assert_eq!(counted("studio.coreOff = true"), (no, no));
+    // The game's own interface changes all the time, by as much as the mark could be.
+    for off in [true, false] {
+        for _ in 0..200 {
+            let busy = "studio.drawn = function() return 2 * math.random(0, 116) end";
+            let found = counted(&format!("studio.coreOff = {off}; {busy}"));
+            assert_ne!(found, (yes, yes), "off: {off}");
+        }
+    }
+    // Or once, just as the mark comes or goes: the next number is another one.
+    let once = "studio.coreOff = true
+        local reads = 0
+        studio.drawn = function() reads += 1; return if reads > 1 then 32 + 2 * 50 else 0 end";
+    let both = (0..200).filter(|_| counted(once) == (yes, yes)).count();
+    assert_eq!(both, 0);
+
+    let studio = Studio::new();
+    assert_eq!(studio.mark("a").counted, None, "in Edit");
+    let squares = "return #CoreGui.children[1].children";
+    assert_eq!(studio.0.load(squares).eval::<usize>().unwrap(), 16);
+}
+
+/// Too much is safe, too little isn't: what it says is what keeps a hidden view from passing.
+#[test]
+fn how_much_a_playtests_own_interface_covers_is_counted() {
+    let covered = |drawn: &str| {
+        let studio = Studio::new();
+        studio.set("studio.edit = false");
+        studio.set(&format!(
+            "local gui = shows(PlayerGui, 'ScreenGui', 0, 0, 1280, 720)\n{drawn}"
+        ));
+        let before = studio.mark("a").covered;
+        let after = studio.step("done", json!({ "mark": "a" })).covered;
+        assert_eq!(before, after, "{drawn}");
+        before
+    };
+    for (drawn, share) in [
+        ("", 0.0),
+        ("shows(gui, 'Frame', 0, 0, 1280, 720)", 1.0),
+        ("shows(gui, 'Frame', 0, 0, 640, 720)", 0.5),
+        // Twice the same place counts once, and what is off the view doesn't.
+        (
+            "for _ = 1, 3 do shows(gui, 'Frame', -640, 0, 1280, 720) end",
+            0.5,
+        ),
+        (
+            "shows(gui, 'Frame', 0, 0, 1280, 720, { Visible = false })",
+            0.0,
+        ),
+        (
+            "gui.Enabled = false; shows(gui, 'Frame', 0, 0, 1280, 720)",
+            0.0,
+        ),
+        // In something that isn't shown, or in a folder.
+        (
+            "shows(shows(gui, 'Frame', 0, 0, 9, 9, { Visible = false }), 'Frame', 0, 0, 1280, 720)",
+            0.0,
+        ),
+        (
+            "shows(shows(gui, 'Folder', 0, 0, 0, 0), 'Frame', 0, 0, 1280, 720)",
+            1.0,
+        ),
+        // In the 3D world.
+        (
+            "shows(shows(PlayerGui, 'SurfaceGui', 0, 0, 0, 0), 'Frame', 0, 0, 1280, 720)",
+            0.0,
+        ),
+    ] {
+        assert_eq!(covered(drawn), Some(share), "{drawn}");
+    }
+    // See-through: only what holds other things draws nothing.
+    for (class, also, share) in [
+        ("Frame", "", 0.0),
+        ("TextButton", "", 0.0),
+        ("TextLabel", "Text = 'Shop'", 1.0),
+        // It can have its picture from more than one property.
+        ("ImageLabel", "", 1.0),
+        ("ViewportFrame", "", 1.0),
+    ] {
+        let drawn = format!(
+            "shows(gui, '{class}', 0, 0, 1280, 720, {{ BackgroundTransparency = 1, {also} }})"
+        );
+        assert_eq!(covered(&drawn), Some(share), "{drawn}");
+    }
+    // Turned, it may reach further. What touches a part of the view counts for all of that part.
+    let turned = "shows(gui, 'Frame', 240, 260, 800, 200, { AbsoluteRotation = 45 })";
+    assert!(covered(turned).unwrap() > 0.6);
+    assert!(covered("shows(gui, 'Frame', 100, 100, 1, 1)").unwrap() > 0.0);
+    // Far too much to read, and nothing to read: nobody can say.
+    let many = "for _ = 1, 20001 do shows(gui, 'Frame', 0, 0, 1, 1) end";
+    assert_eq!(covered(many), None);
+    assert_eq!(covered("gui.children[1] = false"), None);
+
+    let studio = Studio::new();
+    assert_eq!(studio.mark("a").covered, None, "in Edit");
+}

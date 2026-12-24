@@ -168,10 +168,37 @@ local function takeMarks()
 	end)
 end
 
+-- How many triangles Studio says it draws for 2D interface. Nil if it can't be read.
+local function triangles()
+	local ok, count = pcall(function()
+		return game:GetService("Stats").UI2DTriangleCount
+	end)
+	return if ok then count else nil
+end
+
+-- A square is two triangles.
+local TRIANGLES = 2
+local COUNT_SECONDS = 0.5
+
+-- Whether that count comes to be `count` and is so twice running. Not waited for longer than
+-- COUNT_SECONDS.
+local function countComesTo(count)
+	local ends = os.clock() + COUNT_SECONDS
+	local times = 0
+	while os.clock() < ends do
+		task.wait()
+		times = if triangles() == count then times + 1 else 0
+		if times == 2 then
+			return true
+		end
+	end
+	return false
+end
+
 -- Draws `rows` of colours twice, at the bottom left and the top left, in case something covers one.
--- Those corners are there also if Studio draws less of the view than it says.
--- Fails if CoreGui can't be used.
-local function putMark(token, rows)
+-- Those corners are there also if Studio draws less of the view than it says. Fails if CoreGui can't
+-- be used. `more` squares are drawn under those, where nobody sees them: they are only counted.
+local function putMark(token, rows, more)
 	local mark = Instance.new("ScreenGui")
 	mark.Name = MARK
 	mark:SetAttribute("Token", token)
@@ -194,6 +221,13 @@ local function putMark(token, rows)
 			end
 		end
 	end
+	local squares = mark:GetChildren()
+	for i = 1, more do
+		local under = squares[(i - 1) % #squares + 1]:Clone()
+		under.ZIndex = 0
+		under.Parent = mark
+	end
+	mark:SetAttribute("Squares", #squares + more)
 	local CoreGui = game:GetService("CoreGui")
 	mark.Parent = CoreGui
 	task.spawn(function()
@@ -202,28 +236,115 @@ local function putMark(token, rows)
 	end)
 end
 
--- Whether the mark that this capture drew is still there as it was drawn.
-local function isMarked(token)
-	local ok, whole = pcall(function()
+-- How many squares the mark that this capture drew has, if it is still there as it was drawn.
+local function markedSquares(token)
+	local ok, squares = pcall(function()
 		local CoreGui = game:GetService("CoreGui")
 		local mark = CoreGui:FindFirstChild(MARK)
-		return mark ~= nil
-			and mark:GetAttribute("Token") == token
-			and mark.Enabled
-			and #mark:GetChildren() == 16
+		local drawn = mark:GetAttribute("Squares")
+		assert(mark:GetAttribute("Token") == token and mark.Enabled and #mark:GetChildren() == drawn)
+		return drawn
 	end)
-	return ok and whole
+	return if ok then squares else nil
+end
+
+-- With Roblox's own interface switched off (Cmd+Shift+G in a playtest) Studio draws nothing of
+-- CoreGui, and then a picture without the mark says nothing. So in a playtest Studio's own count must
+-- rise by exactly the mark's squares as they come, and fall by as many as they go. How many there are
+-- is different each time, so that a game that draws something at that moment doesn't look the same.
+local MOST_MORE = 100
+
+-- How much of the view the playtest's own 2D interface may cover, from 0 to 1: rather too much than
+-- too little. With Roblox's own interface switched off, Studio draws no mark, and then only this tells
+-- whether a menu could be hiding that the view behind it is empty. Nil if it can't be read.
+local ACROSS, DOWN = 40, 24
+local MOST_DRAWN = 20000
+
+-- Whether `object` itself draws nothing. What isn't known counts as drawn.
+local function drawsNothing(object)
+	if object.BackgroundTransparency < 1 then
+		return false
+	end
+	if object:IsA("TextLabel") or object:IsA("TextButton") then
+		return object.Text == ""
+	end
+	return object:IsA("Frame") or object:IsA("ScrollingFrame")
+end
+
+local function coveredShare(view)
+	local inset = game:GetService("GuiService"):GetGuiInset()
+	local cells, covered, seen = {}, 0, 0
+	local function cover(object)
+		local at, size = object.AbsolutePosition, object.AbsoluteSize
+		local x, y, width, height = at.X + inset.X, at.Y + inset.Y, size.X, size.Y
+		if object.AbsoluteRotation ~= 0 then
+			-- The square it can't reach out of, however it is turned.
+			local reach = math.sqrt(width ^ 2 + height ^ 2)
+			x, y = x + (width - reach) / 2, y + (height - reach) / 2
+			width, height = reach, reach
+		end
+		-- Each cell that it touches.
+		local left = math.max(math.floor(x / view.X * ACROSS), 0)
+		local right = math.min(math.ceil((x + width) / view.X * ACROSS), ACROSS) - 1
+		local top = math.max(math.floor(y / view.Y * DOWN), 0)
+		local bottom = math.min(math.ceil((y + height) / view.Y * DOWN), DOWN) - 1
+		for row = top, bottom do
+			for column = left, right do
+				local cell = row * ACROSS + column
+				if not cells[cell] then
+					cells[cell] = true
+					covered += 1
+				end
+			end
+		end
+	end
+	local function walk(parent)
+		for _, child in parent:GetChildren() do
+			if child:IsA("GuiObject") then
+				seen += 1
+				assert(seen <= MOST_DRAWN, "too much to read")
+				if not child.Visible then
+					continue
+				elseif not drawsNothing(child) then
+					cover(child)
+				end
+			elseif child:IsA("LayerCollector") and not (child:IsA("ScreenGui") and child.Enabled) then
+				-- Switched off, or drawn in the 3D world.
+				continue
+			end
+			walk(child)
+		end
+	end
+	walk(game:GetService("Players").LocalPlayer.PlayerGui)
+	return covered / (ACROSS * DOWN)
+end
+
+-- Only in a playtest: that is where Roblox's own interface was seen to be switched off.
+local function readCovered(camera)
+	if not out.is_edit and camera then
+		local ok, share = pcall(coveredShare, camera.ViewportSize)
+		out.covered = if ok then share else nil
+	end
 end
 
 if params.step == "done" then
+	local without
 	if params.mark then
-		out.marked = isMarked(params.mark)
+		local squares = markedSquares(params.mark)
+		out.marked = squares ~= nil
+		local count = triangles()
+		if squares and count and not out.is_edit then
+			without = count - squares * TRIANGLES
+		end
 	end
 	takeMarks()
 	-- Read before it is put back: this is where the picture was taken from.
 	local camera = workspace.CurrentCamera
 	if camera then
 		out.camera = stateOf(camera)
+	end
+	if params.mark then
+		readCovered(camera)
 	end
 	if params.token then
 		local moved = kept.moved
@@ -234,6 +355,9 @@ if params.step == "done" then
 			out.is_back = state == "open" or state == "closed"
 			kept.captures[params.token] = if out.is_back then "closed" else "lost"
 		end
+	end
+	if without then
+		out.counted = countComesTo(without)
 	end
 	return HttpService:JSONEncode(out)
 end
@@ -265,10 +389,14 @@ if params.step == "look" then
 	takeMarks()
 	if params.mark then
 		-- Before the frames are counted, so that Studio has drawn it by the time of the picture.
-		local ok, why = pcall(putMark, params.mark, params.rows)
+		local count = if out.is_edit then nil else triangles()
+		local more = if count then math.random(1, MOST_MORE) else 0
+		local ok, why = pcall(putMark, params.mark, params.rows, more)
 		if not ok then
 			takeMarks()
 			out.no_mark = tostring(why)
+		elseif count then
+			out.counted = countComesTo(count + (2 * 8 + more) * TRIANGLES)
 		end
 	end
 
@@ -288,6 +416,9 @@ if params.step == "look" then
 	end
 	out.camera = stateOf(camera)
 	out.viewport = { camera.ViewportSize.X, camera.ViewportSize.Y }
+	if params.mark then
+		readCovered(camera)
+	end
 elseif params.step == "aim" then
 	local left = (params.ends_ms - DateTime.now().UnixTimestampMillis) / 1000
 	local state = kept.captures[params.token]

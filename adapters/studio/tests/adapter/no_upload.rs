@@ -19,6 +19,22 @@ const SERVICES: [&str; 8] = [
     "ServerStorage",
 ];
 
+/// The services that `capture.luau` alone may use, each at one place and only to read this.
+const CAPTURE_READS: [(&str, &str); 3] = [
+    (
+        "GuiService",
+        "game:GetService(\"GuiService\"):GetGuiInset()",
+    ),
+    (
+        "Players",
+        "walk(game:GetService(\"Players\").LocalPlayer.PlayerGui)",
+    ),
+    (
+        "Stats",
+        "return game:GetService(\"Stats\").UI2DTriangleCount\n",
+    ),
+];
+
 /// What the templates may call on `AssetService`: each makes something in Studio's memory. What
 /// uploads there (`CreateAssetAsync`, `CreateAssetVersionAsync`, `PromptCreateAssetAsync`,
 /// `CreatePlaceAsync`, `SavePlaceAsync` and the like) isn't here.
@@ -307,10 +323,19 @@ fn no_template_can_upload_or_reach_the_web() {
         assert_eq!(services.len(), code.matches("GetService").count(), "{path}");
         let captures = Path::new(&path) == crate_dir().join("luau/capture.luau");
         for service in &services {
-            let marks = captures && *service == "CoreGui";
-            assert!(SERVICES.contains(service) || marks, "{path} uses {service}");
+            let reads = CAPTURE_READS.iter().any(|(read, _)| read == service);
+            let its_own = captures && (*service == "CoreGui" || reads);
+            assert!(
+                SERVICES.contains(service) || its_own,
+                "{path} uses {service}"
+            );
         }
         if captures {
+            for (service, line) in CAPTURE_READS {
+                assert_eq!(code.matches(line).count(), 1, "{path}: {service}");
+                let named = services.iter().filter(|name| **name == service);
+                assert_eq!(named.count(), 1, "{path}: {service}");
+            }
             // It draws its mark there: it looks for it by name and puts it in, and nothing else.
             let line = "local CoreGui = game:GetService(\"CoreGui\")";
             let found = code.matches("CoreGui:FindFirstChild(MARK)").count();

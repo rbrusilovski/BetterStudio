@@ -230,6 +230,55 @@ async fn a_plain_picture_is_never_accepted_on_a_missing_mark_alone_unless_black(
     }
 }
 
+/// Real Studio draws no mark after Cmd+Shift+G in a playtest. So unless Studio's own count shows that it
+/// did, a picture there is only given if the game's own interface can't be hiding that the view behind
+/// it is empty.
+#[tokio::test]
+async fn in_a_playtest_a_missing_mark_never_vouches_for_a_menu() {
+    for (scenario, why) in [
+        ("menu_hidden,capture=mark_unseen", Some("menu_covers_view")),
+        ("menu,capture=rise_lost", Some("menu_covers_view")),
+        ("menu,capture=fall_lost", Some("menu_covers_view")),
+        ("real,capture=cover_unknown", Some("menu_covers_view")),
+        ("menu_hidden", Some("view_hidden")),
+        ("hidden,capture=mark_unseen", Some("blank_picture")),
+        ("night,capture=rise_lost", Some("blank_picture")),
+        ("real,capture=rise_lost", None),
+    ] {
+        let log = LogDir::new();
+        let a = adapter(&format!("playtest=already,capture={scenario}"), &log);
+        let mut shot = take(&a, &here()).await.unwrap();
+        a.shutdown().await;
+        let found = shot.check(STUDIO);
+        assert_eq!(found.as_ref().err().map(reason), why, "{scenario}");
+        if let Ok(seen) = found {
+            assert!(seen.by_mark.is_err());
+            for (covered, accepted) in [(0.39, true), (0.4, false), (f64::NAN, false)] {
+                shot.covered = Some(covered);
+                assert_eq!(shot.check(STUDIO).is_ok(), accepted, "{covered}");
+            }
+        }
+    }
+}
+
+/// With the count, a menu or a night in a playtest is as good as in Edit.
+#[tokio::test]
+async fn in_a_playtest_a_missing_mark_that_was_counted_vouches() {
+    for scenario in ["menu", "night", "real"] {
+        let log = LogDir::new();
+        let a = adapter(&format!("playtest=already,capture={scenario}"), &log);
+        let shot = take(&a, &here()).await.unwrap();
+        a.shutdown().await;
+        assert!(shot.counted);
+        let found = shot.check(STUDIO);
+        assert_eq!(
+            found.is_ok_and(|seen| seen.by_mark.is_ok()),
+            MARK_SETTLES,
+            "{scenario}"
+        );
+    }
+}
+
 /// The mark can't be read in a picture much smaller than the view, so not finding it there says
 /// nothing.
 #[tokio::test]

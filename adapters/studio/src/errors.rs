@@ -695,6 +695,9 @@ pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> Oper
         "blank_picture" => {
             "Studio's picture may show nothing of the 3D view, so it isn't given: more than half of it is exactly one colour, or nearly all of it is one flat colour, leaving out its top right corner, where Studio may draw its view cube. A hidden 3D view looks like that. If a script or another tab is in front of it, or Studio is minimised, bring the 3D view to the front and try again. But it can also be a true picture, such as of a loading screen, a plain menu, a dark room or an empty sky. Trying again won't help then. Wait until the loading screen is gone, or in Edit mode use a camera that sees more, somewhere with light. Closing a menu or adding light can help too, but in Edit mode that changes the place, so ask the person first. Or ask them to look at it in Studio itself. If the 3D view is small, make it bigger: only a small part of its picture counts then, so a good one can be refused too."
         }
+        "menu_covers_view" => {
+            "The game's own interface covers a large part of the view in this playtest, or how much it covers couldn't be read, and BetterStudio can't tell whether the 3D view behind it was in front or hidden. So the picture isn't given. Roblox's own interface may be switched off: ask the person to click the 3D view and press Cmd+Shift+G (Ctrl+Shift+G on Windows), and try again when Roblox's own buttons are back. If they were there all along, the game's interface changes too fast to tell: try again when it is still, or close the menu. On Windows BetterStudio can't tell yet in any playtest, so only closing the menu helps there."
+        }
         "no_picture" => "Studio answered without a picture.",
         "several_pictures" => {
             "Studio answered with more than one picture, so which one shows the view isn't known."

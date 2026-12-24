@@ -26,7 +26,9 @@
 //!
 //! Studio counts frames, and answers with a picture, also while its 3D view is hidden. What tells is
 //! the mark: real Studio leaves it out of a picture of a shown view, and draws it on a hidden one. So
-//! the caller must look at the picture itself ([`Captured::check`]). Studio's and the place's text is
+//! the caller must look at the picture itself ([`Captured::check`]). In a playtest a person can switch
+//! CoreGui off, and the mark with it, so there Studio's own count of what it draws must show the mark
+//! too. Studio's and the place's text is
 //! data: it goes in fields or an error's `details`, never in its `message`.
 
 use std::future::Future;
@@ -95,6 +97,11 @@ const MARK_READS: f64 = 10.0;
 /// of 32 tries (2026-12-23, Studio 0.751). Nobody has tried it on Windows yet, so there a picture
 /// must also pass the rule for a view that couldn't be marked.
 pub const MARK_SETTLES: bool = !cfg!(windows);
+
+/// In a playtest whose mark says nothing, how much of the view the game's own interface may cover, by
+/// the template's count, before a picture is refused. What is left of a hidden view is one exact
+/// colour, and more than half of that is refused as blank. So this must stay under a half.
+const MENU_COVERS: f64 = 0.4;
 
 /// The time kept back to put the camera back, in at most two tries: enough to start a new server if
 /// the old one hangs.
@@ -221,6 +228,12 @@ pub struct Captured {
     pub mark: Result<(), &'static str>,
     /// Studio's own words for why the mark couldn't be drawn: data.
     pub no_mark: Option<String>,
+    /// In a playtest: Studio's own count of what it draws rose and fell by exactly the mark, so Studio
+    /// really drew it. False in Edit, where it isn't counted.
+    pub counted: bool,
+    /// How much of the view the playtest's own 2D interface may cover, from 0 to 1. None in Edit, or if
+    /// it couldn't be read.
+    pub covered: Option<f64>,
     /// What the agent should know besides.
     pub warnings: Vec<String>,
 }
@@ -250,6 +263,12 @@ impl Captured {
     /// With a script tab in front, real Studio gave a white one with only its view cube, which passed
     /// as the view. So the top right corner doesn't count: a quarter of the picture, or more where the
     /// cube could reach further ([`CUBE`]). That goes by the view's size as Studio reports it.
+    ///
+    /// In a playtest, Cmd+Shift+G switches off everything in CoreGui, and with it the mark: real Studio
+    /// then gave a hidden view under a full-screen menu that looked like a shown one. So in a playtest a
+    /// missing mark counts only if Studio's own count shows that it was drawn. Otherwise a picture is
+    /// refused if the game's own interface could be hiding that there is nothing behind it
+    /// ([`MENU_COVERS`]).
     ///
     /// Plugins and the place can also draw on a hidden view: real Studio gave a dark one with the
     /// cube and a plugin's notice. So a picture of which more than half is exactly one colour shows
@@ -282,10 +301,18 @@ impl Captured {
             Err(why) => Err(why),
             Ok(()) if !reads => Err("the picture is much smaller than the view"),
             Ok(()) if !MARK_SETTLES => Err("nobody has tried it on Windows yet"),
+            Ok(()) if self.mode == Mode::Play && !self.counted => Err(
+                "nothing shows that Studio drew it: Roblox's own interface may be switched off \
+                 (Cmd+Shift+G, or Ctrl+Shift+G on Windows), or the game's own changes too fast to tell",
+            ),
             Ok(()) => Ok(()),
         };
         if plain && !(by_mark.is_ok() && opened.is_black()) {
             return Err(failed("blank_picture"));
+        }
+        let could_hide_it = !self.covered.is_some_and(|share| share < MENU_COVERS);
+        if by_mark.is_err() && self.mode == Mode::Play && could_hide_it {
+            return Err(failed("menu_covers_view"));
         }
         Ok(Seen {
             picture: opened.info,
@@ -326,6 +353,13 @@ struct StepAnswer {
     /// `done`: whether the mark was still there.
     #[serde(default)]
     marked: Option<bool>,
+    /// `look` and `done`, in a playtest: whether Studio's count of what it draws rose, or fell, by
+    /// exactly the mark. Left out if it can't be read.
+    #[serde(default)]
+    counted: Option<bool>,
+    /// `look` and `done`, in a playtest: how much of the view the game's own interface may cover.
+    #[serde(default)]
+    covered: Option<f64>,
 }
 
 /// What became of a camera that an earlier capture moved and never put back itself.
@@ -716,6 +750,8 @@ impl StudioAdapter {
                     camera: None,
                     // The try whose answer was lost may have taken the mark away.
                     marked: None,
+                    counted: None,
+                    covered: None,
                     ..again
                 })
             }
@@ -876,10 +912,14 @@ fn taken(
     } else {
         Ok(())
     };
+    // At the picture it can have been either.
+    let covered = shot.look.covered.zip(done.covered);
     Ok(Captured {
         picture,
         mark,
         no_mark,
+        counted: (shot.look.counted, done.counted) == (Some(true), Some(true)),
+        covered: covered.map(|(before, after)| before.max(after)),
         place: Place {
             name,
             place_id: (place_id > 0).then_some(place_id),
@@ -1051,8 +1091,9 @@ mod tests {
         // The mark is made, put in CoreGui and taken away in this part alone.
         let (before, rest) = CAPTURE_LUAU.split_once("\nlocal MARK = ").unwrap();
         let (mark, after) = rest.split_once("\nif params.step == \"done\"").unwrap();
-        assert_eq!(mark.matches(".Parent = ").count(), 2);
-        assert_eq!(mark.matches(".Parent").count(), 2);
+        assert_eq!(mark.matches(".Parent = ").count(), 3);
+        assert_eq!(mark.matches(".Parent").count(), 3);
+        assert!(mark.contains("under.Parent = mark"));
         assert!(CAPTURE_LUAU.contains("\nlocal MARK = \"BetterStudioCaptureMark\"\n"));
         assert_eq!(CAPTURE_LUAU.matches("MARK = ").count(), 1);
         assert!(mark.contains("square.Parent = mark"));
