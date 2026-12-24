@@ -787,7 +787,7 @@ impl Reference {
 
     /// Whether everything with exactly this name is deprecated.
     pub(crate) fn is_deprecated(&self, name: &str) -> Result<bool> {
-        let hits = self.names.resolve(name).hits;
+        let hits = self.names.exactly(name);
         for hit in &hits {
             if !facts::deprecated(&self.snapshot, &self.names.get(hit.at).id)? {
                 return Ok(false);

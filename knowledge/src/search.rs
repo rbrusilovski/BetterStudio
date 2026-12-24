@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::lookup::{
     MOST_TOKENS, Reader, Reference, Refused, SnapshotUsed, Source, Status, Stream, WRAPPING, cost,
-    source_of,
+    fitting, source_of,
 };
 use crate::place::Place;
 use crate::store::{StoredRecord, damaged, unreadable};
@@ -58,8 +58,12 @@ const MOST_NAMES: usize = 5;
 const MOST_DEPRECATED: usize = 5;
 /// How many tokens of each passage to show when there is room.
 const USUAL_QUOTE: usize = 800;
-/// The most of a title that is shown, in characters.
+/// The most of a title that is shown, in characters and in tokens.
 const MOST_TITLE: usize = 300;
+const MOST_TITLE_TOKENS: usize = 150;
+/// The most tokens of a question: an answer repeats the words that it can't find. English of the
+/// longest length has about half as many.
+const COSTLIEST_QUESTION: usize = 500;
 /// Below this, a passage is left for the next answer rather than cut shorter.
 const LEAST_QUOTE: usize = 150;
 
@@ -317,6 +321,12 @@ impl Reader {
                 "that question is longer than {LONGEST_QUESTION} characters: ask it shorter"
             )));
         }
+        if cost(&question.question) > COSTLIEST_QUESTION {
+            return Err(Refused::Query(
+                "that question has too many long or unusual words: ask it shorter, in English"
+                    .into(),
+            ));
+        }
         let reference = self.open(place).map_err(Refused::Snapshot)?;
         reference
             .search(question, findings)
@@ -406,7 +416,7 @@ impl Reference {
         let mut answer = PageText {
             title: shortened(&page.title),
             whose: page.words.clone(),
-            as_of: as_of_page(page),
+            as_of: self.as_of(page),
             careful: careful_with(page),
             disagreements: self.disagreements(findings, &about_it, &mut sources)?,
             quote: String::new(),
@@ -433,7 +443,7 @@ impl Reference {
             )?);
         }
         let index = index.as_ref().expect("it was just made");
-        let question_sides = sides::named(&question.question);
+        let question_sides = sides::asked_about(&question.question);
         let from = question.from.unwrap_or(0) as usize;
         let question_says_nothing = index::says_nothing(&question.question);
         let mut asked = self.names_in(&question.question, question_says_nothing);
@@ -717,7 +727,7 @@ impl Reference {
         let mut found = Found {
             title: shortened(&passage.title.join(" > ")),
             whose: passage.words.clone(),
-            as_of: as_of_page(&stored),
+            as_of: self.as_of(&stored),
             source: String::new(),
             speaks_of,
             careful,
@@ -733,13 +743,7 @@ impl Reference {
                     from: number(*from),
                 });
             }
-            Spot::Entry { name, .. } => {
-                found.as_of = format!(
-                    "Roblox's reference for Studio {}",
-                    self.snapshot.manifest().studio_build
-                );
-                found.look_up = Some(name.clone());
-            }
+            Spot::Entry { name, .. } => found.look_up = Some(name.clone()),
             Spot::Finding(_) | Spot::Disagreement(_) => {}
         }
         found.source = source_of(stored, |_| false).file;
@@ -775,7 +779,7 @@ impl Reference {
         // `Touched` alone can also be the first word of a sentence, or anybody's name. Items of
         // enums have too many ordinary names, such as `I` and `Windows`.
         let in_backticks = question.split('`').skip(1).step_by(2);
-        let capitalized = capitalized(question).into_iter();
+        let capitalized = self.capitalized(question).into_iter();
         let capitalized = capitalized.filter(|word| says_nothing || !index::is_ignored(word));
         for word in capitalized.chain(in_backticks) {
             if self.names.has_more_than_items(word) {
@@ -785,6 +789,45 @@ impl Reference {
         let mut seen = HashSet::new();
         names.retain(|name| seen.insert(name.clone()));
         names
+    }
+
+    /// The single words with a capital in a question. One that begins a sentence doesn't count,
+    /// unless it is the whole question. Two in a row are the name of something else, such as
+    /// `Open Cloud`, unless the second is a member of the first.
+    fn capitalized<'a>(&self, question: &'a str) -> Vec<&'a str> {
+        let trimmed = |piece: &'a str| piece.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let pieces: Vec<&str> = question.split_whitespace().collect();
+        if let [alone] = pieces.as_slice()
+            && !trimmed(alone).is_empty()
+        {
+            return vec![trimmed(alone)];
+        }
+        let begins = |at: usize| at == 0 || pieces[at - 1].ends_with(['.', '?', '!', ':']);
+        let are_one_name = |at: usize| {
+            let (first, second) = (pieces[at], pieces[at + 1]);
+            let together = first == trimmed(first) && second.starts_with(trimmed(second));
+            let (first, second) = (trimmed(first), trimmed(second));
+            // Any first word has a capital, so one that begins only counts as a type.
+            let is_part = !index::is_ignored(first) && (!begins(at) || self.names.is_type(first));
+            let is_member = || {
+                let member = self.names.resolve(&format!("{first}.{second}"));
+                member.status == Status::Found
+            };
+            let alike = has_one_capital(first) && has_one_capital(second);
+            together && alike && is_part && !index::is_ignored(second) && !is_member()
+        };
+        let mut words = Vec::new();
+        for (at, piece) in pieces.iter().enumerate() {
+            let word = trimmed(piece);
+            let is_word = word.chars().all(|c| c.is_ascii_alphanumeric());
+            let capital = word.starts_with(|c: char| c.is_ascii_uppercase());
+            let in_another =
+                || (at > 0 && are_one_name(at - 1)) || (at + 1 < pieces.len() && are_one_name(at));
+            if is_word && capital && !begins(at) && !in_another() {
+                words.push(word);
+            }
+        }
+        words
     }
 
     /// The names of one function or tool in a question, and the types in its `Type.Member`s.
@@ -802,6 +845,19 @@ impl Reference {
             }
         }
         (functions, types)
+    }
+
+    /// The Studio build that `stored` is for, or the date of a page that states none.
+    fn as_of(&self, stored: &StoredRecord) -> String {
+        if stored.kind == "engine" {
+            let build = &self.snapshot.manifest().studio_build;
+            return format!("Roblox's reference for Studio {build}");
+        }
+        let date = stored.source.commit_date.split('T').next();
+        format!(
+            "The page as it was on {}. It states no Studio build.",
+            date.unwrap_or_default()
+        )
     }
 
     /// What one side says where the snapshot has it, as somebody compared it.
@@ -849,7 +905,7 @@ impl Reference {
                         Some(stored) => {
                             let text = self.text_under(theirs, &stored)?;
                             let same = sha256_hex(text.as_bytes()) == theirs.sha256;
-                            let position = position_of(theirs, &stored, same);
+                            let position = position_of(theirs, &stored, self.as_of(&stored), same);
                             disagreement.positions.push(position);
                             let written = |covers: &str| covers != "code samples";
                             add_source(sources, source_of(stored, written));
@@ -898,11 +954,11 @@ fn taking_part(
     part.map(|(at, _)| at).collect()
 }
 
-fn position_of(theirs: &Theirs, stored: &StoredRecord, same: bool) -> Position {
+fn position_of(theirs: &Theirs, stored: &StoredRecord, as_of: String, same: bool) -> Position {
     Position {
         whose: stored.words.clone(),
         says: theirs.says.clone(),
-        as_of: as_of_page(stored),
+        as_of,
         applies_to: theirs.applies_to.clone(),
         link: stored.link.clone(),
         source: Some(source_of(stored.clone(), |_| false).file),
@@ -930,11 +986,11 @@ fn add_source(sources: &mut Vec<Source>, source: Source) {
 }
 
 pub(crate) fn shortened(title: &str) -> String {
-    let mut short: String = title.chars().take(MOST_TITLE).collect();
-    if short.len() < title.len() {
-        short.push('…');
-    }
-    short
+    let start = title.char_indices().nth(MOST_TITLE);
+    let start = &title[..start.map_or(title.len(), |(at, _)| at)];
+    let short = fitting(start, MOST_TITLE_TOKENS);
+    let cut = if short.len() < title.len() { "…" } else { "" };
+    format!("{short}{cut}")
 }
 
 fn in_code(names: &[String]) -> String {
@@ -953,14 +1009,6 @@ fn under(page: &str, heading: &str) -> String {
 /// Everything a passage says, its headings included.
 fn whole(passage: &Passage) -> String {
     format!("{}\n{}", passage.title.join("\n"), passage.text)
-}
-
-fn as_of_page(page: &StoredRecord) -> String {
-    let date = page.source.commit_date.split('T').next();
-    format!(
-        "The page as it was on {}. It states no Studio build.",
-        date.unwrap_or_default()
-    )
 }
 
 fn careful_with(page: &StoredRecord) -> Vec<String> {
@@ -1042,19 +1090,12 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
     says.join(" ")
 }
 
-/// The single words with a capital that don't begin a sentence.
-fn capitalized(text: &str) -> Vec<&str> {
-    let mut words = Vec::new();
-    let mut begins = true;
-    for piece in text.split_whitespace() {
-        let word = piece.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        let is_word = word.chars().all(|c| c.is_ascii_alphanumeric());
-        if is_word && word.starts_with(|c: char| c.is_ascii_uppercase()) && !begins {
-            words.push(word);
-        }
-        begins = piece.ends_with(['.', '?', '!', ':']);
-    }
-    words
+/// Whether `word` is written like `Word`.
+fn has_one_capital(word: &str) -> bool {
+    let small = |c: char| c.is_ascii_lowercase();
+    word.starts_with(|c: char| c.is_ascii_uppercase())
+        && word.len() > 1
+        && word[1..].chars().all(small)
 }
 
 /// Names such as `run_all`, which tools have and Roblox's API doesn't.

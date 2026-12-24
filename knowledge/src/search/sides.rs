@@ -30,7 +30,7 @@ impl Side {
             Side::Editing => "editing in Studio",
             Side::Playing => "a running game",
             Side::Plugin => "plugins",
-            Side::Game => "published games",
+            Side::Game => "games",
         }
     }
 }
@@ -84,7 +84,16 @@ const NAMED_BY: [(Side, &[&str]); 6] = [
             "game runs",
         ],
     ),
-    (Side::Plugin, &["plugin", "plugins"]),
+    (
+        Side::Plugin,
+        &[
+            "plugin",
+            "plugins",
+            "plugingui",
+            "dockwidgetplugingui",
+            "pluginmouse",
+        ],
+    ),
     (
         Side::Game,
         &[
@@ -97,6 +106,45 @@ const NAMED_BY: [(Side, &[&str]); 6] = [
         ],
     ),
 ];
+
+/// How a question names a game as its side. A page says `in a game` of anything.
+const IN_A_GAME: [&str; 2] = ["in", "inside"];
+const WHOSE_GAME: [&str; 8] = ["a", "an", "any", "my", "our", "the", "this", "your"];
+const A_GAME: [&str; 4] = ["game", "games", "experience", "experiences"];
+
+/// What rules out the side after it: `not in a plugin`. These little words can stand between.
+const RULES_OUT: [&str; 3] = ["not", "without", "outside"];
+const BETWEEN: [&str; 12] = [
+    "a", "an", "at", "by", "for", "from", "in", "my", "of", "on", "the", "with",
+];
+
+/// The sides that a question is about.
+pub(super) fn asked_about(question: &str) -> Vec<Side> {
+    let small = question.to_lowercase();
+    let all: Vec<&str> = small.split(|c: char| !c.is_alphanumeric()).collect();
+    let all: Vec<&str> = all.into_iter().filter(|word| !word.is_empty()).collect();
+    let is = |at: Option<usize>, list: &[&str]| at.is_some_and(|at| list.contains(&all[at]));
+    let mut kept = Vec::new();
+    let mut in_a_game = false;
+    for (at, word) in all.iter().enumerate() {
+        let mut before = at.checked_sub(1);
+        while is(before, &BETWEEN) {
+            before = before.and_then(|at| at.checked_sub(1));
+        }
+        if is(before, &RULES_OUT) && !named(word).is_empty() {
+            continue;
+        }
+        kept.push(*word);
+        let whose = at.checked_sub(1);
+        let before = whose.and_then(|at| at.checked_sub(1));
+        in_a_game |= A_GAME.contains(word) && is(whose, &WHOSE_GAME) && is(before, &IN_A_GAME);
+    }
+    let mut sides = named(&kept.join(" "));
+    if in_a_game && !sides.contains(&Side::Game) {
+        sides.push(Side::Game);
+    }
+    sides
+}
 
 /// The sides that `text` names.
 pub(super) fn named(text: &str) -> Vec<Side> {
@@ -150,7 +198,34 @@ mod tests {
             named("While editing, a plugin can"),
             [Side::Editing, Side::Plugin]
         );
+        assert_eq!(named("Shows a PluginGui"), [Side::Plugin]);
         assert!(named("Studio's MCP server observes credits").is_empty());
+    }
+
+    #[test]
+    fn a_question_says_its_side_in_more_ways() {
+        for (question, sides) in [
+            ("How do I undo a change in my game?", vec![Side::Game]),
+            ("Can a button in the experience do it?", vec![Side::Game]),
+            (
+                "How do I get the mouse in a game, not in a plugin?",
+                vec![Side::Game],
+            ),
+            (
+                "Does it run on the client, not the server?",
+                vec![Side::Client],
+            ),
+            (
+                "Does a plugin of mine run in my game?",
+                vec![Side::Plugin, Side::Game],
+            ),
+            ("Why does my plugin not open?", vec![Side::Plugin]),
+            ("How do I make a game about plants?", vec![]),
+        ] {
+            assert_eq!(asked_about(question), sides, "{question}");
+        }
+        // A page that says so can still be about plugins alone.
+        assert_eq!(named("A plugin in a game's place"), [Side::Plugin]);
     }
 
     #[test]

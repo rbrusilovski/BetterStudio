@@ -79,7 +79,7 @@ const IGNORED: &str = "a about across actually after again all already also alwa
 /// `way point` as `waypoint`. The others never join a neighbour, or `a part` would be `apart`.
 const HALF_A_NAME: [&str; 6] = ["game", "games", "start", "way", "work", "works"];
 /// These only join the word before them: `set up` is `setup`, but `up right` isn't `upright`.
-const SECOND_HALF: [&str; 6] = ["down", "off", "out", "over", "through", "up"];
+const SECOND_HALF: [&str; 7] = ["down", "in", "off", "out", "over", "through", "up"];
 
 /// Forms of one word that don't share a stem. This is English, not Roblox: what a word has to do
 /// with another is never guessed.
@@ -261,13 +261,14 @@ pub(crate) fn says_nothing(question: &str) -> bool {
     pieces(&without_short_forms(question)).all(is_ignored)
 }
 
-/// Two neighbours in a question as one word, when they can be one.
-fn joined(first: &str, second: &str) -> Option<String> {
+/// Two neighbours in a question as one word, when they can be one. With a hyphen between them they
+/// always can: `add-on` is `addon`, while `drag on` isn't `dragon`.
+fn joined(first: &str, second: &str, hyphen: bool) -> Option<String> {
     let first_can = !is_ignored(first) || HALF_A_NAME.contains(&first.to_lowercase().as_str());
     let small = second.to_lowercase();
     let half = HALF_A_NAME.iter().chain(&SECOND_HALF);
     let second_can = !is_ignored(second) || half.into_iter().any(|half| *half == small);
-    (first_can && second_can).then(|| format!("{first}{second}").to_lowercase())
+    (hyphen || (first_can && second_can)).then(|| format!("{first}{second}").to_lowercase())
 }
 
 /// `TweenService` as `Tween Service`, so that a question in plain words finds it.
@@ -503,8 +504,13 @@ impl Index {
         let best_first =
             |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
         for of_name in &mut entries {
-            of_name.sort_by(|a, b| best_first(&(rank(*a), *a), &(rank(*b), *b)));
-            of_name.truncate(PER_NAME);
+            let mut ranked: Vec<(f64, usize)> = of_name.iter().map(|at| (rank(*at), *at)).collect();
+            ranked.sort_by(best_first);
+            *of_name = ranked
+                .into_iter()
+                .take(PER_NAME)
+                .map(|(_, at)| at)
+                .collect();
         }
         let first_of_name: HashSet<usize> = entries.iter().flatten().copied().collect();
         let odd = rows.len() / ONE_ODD_WORD_IN;
@@ -642,6 +648,15 @@ impl Index {
         let mut rows = Vec::new();
         let question = without_short_forms(question);
         let all: Vec<&str> = pieces(&question).collect();
+        // The words that a hyphen joins to the one before.
+        let mut hyphens = HashSet::new();
+        let mut before = 0;
+        for word in question.split(['-', '\u{2010}', '\u{2011}']) {
+            if before > 0 && word.starts_with(char::is_alphanumeric) {
+                hyphens.insert(before);
+            }
+            before += pieces(word).count();
+        }
         for (at, piece) in all.iter().enumerate() {
             let asked = piece.to_lowercase();
             if is_ignored(&asked) || found.words.contains(&asked) {
@@ -652,12 +667,27 @@ impl Index {
                 break;
             }
             let mut forms = self.forms(piece);
-            let before = at.checked_sub(1).and_then(|at| joined(all[at], piece));
-            let after = all.get(at + 1).and_then(|after| joined(piece, after));
-            for both in [before, after].into_iter().flatten() {
-                if self.is_written(&both, WRITTEN_AS_ONE) {
-                    forms.push(both);
+            // With the word before it, and with the one after it.
+            for second in [at, at + 1] {
+                let (Some(first), Some(last)) = (
+                    second.checked_sub(1).map(|first| all[first]),
+                    all.get(second),
+                ) else {
+                    continue;
+                };
+                let Some(both) = joined(first, last, hyphens.contains(&second)) else {
+                    continue;
+                };
+                if self.times(&both) < WRITTEN_AS_ONE {
+                    continue;
                 }
+                // `plug in` is most likely `plugin`, which the sources write more often than
+                // `plug`. `built-in` is still `built` too.
+                let other = if second == at { first } else { last };
+                if is_ignored(other) && self.times(&both) > self.times(&asked) {
+                    forms.clear();
+                }
+                forms.push(both);
             }
             let mut shares = self.shares(&forms)?;
             if shares.by_passage.is_empty() {
@@ -678,10 +708,9 @@ impl Index {
         Ok(rows)
     }
 
-    fn is_written(&self, word: &str, times: u32) -> bool {
-        self.vocabulary
-            .get(word)
-            .is_some_and(|count| *count >= times)
+    /// How often the sources have `word`.
+    fn times(&self, word: &str) -> u32 {
+        self.vocabulary.get(word).copied().unwrap_or(0)
     }
 
     /// How else the sources may write a word: `DataStore` as `data store`, `built` as `build`,
@@ -998,17 +1027,19 @@ mod tests {
 
     #[test]
     fn only_halves_of_names_join_their_neighbour() {
-        assert_eq!(joined("way", "Point").as_deref(), Some("waypoint"));
-        assert_eq!(joined("set", "up").as_deref(), Some("setup"));
-        assert_eq!(joined("data", "Store").as_deref(), Some("datastore"));
+        assert_eq!(joined("way", "Point", false).as_deref(), Some("waypoint"));
+        assert_eq!(joined("set", "up", false).as_deref(), Some("setup"));
+        assert_eq!(joined("plug", "in", false).as_deref(), Some("plugin"));
+        assert_eq!(joined("data", "Store", false).as_deref(), Some("datastore"));
         for (first, second) in [
             ("a", "part"),
             ("up", "right"),
             ("t", "able"),
             ("drag", "on"),
         ] {
-            assert_eq!(joined(first, second), None, "{first} {second}");
+            assert_eq!(joined(first, second, false), None, "{first} {second}");
         }
+        assert_eq!(joined("add", "on", true).as_deref(), Some("addon"));
     }
 
     #[test]

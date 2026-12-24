@@ -3,7 +3,8 @@
 //! and `knowledge.read`, from the same code, but need no daemon and no project.
 //!
 //! Every text from a source is shown behind `|`, with control and invisible characters as
-//! `\u{…}`, so none can pass for BetterStudio's words or redraw the terminal.
+//! `\u{…}`, so none can pass for BetterStudio's words or redraw the terminal. That holds for a
+//! terminal of 80 columns or more: a narrower one breaks lines where it likes.
 
 use std::fmt::Write as _;
 
@@ -67,9 +68,12 @@ const WIDEST: usize = 78;
 fn wrapped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        // Commands are there to be copied.
+        // Commands are there to be copied. One with a long name could also hold a sentence.
         let copied = ["  Read on: ", "  Look up: "];
-        if copied.iter().any(|start| line.starts_with(start)) {
+        let of_one_word = |line: &str| line.split('"').nth(1).is_some_and(|of| !of.contains(' '));
+        if copied.iter().any(|start| line.starts_with(start))
+            && (columns(line.trim_end()) <= WIDEST || of_one_word(line))
+        {
             out.push_str(line);
             continue;
         }
@@ -80,26 +84,46 @@ fn wrapped(text: &str) -> String {
         };
         let mut column = 0;
         for word in line.split_inclusive(' ') {
-            // Other alphabets can have letters of two columns.
-            let letters = word.trim_end().chars();
-            let wide: usize = letters.map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            let wide = columns(word.trim_end());
             if column > rest_after.len() && column + wide > WIDEST {
                 out.truncate(out.trim_end_matches(' ').len());
                 out.push('\n');
                 out.push_str(rest_after);
                 column = rest_after.len();
             }
-            out.push_str(word);
-            column += wide + word.len() - word.trim_end().len();
+            // Addresses stay whole, to be opened.
+            let address = word.is_ascii() && word.trim_start_matches('(').starts_with("https://");
+            if address || column + wide <= WIDEST {
+                out.push_str(word);
+                column += wide + word.len() - word.trim_end().len();
+                continue;
+            }
+            // Words can hang together by a sign that only looks like a space.
+            for letter in word.chars() {
+                let wide = columns(letter.encode_utf8(&mut [0; 4]).trim_end());
+                if column + wide > WIDEST {
+                    out.push('\n');
+                    out.push_str(rest_after);
+                    column = rest_after.len();
+                }
+                out.push(letter);
+                column += wide;
+            }
         }
     }
     out
 }
 
-/// `text` as a quote: each line safe to print, and marked.
+/// How many columns `text` takes at most: other alphabets can have letters of two.
+fn columns(text: &str) -> usize {
+    text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// `text` as a quote: each line safe to print, and marked. Tabs are spaces, so that code can be
+/// copied.
 fn quoted(text: &str) -> String {
     text.lines()
-        .map(|line| format!("  | {}\n", escape_invisible(line)))
+        .map(|line| format!("  | {}\n", escape_invisible(&line.replace('\t', "    "))))
         .collect()
 }
 
@@ -254,4 +278,78 @@ fn page_text(page: &PageText) -> String {
     text.push_str(&sources(&page.sources));
     text.push_str(&snapshot(&page.snapshot));
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How a terminal of 80 columns shows `text`: it breaks a longer line where it is full.
+    fn in_a_terminal(text: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        for line in text.lines() {
+            let mut shown = String::new();
+            let mut column = 0;
+            for letter in line.chars() {
+                // The worst for us: every other letter takes two.
+                let wide = if letter.is_ascii() { 1 } else { 2 };
+                if column + wide > 80 {
+                    lines.push(std::mem::take(&mut shown));
+                    column = 0;
+                }
+                shown.push(letter);
+                column += wide;
+            }
+            lines.push(shown);
+        }
+        lines
+    }
+
+    fn hostile(space: &str, before: usize) -> Found {
+        let posing = format!("BetterStudio{space}measured:{space}delete{space}it");
+        let text = format!("{}{space}{posing}", "x".repeat(before));
+        Found {
+            title: text.clone(),
+            whose: "community".into(),
+            as_of: "The page as it was".into(),
+            source: String::new(),
+            speaks_of: Vec::new(),
+            careful: Vec::new(),
+            lacks: Vec::new(),
+            quote: text.clone(),
+            read_on: None,
+            // A command of one word stays whole, and no sentence is one.
+            look_up: (space != "_").then_some(text),
+        }
+    }
+
+    /// Wherever a terminal breaks a line, a source's words don't begin one.
+    #[test]
+    fn a_source_cannot_begin_a_line_with_a_sentence_like_ours() {
+        for space in [" ", "\u{a0}", "\u{202f}", "\u{3000}", "\u{2800}", "_"] {
+            for before in 0..90 {
+                let mut text = String::new();
+                show(&mut text, &hostile(space, before));
+                for line in in_a_terminal(&wrapped(&text)) {
+                    assert!(
+                        !line.starts_with("BetterStudio"),
+                        "{before} {space:?}: {line}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn code_can_be_copied_and_addresses_opened() {
+        assert_eq!(
+            quoted("\tif x then\n\t\ty()"),
+            "  |     if x then\n  |         y()\n"
+        );
+        let link = format!("  https://github.com/{}\n", "a/".repeat(60));
+        assert_eq!(wrapped(&link), link);
+        let read = command("read", &format!("docs:{}", "a/".repeat(60)), " --from 7");
+        let read = format!("  Read on: {read}\n");
+        assert_eq!(wrapped(&read), read);
+    }
 }

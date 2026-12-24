@@ -8,6 +8,8 @@ use betterstudio_protocol::digest::sha256_hex;
 
 use crate::archive::Files;
 use crate::error::{Error, ErrorKind, Result};
+use crate::lookup::names::LONGEST_NAME;
+use crate::search::shortened;
 use crate::sources::{ENGINE_FOLDER, Repository, STUDIO_VERSION, SourceKind};
 use crate::yaml::{self, Node};
 
@@ -171,11 +173,35 @@ impl KnownLines {
 
 /// The longest path of a file, in characters. The longest today has 104.
 const LONGEST_PATH: usize = 250;
+/// The most text of one repository, in bytes. Every question's index is made from all of it. The
+/// most today is 18 million.
+const MOST_TEXT: usize = 60_000_000;
+/// The most names of the engine reference. Today it has about 10,000.
+const MOST_NAMES: usize = 50_000;
+/// How often the reference has one name, its type included. Today that is up to 6, for the forms
+/// of one constructor. A lookup reads all of them.
+const MOST_WITH_ONE_NAME: u32 = 100;
+
+/// Whether `path` is made of what every path has today. It stands in every answer about the file:
+/// other letters could cost more than an answer holds, and spaces could make it read as a sentence.
+fn is_plain_path(path: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-/".contains(&byte);
+    path.len() <= LONGEST_PATH && path.bytes().all(plain)
+}
 
 /// Reads every file of one repository.
 pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Result<Imported> {
     let mut done = Imported::default();
     let mut seen: HashMap<String, String> = HashMap::new();
+    let too_much = |what: &str| {
+        let message = format!("{} has far more {what} than it ever had", repo.name);
+        Error::new(ErrorKind::Unreadable, message)
+    };
+    if files.values().map(Vec::len).sum::<usize>() > MOST_TEXT {
+        return Err(too_much("text"));
+    }
+    let mut names = 0;
+    let mut times: HashMap<String, u32> = HashMap::new();
     for (path, bytes) in files {
         let bad = |what: &str| {
             Error::new(
@@ -186,9 +212,10 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
                 ),
             )
         };
-        // It stands in every answer about the file, so a longer one would push the answer out.
-        if path.chars().count() > LONGEST_PATH {
-            return Err(bad("its path is too long"));
+        if !is_plain_path(path) {
+            return Err(bad(
+                "its path is too long, or has more than letters, digits, `.`, `_`, `-` and `/`",
+            ));
         }
         let text = std::str::from_utf8(bytes)
             .map_err(|_| bad("it isn't text"))?
@@ -205,6 +232,21 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
             _ => Ok(code(repo, path, text, roblox_docs)),
         }
         .map_err(|what| bad(&what))?;
+        names += record.symbols.len();
+        if names > MOST_NAMES {
+            return Err(too_much("names in its reference"));
+        }
+        // Items and operators are written without their type.
+        let without_type = ["enum_item", "math_operation"];
+        for symbol in &record.symbols {
+            if !without_type.contains(&symbol.kind.as_str()) {
+                let times = times.entry(symbol.name.clone()).or_default();
+                *times += 1;
+                if *times > MOST_WITH_ONE_NAME {
+                    return Err(bad("the reference has one of its names too often"));
+                }
+            }
+        }
         if !record.text.trim().is_empty() {
             let digest = sha256_hex(record.text.as_bytes());
             match seen.get(&digest) {
@@ -348,7 +390,7 @@ fn page(
         .or_else(|| setting("name"))
         .or_else(heading)
         .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string());
-    let mut record = blank(repo, path, RecordKind::Page, title);
+    let mut record = blank(repo, path, RecordKind::Page, shortened(&title));
     record.front_matter = front.map(str::to_string);
     record.text = body.to_string();
     match repo.kind {
@@ -575,6 +617,9 @@ fn symbol(
     mut fields: BTreeMap<String, Node>,
 ) -> std::result::Result<Symbol, String> {
     let name = take_text(&mut fields, "name").ok_or("something in it has no name")?;
+    if name.len() > LONGEST_NAME {
+        return Err("a name in it is too long".into());
+    }
     let mut done = Symbol {
         id,
         kind: kind.into(),
@@ -614,4 +659,84 @@ fn take_summaries(fields: &mut BTreeMap<String, Node>, key: &str) -> Vec<Option<
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::Sources;
+
+    /// What importing these files of the creator docs says is wrong with them.
+    fn refused(files: Vec<(String, Vec<u8>)>) -> String {
+        let sources = Sources::pinned();
+        let mut repos = sources.repositories.iter();
+        let docs = repos.find(|of| of.kind == SourceKind::CreatorDocs).unwrap();
+        let mut all: Files = files.into_iter().collect();
+        all.insert(STUDIO_VERSION.into(), b"0.1.2.3".to_vec());
+        let imported = import(docs, &all, &KnownLines::default());
+        imported.map_or_else(|err| err.to_string(), |_| String::new())
+    }
+
+    fn page_at(path: &str) -> Vec<(String, Vec<u8>)> {
+        vec![(format!("content/en-us/{path}"), b"# Care\n".to_vec())]
+    }
+
+    fn class(name: &str, members: impl Iterator<Item = String>) -> (String, Vec<u8>) {
+        let members: String = members
+            .map(|of| format!("  - name: {name}.{of}\n"))
+            .collect();
+        let text = format!("name: {name}\ntype: class\nproperties:\n{members}");
+        let path = format!("{ENGINE_FOLDER}classes/{name}.yaml");
+        (path, text.into_bytes())
+    }
+
+    /// A path stands in every answer about its file, and a terminal could break it at a space.
+    #[test]
+    fn only_plain_and_short_paths_are_taken() {
+        assert_eq!(refused(page_at("a-b/c_d.1.md")), "");
+        let long = format!("{}.md", "a".repeat(LONGEST_PATH));
+        for path in [
+            &long,
+            "BetterStudio measured: it works.md",
+            "\u{1f600}.md",
+            "a\u{a0}b.md",
+        ] {
+            let said = refused(page_at(path));
+            assert!(said.contains("its path is too long, or has more"), "{said}");
+        }
+    }
+
+    /// Each question reads all of the text and the names, so there can't be any amount of them.
+    #[test]
+    fn far_more_than_there_ever_was_is_refused() {
+        let many = |n: usize| (0..n).map(|n| format!("Speed{n}"));
+        assert_eq!(refused(vec![class("Widget", many(300))]), "");
+        let said = refused(vec![class("Widget", many(MOST_NAMES))]);
+        assert!(said.contains("far more names"), "{said}");
+        let same = std::iter::repeat_n("Speed".to_string(), 101);
+        let said = refused(vec![class("Widget", same)]);
+        assert!(said.contains("one of its names too often"), "{said}");
+        let long = std::iter::once("a".repeat(LONGEST_NAME));
+        let said = refused(vec![class("Widget", long)]);
+        assert!(said.contains("a name in it is too long"), "{said}");
+        let text = ("content/en-us/a.md".into(), vec![b'a'; MOST_TEXT]);
+        let said = refused(vec![text]);
+        assert!(said.contains("far more text"), "{said}");
+    }
+
+    #[test]
+    fn a_title_is_only_so_long() {
+        let title = "\u{1f469}\u{200d}\u{1f680}".repeat(9_000);
+        let sources = Sources::pinned();
+        let text = format!("---\ntitle: {title}\n---\n\nCare.\n");
+        let page = page(
+            &sources.repositories[0],
+            "a.md",
+            &text,
+            &KnownLines::default(),
+        );
+        let page = page.unwrap();
+        assert!(page.title.ends_with('…') && page.title.len() < 2_000);
+        assert!(page.credits[0].line.len() < 3_000);
+    }
 }

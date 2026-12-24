@@ -322,6 +322,8 @@ fn the_two_sides_of_a_question_are_kept_apart() {
             Side::Plugin,
             Side::Game,
         ),
+        // A question also says it like this, and a page then speaks of no side.
+        ("in a plugin", "in my game", Side::Plugin, Side::Game),
     ] {
         let text = |side: &str| {
             page(
@@ -336,7 +338,12 @@ fn the_two_sides_of_a_question_are_kept_apart() {
         for (asked, wanted, other) in [(a, side_a, side_b), (b, side_b, side_a)] {
             let answer = setup.ask(&format!("How do I polish a widget {asked}?"));
             let about = |passage: &Found| passage.speaks_of.clone();
-            assert_eq!(about(&answer.passages[0]), [wanted], "{asked}: {answer:?}");
+            let first = &answer.passages[0];
+            if asked == "in my game" {
+                assert!(about(first).is_empty(), "{answer:?}");
+            } else {
+                assert_eq!(about(first), [wanted], "{asked}: {answer:?}");
+            }
             assert!(answer.passages[0].careful.is_empty(), "{answer:?}");
             // The other one is shown with a warning, or not at all.
             for passage in &answer.passages[1..] {
@@ -479,6 +486,10 @@ fn a_side_can_be_an_entry_or_the_beginning_of_a_page() {
         // The third side's page isn't in this snapshot, and that is said.
         let missing = shown.missing.as_ref().unwrap();
         assert!(missing.contains("content/en-us/gone.md"), "{missing}");
+        // Check 7: the reference is for a Studio build, and a page only has a date.
+        let as_of: Vec<&str> = shown.positions.iter().map(|of| of.as_of.as_str()).collect();
+        assert!(as_of[0].contains("reference for Studio"), "{as_of:?}");
+        assert!(as_of[1].contains("states no Studio build"), "{as_of:?}");
     }
     // Every side that is missing is named.
     let mut two = with_disagreement("0");
@@ -503,6 +514,9 @@ fn a_word_that_is_everywhere_brings_up_no_finding() {
     let answer = setup.ask("How do I use a widget?");
     assert!(answer.our_findings.is_empty() && answer.disagreements.is_empty());
     assert!(!answer.passages.is_empty());
+    // It isn't worth naming either.
+    let left_out = answer.left_out.unwrap_or_default();
+    assert!(!left_out.contains("BetterStudio measured"), "{left_out}");
     let answer = setup.ask("How often does a widget's spindle need oil?");
     assert_eq!(answer.our_findings.len(), 1);
 }
@@ -683,6 +697,8 @@ fn the_entry_of_a_name_is_there_whatever_the_name_is() {
         ("What does `Find` do?", "Lathe:Find"),
         ("What is Lathe:Find for?", "Lathe:Find"),
         ("What about Once?", "Lathe:Once"),
+        ("Once", "Lathe:Once"),
+        ("Find?", "Lathe:Find"),
     ] {
         let answer = setup.ask(question);
         assert_eq!(answer.status, Fits::Found, "{question}");
@@ -1025,14 +1041,15 @@ fn a_page_with_endless_headings_or_tags_can_still_be_read() {
 /// Pages made to take long.
 #[test]
 fn a_page_made_to_take_long_does_not() {
-    // One long heading over very many small parts, and very many names that nobody has.
+    // One long heading over very many small parts, and very many names that nobody has, half of
+    // them on a type that nobody has.
     let parts = format!(
         "# {}\n\n{}",
         "spindle ".repeat(2_000),
         "## a\n\nb\n\n".repeat(20_000)
     );
     let names: String = (0..40_000)
-        .map(|n| format!("Oil{n}.spindle{n}()\n"))
+        .map(|n| format!("Oil{n}.spindle{n}()\nOil{n}.Polish()\n"))
         .collect();
     let setup = Setup::new(&[
         ("skills", "skills/parts/SKILL.md", &parts),
@@ -1045,6 +1062,222 @@ fn a_page_made_to_take_long_does_not() {
     let answer = setup.ask("Oil the spindle?");
     assert_eq!(answer.status, Fits::Found);
     assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+}
+
+/// A title stands in an answer several times, and once more for each part of its page.
+#[test]
+fn a_title_made_to_fill_an_answer_does_not() {
+    let family = "\u{1f469}\u{200d}\u{1f680}\u{1fae8}".repeat(100);
+    let pages: Vec<(String, String)> = (0..6)
+        .map(|n| {
+            let text = format!("## {family} oil\n\nOil the spindle, {n} times.");
+            let title = format!("Spindle {n} {family}");
+            (format!("skills/care-{n}/SKILL.md"), page(&title, &text))
+        })
+        .collect();
+    let pages: Vec<(&str, &str, &str)> = pages
+        .iter()
+        .map(|(path, text)| ("skills", path.as_str(), text.as_str()))
+        .collect();
+    let answer = Setup::new(&pages).ask("How often do I oil the spindle?");
+    assert_eq!(answer.status, Fits::Found);
+    assert_eq!(answer.passages.len(), 5);
+    assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+
+    let endless = "spindle oil ".repeat(50_000);
+    let parts = "## a\n\nOil the spindle.\n\n".repeat(400);
+    let setup = Setup::new(&[("docs", "content/en-us/long.md", &page(&endless, &parts))]);
+    let answer = setup.ask("How often do I oil the spindle?");
+    assert_eq!(answer.passages.len(), 5);
+    for source in &answer.sources {
+        let credits = source.credits.iter().map(String::len);
+        assert!(credits.max().unwrap() < 1_000, "{source:?}");
+    }
+}
+
+/// As many names, words that nobody has, and long titles as there can be: what was found is still
+/// shown, and isn't called nothing.
+#[test]
+fn a_question_made_to_fill_an_answer_does_not() {
+    let family = "\u{1f469}\u{200d}\u{1f680}\u{1fae8}".repeat(100);
+    let lathe = lathe(&["Polish", "Grind", "Sand", "Turn", "Care"]).replace("Turns it.", &family);
+    let says = "polish grind sand turn care ".repeat(100);
+    let findings: Vec<Value> = (0..3)
+        .map(|n| {
+            about(
+                &format!("f{n}"),
+                &format!("Polish grind sand turn care {n}"),
+                &says,
+            )
+        })
+        .collect();
+    let setup = Setup::new(&[("docs", LATHE, &lathe)])
+        .with(&json!({ "findings": findings, "disagreements": [] }));
+    let words: Vec<String> = ('\u{12001}'..='\u{1201a}')
+        .map(|last| format!("\u{12000}\u{12000}\u{12000}{last}"))
+        .collect();
+    let question = format!("`Polish` `Grind` `Sand` `Turn` `Care` {}", words.join(" "));
+    let answer = setup.ask(&question);
+    assert_eq!(answer.status, Fits::Found);
+    assert!(!answer.passages.is_empty());
+    assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+}
+
+/// Two words with a capital are most likely the name of a product, and a word of it isn't a member
+/// that happens to have that name.
+#[test]
+fn a_name_of_two_words_is_not_read_as_two_apis() {
+    let lathe = lathe(&["Open", "Create", "Polish"]);
+    let barrel = page("Open Barrel", "Open Barrel keys are made in the shed.");
+    let setup = Setup::new(&[
+        ("docs", LATHE, &lathe),
+        ("docs", "content/en-us/barrel.md", &barrel),
+    ]);
+    let names = |question: &str| -> Vec<String> {
+        let names = setup.ask(question).names.into_iter();
+        names.map(|of| of.name).collect()
+    };
+    let answer = setup.ask("How do I make an Open Barrel key?");
+    assert_eq!(titles(&answer)[0], "Open Barrel");
+    assert!(answer.names.is_empty(), "{:?}", answer.names);
+    for (question, wanted) in [
+        ("Is there an Open Barrel?", vec![]),
+        // A type can begin such a name too.
+        ("Lathe Speed is new, what is it?", vec![]),
+        // A type and its member, a list, a sentence that begins, code, and an acronym.
+        ("What does the Lathe Open do?", vec!["Lathe", "Open"]),
+        (
+            "What do Open, Create and Polish do?",
+            vec!["Open", "Create", "Polish"],
+        ),
+        ("Explain Polish to me", vec!["Polish"]),
+        ("What is `Open` Barrel?", vec!["Open"]),
+        ("Is the Polish API slow?", vec!["Polish"]),
+    ] {
+        assert_eq!(names(question), wanted, "{question}");
+    }
+}
+
+/// `plug-in` is `plugin`, and so are two words where the second is a small one.
+#[test]
+fn a_word_split_in_two_is_still_that_word() {
+    let mut pages = noise(9, "Lock the shed, then come in. Drag it on");
+    for n in 0..5 {
+        let text = page(
+            "Lockins",
+            &format!("A lockin is a lockin, and holds bobbin {n}. No dragon does."),
+        );
+        pages.push((format!("content/en-us/lockin-{n}.md"), text));
+    }
+    let setup = Setup::new(&docs(&pages));
+    for question in [
+        "What does a lock-in hold?",
+        "What does a lock\u{2011}in hold?",
+        "What does a lock in hold?",
+        "What does a drag-on hold?",
+        "What is a lock-in?",
+    ] {
+        let answer = setup.ask(question);
+        assert_eq!(
+            answer.passages.len(),
+            5,
+            "{question}: {:?}",
+            titles(&answer)
+        );
+        // The sheds that are locked aren't what was asked about.
+        assert_eq!(answer.more, None, "{question}");
+        assert!(
+            titles(&answer).iter().all(|title| *title == "Lockins"),
+            "{question}: {:?}",
+            titles(&answer)
+        );
+    }
+    let apart = setup.ask("When do I drag on?");
+    assert!(!titles(&apart).contains(&"Lockins"), "{:?}", titles(&apart));
+}
+
+/// The halves of `doesn't` aren't words that a source lacks.
+#[test]
+fn a_short_form_is_not_a_word_that_is_missing() {
+    let setup = Setup::new(&[("docs", "content/en-us/oiling.md", &oiling(OILING))]);
+    let answer = setup.ask("Why doesn't the spindle of a widget squeak, and what's oil?");
+    assert_eq!(answer.passages[0].lacks, Vec::<String>::new());
+    assert!(!answer.says.contains("In none"), "{}", answer.says);
+}
+
+/// With several names in a question, what BetterStudio measured gives way before an entry does.
+#[test]
+fn the_entries_of_several_names_stay_when_there_is_little_room() {
+    let methods = ["Polish", "Grind", "Sand", "Turn"];
+    let long = "Bobbins \u{1f600} and spindles. ".repeat(100);
+    let lathe = lathe(&methods).replace("Turns it.", &long);
+    let says = "Polish, grind, sand and turn it with care. ".repeat(60);
+    let findings: Vec<Value> = (0..3)
+        .map(|n| {
+            about(
+                &format!("f{n}"),
+                &format!("Polish grind sand turn {n}"),
+                &says,
+            )
+        })
+        .collect();
+    let setup = Setup::new(&[("docs", LATHE, &lathe)])
+        .with(&json!({ "findings": findings, "disagreements": [] }));
+    let answer = setup.ask("Do I `Polish`, `Grind`, `Sand` or `Turn` it first?");
+    for name in methods {
+        let entry = format!("Lathe:{name}");
+        assert!(
+            titles(&answer).contains(&entry.as_str()),
+            "{:?}",
+            titles(&answer)
+        );
+    }
+    assert!(answer.our_findings.len() < 3, "or this shows nothing");
+    assert!(cost(&answer) <= MOST_TOKENS);
+}
+
+/// Check 8: an entry that is only about the other side is there, and doesn't go first.
+#[test]
+fn an_entry_about_the_other_side_does_not_go_first() {
+    let lathe = lathe(&["Sand"]).replace("Turns it.", "Turns it on the server.");
+    let client = page(
+        "Sand a widget",
+        "Sand the widget on the client, with a cloth.",
+    );
+    let setup = Setup::new(&[
+        ("docs", LATHE, &lathe),
+        ("docs", "content/en-us/client.md", &client),
+    ]);
+    let answer = setup.ask("How do I `Sand` a widget on the client?");
+    let titles = titles(&answer);
+    assert_eq!(titles[0], "Sand a widget", "{titles:?}");
+    assert!(titles.contains(&"Lathe:Sand"), "{titles:?}");
+}
+
+/// What was measured of a member needn't name its type, and the words of a tool's name count one
+/// by one.
+#[test]
+fn a_finding_needs_neither_the_type_nor_the_whole_name() {
+    let findings = json!({ "findings": [
+        about("stop", "How long Stop takes", "Stop takes a day."),
+        about("wind", "What winding does about a missing bobbin", "It says nothing when you wind."),
+    ], "disagreements": [] });
+    let mut pages = noise(60, "A foreman stands in the shed, and so does another");
+    pages.push((LATHE.into(), lathe(&["Stop"])));
+    let bobbins = page("Bobbins", "What to do about a missing bobbin.");
+    pages.push(("content/en-us/bobbins.md".into(), bobbins));
+    let setup = Setup::new(&docs(&pages)).with(&findings);
+    for (question, says) in [
+        ("How long does Lathe:Stop take?", "Stop takes a day."),
+        (
+            "What does wind_all() do about a missing bobbin?",
+            "It says nothing when you wind.",
+        ),
+    ] {
+        let answer = setup.ask(question);
+        let shown = answer.our_findings.iter().map(|of| of.says.as_str());
+        assert_eq!(shown.collect::<Vec<_>>(), [says], "{question}");
+    }
 }
 
 #[test]
@@ -1177,6 +1410,12 @@ fn what_cannot_be_asked_is_refused() {
             setup.try_ask(question, None),
             Err(Refused::Query(_))
         ));
+    }
+    // An answer repeats the words that it can't find, so these would fill it.
+    let costly = format!("Oil the spindle {}", "\u{12000}".repeat(400));
+    match setup.try_ask(&costly, None) {
+        Err(Refused::Query(said)) => assert!(said.contains("shorter"), "{said}"),
+        other => panic!("{other:?}"),
     }
     let widget = "docs:content/en-us/reference/engine/classes/Widget.yaml";
     for (page, from, why) in [
