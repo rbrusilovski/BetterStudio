@@ -3,7 +3,9 @@
 
 use std::cell::Cell;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::connection::deadline;
@@ -1047,17 +1049,52 @@ async fn a_cancelled_import_leaves_nothing_or_the_whole_model() {
 
 /// Studio can be busy with a prepare call for longer than whoever cancels has to wait (decision
 /// 0017 rule 6: 5 s). The import's last look is given 2.5 s of that, and gets no answer here. A
-/// machine that stands still can make one try late, but a late product is late every time.
+/// late answer is only tried again if the machine was seen to stand still meanwhile.
 #[tokio::test]
 async fn a_cancel_doesnt_wait_for_a_busy_studio() {
-    let mut took = Vec::new();
-    while took.len() < 3 {
-        took.push(cancel_while_studio_is_busy().await);
-        if took.last() < Some(&Duration::from_secs(4)) {
+    for _ in 0..3 {
+        let watch = PauseWatch::start();
+        let took = cancel_while_studio_is_busy().await;
+        let paused = watch.longest_pause();
+        if took < Duration::from_secs(4) {
             return;
         }
+        assert!(
+            paused > Duration::from_millis(500),
+            "the cancel was answered after {took:?}, and the machine didn't stand still"
+        );
     }
-    panic!("each cancel was answered late: {took:?}");
+    panic!("the machine stood still in each of the three tries");
+}
+
+/// Notices when the whole machine stands still. It has a thread of its own, because a product that
+/// blocks the test's runtime isn't a machine that stands still.
+struct PauseWatch {
+    done: Arc<AtomicBool>,
+    thread: JoinHandle<Duration>,
+}
+
+impl PauseWatch {
+    fn start() -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let ended = done.clone();
+        let thread = std::thread::spawn(move || {
+            let mut longest = Duration::ZERO;
+            while !ended.load(Ordering::Relaxed) {
+                let asleep = Instant::now();
+                std::thread::sleep(Duration::from_millis(20));
+                longest = longest.max(asleep.elapsed());
+            }
+            longest
+        });
+        Self { done, thread }
+    }
+
+    /// The longest that a sleep of 20 ms took since the start.
+    fn longest_pause(self) -> Duration {
+        self.done.store(true, Ordering::Relaxed);
+        self.thread.join().unwrap()
+    }
 }
 
 /// Checks everything about such a cancel but how long its answer took, and gives that.
