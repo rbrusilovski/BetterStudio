@@ -263,9 +263,14 @@ async fn in_a_playtest_a_missing_mark_never_vouches_for_a_menu() {
             let said = &err.details.as_ref().unwrap()["playtest"];
             assert_eq!(said["mark_counted"], shot.counted, "{scenario}");
             assert_eq!(said["interface_covers"], serde_json::json!(shot.covered));
-            // What to look at, wherever the lost count is why.
+            // What to look at, wherever the lost count is why and bringing the mark back can help.
+            let menu = why == Some("menu_covers_view");
             let hint = err.message.contains("Roblox's own buttons");
-            assert_eq!(hint, !shot.counted, "{scenario}: {}", err.message);
+            let helps = !shot.counted && (MARK_SETTLES || !menu);
+            assert_eq!(hint, helps, "{scenario}: {}", err.message);
+            // Closing a menu is no sure way out if something else can't be read.
+            let unread = err.message.contains("closing a menu may not help");
+            assert_eq!(unread, menu && shot.covered.is_none(), "{scenario}");
         }
         if let Ok(seen) = found {
             assert!(seen.by_mark.is_err());

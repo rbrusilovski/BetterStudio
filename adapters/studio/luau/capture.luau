@@ -371,7 +371,8 @@ local function coveredShare(view)
 				if not child.Enabled then
 					continue
 				end
-				-- A BillboardGui or SurfaceGui: nobody knows whether Studio draws those on a hidden view.
+				-- A BillboardGui or SurfaceGui. On a Mac Studio left an AlwaysOnTop BillboardGui out of every
+				-- picture, but nobody has tried the other kinds on a hidden view.
 				assert(child:IsA("ScreenGui") or #child:GetChildren() == 0, "in the 3D world")
 			elseif not parent:IsA("GuiObject") then
 				effectReach(child, 0)

@@ -86,7 +86,8 @@ impl Tool for StudioCapture {
                           menu is refused. Also \
                           fails if the picture can't be opened, if the camera isn't where it \
                           was asked to be, or if Studio isn't seen drawing the view. It can't tell \
-                          what the picture shows: look at it. That it is new is judged only by \
+                          what the picture shows: look at it. A BillboardGui that is always on top \
+                          can be on screen and yet missing from the picture, without a warning about it. That it is new is judged only by \
                           counting the frames Studio draws, which it also does while the view is \
                           hidden, and in a playtest the game's own scripts can change the view.",
             duration: DurationClass::Seconds,
