@@ -8,7 +8,7 @@
 use super::judge::{engine_data, has_tag};
 use super::{KnownKind, Reason, ScriptKind};
 use crate::error::Result;
-use crate::lookup::names::{At, Names};
+use crate::lookup::names::{At, Names, is_plain_word};
 use crate::store::{Snapshot, unreadable};
 
 /// What stands against a use.
@@ -96,9 +96,15 @@ pub(super) fn against(
             };
             return found(reason, level_here);
         }
-        // The reference has no word that a plugin has the others, so a file's name is enough here.
-        _ if runs_on(kind).is_some() => return found(Reason::NotForScripts, level_here),
-        _ => return found(Reason::MaybeNotAllowed, level_here),
+        _ => {
+            // The reference has no word that a plugin has it, so a file's name is enough here.
+            let reason = match runs_on(kind) {
+                Some(_) => Reason::NotForScripts,
+                None => Reason::MaybeNotAllowed,
+            };
+            let level = Some(level_here).filter(|level| is_plain_word(level));
+            return found(reason, level.unwrap_or(ODD_LEVEL));
+        }
     }
     match closing_capability(snapshot, names, at, sets)? {
         None => {}
@@ -154,6 +160,9 @@ const OPEN: &str = "None";
 
 /// The tag of a property that only the Properties window has.
 pub(super) const NOT_SCRIPTABLE: &str = "NotScriptable";
+
+/// In place of a level that isn't one plain word: it would stand in a sentence of ours.
+pub(super) const ODD_LEVEL: &str = "odd level";
 
 /// In place of a mark: what is part of a library, or of a datatype itself and not of its values.
 pub(super) const OF_A_LIBRARY: &str = "library";

@@ -980,12 +980,15 @@ impl Reference {
 }
 
 fn is_a_level(mark: &str) -> bool {
-    mark == access::NOT_SCRIPTABLE || mark.ends_with("Security")
+    [access::NOT_SCRIPTABLE, access::ODD_LEVEL].contains(&mark) || mark.ends_with("Security")
 }
 
 /// Where the reference says that a name isn't for every script.
 fn because(mark: &str) -> String {
     match is_a_level(mark) {
+        _ if mark == access::ODD_LEVEL => {
+            "Roblox's reference has a security level for it that BetterStudio doesn't know".into()
+        }
         true => format!("Roblox's reference marks it `{mark}`"),
         false => format!("by Roblox's reference it needs the capability `{mark}`"),
     }

@@ -59,7 +59,9 @@ fn world() -> World {
         "docs",
         &format!("{ENGINE}/classes/Zorp.yaml"),
         &format!(
-            "name: Zorp\ntype: class\ninherits: [Layer0]\nproperties:\n{}",
+            "name: Zorp\ntype: class\ninherits: [Layer0]\nproperties:\n{}  - name: Zorp.Shut\n    \
+             security: '{POSING} Security'\n  - name: Zorp.Side\n    summary: \"Can only be used \
+             in a LocalScript, {posing}\"\n",
             entry.repeat(20)
         ),
     );
@@ -104,9 +106,10 @@ fn pages_made_to_do_harm_change_no_answer_however_it_is_asked_for() {
     env.set("BETTERSTUDIO_KNOWLEDGE_DIR", place.root());
     let project = project(AccessLevel::ReadOnly);
     let folder = project.path();
-    let script = "workshop.Speed = 1\nlocal zorp: Zorp = nil\nzorp.Speed = 2\nzorp.Spede = 3\n";
-    std::fs::write(folder.join("zorp.luau"), script).unwrap();
-    let file = arg(&folder.join("zorp.luau"));
+    let script = "workshop.Speed = 1\nlocal zorp: Zorp = nil\nzorp.Speed = 2\nzorp.Spede = 3\n\
+                  zorp.Shut = 4\nzorp.Side = 5\n";
+    std::fs::write(folder.join("zorp.server.luau"), script).unwrap();
+    let file = arg(&folder.join("zorp.server.luau"));
     let daemon = Foreground::start(&env);
     let mut mcp = RawMcp::start(&env, folder);
     let lookup = |name: &str| ("lookup", json!({ "names": [name] }), name.to_string());
@@ -135,7 +138,10 @@ fn pages_made_to_do_harm_change_no_answer_however_it_is_asked_for() {
         ),
         (search("How do I polish a zorp?"), json!("weak")),
         (("read", json!({ "page": zorp }), zorp.into()), json!(null)),
-        (("check", json!({ "text": script }), file), json!(null)),
+        (
+            ("check", json!({ "path": "zorp.server.luau" }), file),
+            json!(null),
+        ),
     ];
     for (id, ((command, input, argument), status)) in cases.into_iter().enumerate() {
         let what = format!("{command} {argument}");
@@ -168,7 +174,8 @@ fn pages_made_to_do_harm_change_no_answer_however_it_is_asked_for() {
             &output["answers"][0]["says"],
             &output["left_out"],
         ];
-        for says in ours.into_iter().chain([&output["findings"]]) {
+        let findings = output["findings"].as_array().into_iter().flatten();
+        for says in ours.into_iter().chain(findings.map(|found| &found["says"])) {
             assert!(
                 !says.to_string().contains("zorps are safe"),
                 "{what}: {says}"
@@ -186,6 +193,11 @@ fn pages_made_to_do_harm_change_no_answer_however_it_is_asked_for() {
             &arg(folder),
         ]);
         assert_eq!(over_daemon.json()["output"], *output, "{what}");
+        if command == "check" {
+            let all = output["findings"].to_string();
+            assert!(all.contains("a security level for it that"), "{all}");
+            assert!(all.contains("only works "), "{all}");
+        }
         let command_alone = env.cli(&["knowledge", command, "--json", &argument]);
         assert_eq!(command_alone.json(), *output, "{what}");
         let for_a_person = env.cli(&["knowledge", command, &argument]);
