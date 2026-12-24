@@ -1,13 +1,13 @@
 //! `betterstudio knowledge`, on a snapshot of made-up sources: no network, no daemon and no real
 //! source text (roadmap 2D, checks 3 and 4).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use betterstudio_knowledge::fetch::allow_engine_data;
 use betterstudio_knowledge::place::Place;
-use betterstudio_knowledge::testing::{PAGE, World};
-use serde_json::Value;
+use betterstudio_knowledge::testing::{self, PAGE, World};
+use serde_json::{Value, json};
 
 /// A knowledge folder and a repository, both thrown away afterwards.
 struct Setup {
@@ -249,42 +249,116 @@ print(widget.Glossy)
     }
 }
 
+/// Without a place for its private copy of the script, nothing can be checked.
+#[test]
+fn a_check_without_a_folder_for_temporary_files_says_so() {
+    let setup = Setup::new();
+    World::new().fetch(&setup.place()).unwrap();
+    std::fs::write(setup.repo().join("script.luau"), "print(1)").unwrap();
+    let mut command = setup.command(&["check", "script.luau", "--json"]);
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        command.env(name, setup.dir.path().join("nowhere"));
+    }
+    let output = command.output().unwrap();
+    let said: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        said["error"]["details"]["reason"], "no_private_copy",
+        "{said}"
+    );
+    assert_eq!(code(&output), 1);
+}
+
+/// One check that goes on until something ends it, and the folder for its private copy.
+#[cfg(unix)]
+struct Endless {
+    running: std::process::Child,
+    temp: PathBuf,
+}
+
+#[cfg(unix)]
+impl Endless {
+    fn start(setup: &Setup) -> Self {
+        World::new().fetch(&setup.place()).unwrap();
+        let temp = setup.dir.path().join("temp");
+        std::fs::create_dir(&temp).unwrap();
+        std::fs::write(setup.repo().join("script.luau"), testing::NEVER_ENDS).unwrap();
+        let mut command = setup.command(&["check", "script.luau", "--json"]);
+        let running = command
+            .env("TMPDIR", &temp)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let endless = Self { running, temp };
+        // As soon as it has read the copy it takes that away, so that a kill leaves none.
+        let start = std::time::Instant::now();
+        while !(endless.is_checking() && endless.copies() == 0) {
+            assert!(start.elapsed().as_secs() < 8, "it never took its copy away");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        endless
+    }
+
+    fn copies(&self) -> usize {
+        let folders = std::fs::read_dir(&self.temp).unwrap();
+        let files = folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap());
+        files.map(Iterator::count).sum()
+    }
+
+    /// The other program, which `pgrep` and `pkill` find by this.
+    fn other(&self) -> [String; 4] {
+        let pid = self.running.id().to_string();
+        ["-P".into(), pid, "-f".into(), "check-a-script".into()]
+    }
+
+    fn is_checking(&self) -> bool {
+        let found = Command::new("pgrep").args(self.other()).output().unwrap();
+        found.status.success()
+    }
+
+    /// What it says at the end.
+    fn end(self) -> (i32, Value) {
+        let output = self.running.wait_with_output().unwrap();
+        let said = serde_json::from_slice(&output.stdout).unwrap();
+        (code(&output), said)
+    }
+}
+
 /// Ctrl-C can't be sent to one program from a test on Windows. The script is checked by another
 /// program, which has to end too.
 #[cfg(unix)]
 #[test]
 fn ctrl_c_ends_a_check() {
     let setup = Setup::new();
-    World::new().fetch(&setup.place()).unwrap();
-    let temp = setup.dir.path().join("temp");
-    std::fs::create_dir(&temp).unwrap();
-    let being_checked = || std::fs::read_dir(&temp).unwrap().count();
-    let script = "widget:Assemble() ".repeat((1 << 20) / 18);
-    std::fs::write(setup.repo().join("script.luau"), script).unwrap();
-    let mut command = setup.command(&["check", "script.luau"]);
-    let running = command
-        .env("TMPDIR", &temp)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    while being_checked() == 0 {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    // The program listens for Ctrl-C from about when it starts the other one.
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let pid = running.id().to_string();
+    let endless = Endless::start(&setup);
+    let (pid, temp) = (endless.running.id().to_string(), endless.temp.clone());
     let sent = Command::new("kill").args(["-INT", &pid]).status();
     assert!(sent.unwrap().success());
-    let output = running.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("the check was stopped"), "{said}");
-    assert_eq!((code(&output), output.stdout), (1, Vec::new()));
+    let (exit, said) = endless.end();
     assert_eq!(
-        being_checked(),
-        0,
-        "the other program and its file are gone"
+        (exit, &said["error"]["code"]),
+        (1, &json!("cancelled")),
+        "{said}"
     );
+    let left = std::fs::read_dir(temp).unwrap().count();
+    assert_eq!(left, 0, "the other program and its folder are gone");
+}
+
+/// Such as by a computer that runs out of memory. That says nothing against the script.
+#[cfg(unix)]
+#[test]
+fn a_check_that_something_else_ends_is_not_the_scripts_fault() {
+    let setup = Setup::new();
+    let endless = Endless::start(&setup);
+    let mut kill = Command::new("pkill");
+    let sent = kill.arg("-KILL").args(endless.other()).status();
+    assert!(sent.unwrap().success());
+    let (exit, said) = endless.end();
+    assert_eq!(
+        said["error"]["details"]["reason"], "program_killed",
+        "{said}"
+    );
+    assert_eq!(exit, 1);
 }
 
 /// The same answers as the daemon's (`equivalence.rs`), as a person sees them.

@@ -178,6 +178,7 @@ impl Handler for KnowledgeCheck {
 
     fn run(&self, ctx: &Context<'_>, input: Input) -> Result<Outcome<Checked>, OperationError> {
         let ends = Instant::now() + Duration::from_secs(check::MOST_SECONDS.into());
+        tools::refuse_what_no_tool_takes(ctx)?;
         let _place = (self.runs).take(ctx.project_session()?.project_id(), ends, ctx.stop)?;
         let script = match (input.path, input.text) {
             (Some(path), None) => {

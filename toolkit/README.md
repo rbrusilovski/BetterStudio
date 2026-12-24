@@ -17,6 +17,8 @@ Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-c
 
 A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. The rest of this page covers running programs and tools.
 
+**`knowledge.check` is a tool so that it can be cancelled, and differs from the others.** Its `output` is the answer itself, without `answer` or `saved`: a long one comes in parts (`more`). It is never given again. It does count as one of the eight that run at once. [`knowledge/README.md`](../knowledge/README.md) describes it, with its own reasons for a failure.
+
 ## Using a tool
 
 ```sh

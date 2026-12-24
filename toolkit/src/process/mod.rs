@@ -224,6 +224,35 @@ pub fn run_watched(
     })
 }
 
+/// What to say of a program that was ended from outside, if it was. BetterStudio's own kills don't end up
+/// as an exit, and a program that breaks down ends by other signals than these.
+pub fn ended_from_outside(status: ExitStatus) -> Option<&'static str> {
+    #[cfg(unix)]
+    {
+        const SIGHUP: i32 = 1;
+        const SIGINT: i32 = 2;
+        const SIGQUIT: i32 = 3;
+        const SIGKILL: i32 = 9;
+        const SIGTERM: i32 = 15;
+        match std::os::unix::process::ExitStatusExt::signal(&status)? {
+            SIGKILL => Some(
+                "was killed by something else on this computer, most likely because its memory ran \
+                 out. Close other programs, or try again later",
+            ),
+            SIGHUP | SIGINT | SIGQUIT | SIGTERM => Some(
+                "was stopped by something else on this computer, which says nothing against what it \
+                 was given. Try again",
+            ),
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = status;
+        None
+    }
+}
+
 /// The program this process runs, however it was started: for work that is to be held to limits from
 /// outside, by [`run`]ning this one again.
 pub fn this_program() -> io::Result<PathBuf> {

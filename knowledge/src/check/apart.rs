@@ -7,7 +7,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -16,22 +16,21 @@ use betterstudio_protocol::ErrorCode;
 use betterstudio_toolkit::blender::private_folder;
 use betterstudio_toolkit::process::{self, Ended, Limits, Over, Stop};
 use serde::{Deserialize, Serialize};
+use tempfile::TempDir;
 
 use super::Checked;
 use crate::error::{Error, ErrorKind};
 use crate::lookup::{Reader, Refused};
 use crate::place::Place;
 
-/// The argument that makes the program a checker. The snapshot's folder, the script's file and the
-/// first finding to show come after it.
+/// The argument that makes the program a checker. The snapshot's folder, the script's and the first
+/// finding to show come after it.
 const CHECK: &str = "check-a-script-for-betterstudio";
 
 /// The longest a check may take, in seconds. Then it is stopped, so that there is an answer within 5.
 pub const MOST_SECONDS: u32 = 4;
 /// The most memory it may use. An ordinary check needs a tenth of it.
 pub const MOST_MEMORY: u64 = 1 << 30;
-/// The most stack. A thread that needs more ends the program.
-const STACK: usize = 64 << 20;
 /// The longest answer: 6,000 tokens are far less.
 const MOST_SAID: usize = 1 << 20;
 
@@ -76,16 +75,32 @@ pub fn check(place: &Place, script: &str, from: usize, stop: &Stop) -> Result<Ch
     if script.len() > super::LONGEST_SCRIPT {
         return Err(Failed::Refused(super::too_long()));
     }
-    let finished = start(place, script, from, ends, stop).map_err(|err| Failed::Unfinished {
+    let not_started = |reason, message| Failed::Unfinished {
         code: ErrorCode::Internal,
-        reason: "checker_not_started",
-        message: format!(
-            "BetterStudio's own program that checks scripts couldn't be started ({}), so nothing \
-             was checked. {UPDATED}",
-            err.kind()
-        ),
+        reason,
+        message,
         retriable: false,
         all_gone: true,
+    };
+    let folder = private_copy(script).map_err(|err| {
+        not_started(
+            "no_private_copy",
+            format!(
+                "nothing was checked, because BetterStudio couldn't put a copy of the script in this \
+                 computer's folder for temporary files ({})",
+                err.kind()
+            ),
+        )
+    })?;
+    let finished = start(place, &folder, from, ends, stop).map_err(|err| {
+        not_started(
+            "checker_not_started",
+            format!(
+                "BetterStudio's own program that checks scripts couldn't be started ({}), so nothing \
+                 was checked. {UPDATED}",
+                err.kind()
+            ),
+        )
     })?;
     told(finished)
 }
@@ -119,6 +134,14 @@ fn told(finished: process::Finished) -> Result<Checked, Failed> {
                     false,
                 )),
             }
+        }
+        Ended::Exited(status) if let Some(how) = process::ended_from_outside(status) => {
+            Err(unfinished(
+                ErrorCode::Internal,
+                "program_killed",
+                format!("the program that checked this script {how}. Nothing was checked"),
+                true,
+            ))
         }
         Ended::Stopped => Err(Failed::Stopped { all_gone }),
         Ended::TimedOut => Err(unfinished(
@@ -163,18 +186,24 @@ fn told(finished: process::Finished) -> Result<Checked, Failed> {
 const UPDATED: &str = "If BetterStudio was just updated, restart its daemon: `betterstudio daemon \
      stop`";
 
+/// The script's file, in a folder of its own.
+const FILE: &str = "script.luau";
+
+fn private_copy(script: &str) -> io::Result<TempDir> {
+    let folder = private_folder()?;
+    fs::write(folder.path().join(FILE), script)?;
+    Ok(folder)
+}
+
 fn start(
     place: &Place,
-    script: &str,
+    folder: &TempDir,
     from: usize,
     ends: Instant,
     stop: &Stop,
 ) -> io::Result<process::Finished> {
-    let folder = private_folder()?;
-    let file = folder.path().join("script.luau");
-    fs::write(&file, script)?;
     let mut command = Command::new(process::this_program()?);
-    command.arg(CHECK).arg(place.root()).arg(&file);
+    command.arg(CHECK).arg(place.root()).arg(folder.path());
     command.arg(from.to_string());
     let limits = Limits {
         ends,
@@ -191,7 +220,7 @@ pub fn check_if_asked() -> Option<ExitCode> {
     if args.next().as_deref() != Some(OsStr::new(CHECK)) {
         return None;
     }
-    let (place, file) = (args.next()?, args.next()?);
+    let (place, folder) = (args.next()?, PathBuf::from(args.next()?));
     let from = args.next()?.to_str()?.parse().ok()?;
     // Whoever started this ends it in time, unless something killed them first.
     thread::spawn(|| {
@@ -199,19 +228,22 @@ pub fn check_if_asked() -> Option<ExitCode> {
         std::process::exit(1);
     });
     // Its own thread, because how much stack the first one has differs between systems.
-    let checking = thread::Builder::new().stack_size(STACK);
-    let done = checking.spawn(move || -> io::Result<()> {
-        let said = say(place.into(), file.into(), from)?;
+    let checking = thread::spawn(move || -> io::Result<()> {
+        let said = say(place.into(), &folder.join(FILE), from)?;
         serde_json::to_writer(io::stdout().lock(), &said).map_err(io::Error::from)
     });
-    Some(match done.map(thread::JoinHandle::join) {
-        Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
+    Some(match checking.join() {
+        Ok(Ok(())) => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     })
 }
 
-fn say(place: PathBuf, file: PathBuf, from: usize) -> io::Result<Said> {
+fn say(place: PathBuf, file: &Path, from: usize) -> io::Result<Said> {
     let script = fs::read_to_string(file)?;
+    // Whoever started this takes the folder away. If something kills them, no copy is left in it.
+    let _ = fs::remove_file(file);
+    #[cfg(feature = "test-support")]
+    crate::testing::misbehave(&script);
     let checked = Place::at(place)
         .map_err(Refused::Snapshot)
         .and_then(|place| Reader::default().check(&place, &script, from));

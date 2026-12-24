@@ -142,6 +142,8 @@ pub enum Reason {
     TypeOrValue,
     /// Unsure: a global that neither the reference has nor this script sets.
     NotSetHere,
+    /// Unsure: the reference uses this name itself and has no page for it.
+    OnlyMentioned,
     /// Unsure: the class itself doesn't have it, and what it inherits isn't known.
     InheritanceUnknown,
 }
@@ -164,6 +166,7 @@ impl Reason {
             | Self::MaybeWrongSign
             | Self::TypeOrValue
             | Self::NotSetHere
+            | Self::OnlyMentioned
             | Self::InheritanceUnknown => Verdict::Unsure,
         }
     }
@@ -494,8 +497,12 @@ impl Reference {
             About::Itself => {
                 told.says = match found.reason {
                     Reason::BuiltName => {
-                        "The name is put together while the script runs, so the text doesn't have \
-                         it."
+                        "The text doesn't have the name itself here, so it can't be looked up."
+                    }
+                    Reason::OnlyMentioned => {
+                        told.link = Some(whole.into());
+                        "Roblox's reference uses this name itself, but has no page that says what \
+                         it is."
                     }
                     Reason::OnAList => {
                         told.link = Some(whole.into());
@@ -569,7 +576,7 @@ impl Reference {
                 ),
             },
             Reason::MaybeWrongSign => format!(
-                "`{ask}` is called with `.` here. That is only right when its first argument is \
+                "`{ask}` is called without `:` here. That is only right when its first argument is \
                  what it is called on, and the text doesn't tell."
             ),
             _ => {
@@ -748,9 +755,11 @@ fn says_to_use(before: &str, after: &str) -> bool {
     let before = before.rsplit(". ").next().unwrap_or(before).to_lowercase();
     let after = after.split(". ").next().unwrap_or(after);
     let mut words = before.split(|c: char| !c.is_alphanumeric());
-    words.any(|word| BEFORE.contains(&word))
+    let says = words.any(|word| BEFORE.contains(&word))
         || after.contains("instead")
-        || after.contains("be used")
+        || after.contains("be used");
+    // "… is a variant of `Widget.Turned` which has also been deprecated."
+    says && !after.contains("also been deprecated")
 }
 
 /// What the lines of a finding cost for being further in than on their own.

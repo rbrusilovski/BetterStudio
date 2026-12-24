@@ -143,7 +143,9 @@ pub(super) enum Type {
 pub(super) enum Def {
     Nil,
     Value(NodeId),
-    /// The value of a `for … in` loop over this.
+    /// The key of a `for … in` loop over this.
+    Index(NodeId),
+    /// The value of one.
     Item(NodeId),
     /// A parameter, by number, of the function that is connected to this event.
     Event(NodeId, usize),
@@ -206,6 +208,11 @@ pub(super) struct Script {
     pub own_globals: HashSet<String>,
     /// Every name the script gives to a field of something.
     pub own_fields: HashSet<String>,
+    /// What the script puts in a member or an element, by that.
+    pub written: HashMap<NodeId, NodeId>,
+    /// Everything that the script can reach in another way too from there on: what it puts in a
+    /// table, gives another type, or returns from a function that only borrows it.
+    pub stored: Vec<NodeId>,
     /// The first places that couldn't be read.
     pub unread: Vec<Unread>,
 }
@@ -549,7 +556,13 @@ impl<'a> Reader<'a> {
         }
         if let Some(LastStmt::Return(last)) = block.last_stmt() {
             for value in last.returns() {
-                self.expression(value);
+                let id = self.expression(value).id;
+                if let Kind::Local {
+                    elsewhere: true, ..
+                } = self.script.nodes[id].kind
+                {
+                    self.script.stored.push(id);
+                }
             }
         }
         for before in held.into_iter().rev() {
@@ -590,6 +603,7 @@ impl<'a> Reader<'a> {
                 self.scoped(|this| {
                     for (at, (name, of)) in inner.names().iter().zip(types).enumerate() {
                         let def = match over {
+                            Some(over) if at == 0 => Def::Index(over),
                             Some(over) if at == 1 => Def::Item(over),
                             _ => Def::Unknown,
                         };
@@ -754,6 +768,10 @@ impl<'a> Reader<'a> {
             Target::Expression(target) => self.chain(target.prefix(), target.suffixes()).id,
             _ => return,
         };
+        if let Def::Value(value) = def {
+            self.script.written.insert(id, value);
+            self.script.stored.push(value);
+        }
         self.is_set(id);
     }
 
@@ -956,7 +974,8 @@ impl<'a> Reader<'a> {
                 expression,
                 type_assertion,
             } => {
-                self.expression(expression);
+                let id = self.expression(expression).id;
+                self.script.stored.push(id);
                 let of = self.type_info(type_assertion.cast_to());
                 self.plain(Kind::Cast(of))
             }
@@ -1067,21 +1086,21 @@ impl<'a> Reader<'a> {
 
     fn table(&mut self, table: &full_moon::ast::TableConstructor) -> NodeId {
         for field in table.fields() {
-            match field {
+            let value = match field {
                 Field::ExpressionKey { key, value, .. } => {
                     self.expression(key);
-                    self.expression(value);
+                    value
                 }
                 Field::NameKey { key, value, .. } => {
                     let name = self.slice(span(key)).to_string();
                     self.script.own_fields.insert(name);
-                    self.expression(value);
+                    value
                 }
-                Field::NoKey(value) => {
-                    self.expression(value);
-                }
-                _ => {}
-            }
+                Field::NoKey(value) => value,
+                _ => continue,
+            };
+            let id = self.expression(value).id;
+            self.script.stored.push(id);
         }
         self.plain(Kind::Table)
     }
@@ -1221,6 +1240,14 @@ impl<'a> Reader<'a> {
     /// Adds the call that `pcall(f, …)` and its like make.
     fn passes_on(&mut self, callee: NodeId, args: &[NodeId], start: usize) {
         let nodes = &self.script.nodes;
+        // `local pcall = pcall`
+        let callee = match nodes[callee].kind {
+            Kind::Local { var, .. } => match self.script.vars[var].defs[..] {
+                [Def::Value(of)] => of,
+                _ => return,
+            },
+            _ => callee,
+        };
         let library = match nodes[callee].kind {
             Kind::Global => "",
             Kind::Member { on, sign: '.', .. } if self.is_global(on, "task") => "task",

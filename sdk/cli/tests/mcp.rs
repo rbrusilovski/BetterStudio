@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use betterstudio_knowledge::place::Place;
-use betterstudio_knowledge::testing::World;
+use betterstudio_knowledge::testing::{self, World};
 use betterstudio_protocol::{AccessLevel, OperationDescriptor, SideEffects};
 use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
@@ -1340,8 +1340,48 @@ fn hostile_scripts_leave_the_daemon_answering_and_can_be_cancelled() {
         println!("{id}: {took:?}, {}", given["status"]);
     }
     assert_eq!(being_checked(), 0);
-    let slow = "widget:Assemble() ".repeat(megabyte / 18);
-    mcp.request(100, "tools/call", check(json!({ "text": slow })));
+    // One that would go on forever, takes all memory or breaks down is ended, and says so.
+    for (what, code, reason) in [
+        (testing::NEVER_ENDS, "timeout", "time_limit"),
+        (testing::TAKES_MEMORY, "invalid_request", "too_much_memory"),
+        (testing::BREAKS_DOWN, "internal", "checker_failed"),
+    ] {
+        id += 1;
+        let start = Instant::now();
+        mcp.request(id, "tools/call", check(json!({ "text": what })));
+        let answer = mcp.next();
+        assert_eq!(answer["id"], id, "{answer}");
+        let error = &answer["result"]["structuredContent"]["errors"][0];
+        assert_eq!(error["code"], code, "{answer}");
+        assert_eq!(error["details"]["reason"], reason, "{answer}");
+        let took = start.elapsed();
+        println!("{what}: {took:?}");
+        assert!(took < Duration::from_secs(8), "{what}: {took:?}");
+        assert_eq!(being_checked(), 0, "{what}");
+    }
+    // As much in one another as is read at all. It needs far more stack than a thread has by itself.
+    let row = "1 + ".repeat(900);
+    let rows = format!(
+        "local a = {}1{}",
+        format!("{row}(").repeat(60),
+        ")".repeat(60)
+    );
+    id += 1;
+    mcp.request(id, "tools/call", check(json!({ "text": rows })));
+    let answer = mcp.next();
+    let given = &answer["result"]["structuredContent"];
+    assert_eq!(given["status"], "succeeded", "{answer}");
+    assert_eq!(given["output"]["unread"], Value::Null, "{answer}");
+    // A repeat with the same key would get the first answer, whatever the file says by then.
+    let mut keyed = check(json!({ "path": "line.luau" }));
+    keyed["arguments"]["idempotency_key"] = json!("again");
+    id += 1;
+    mcp.request(id, "tools/call", keyed);
+    let answer = mcp.next();
+    let error = &answer["result"]["structuredContent"]["errors"][0];
+    assert_eq!(error["details"]["reason"], "not_taken", "{answer}");
+    let forever = testing::NEVER_ENDS;
+    mcp.request(100, "tools/call", check(json!({ "text": forever })));
     let asked = Instant::now();
     while being_checked() == 0 {
         assert!(asked.elapsed() < Duration::from_secs(8), "it never began");
@@ -1356,7 +1396,7 @@ fn hostile_scripts_leave_the_daemon_answering_and_can_be_cancelled() {
         std::thread::sleep(Duration::from_millis(5));
     }
     println!("stopped after {:?}", cancelled.elapsed());
-    // By itself it would go on until its limit in a debug build.
+    // By itself it would go on until its limit.
     assert!(cancelled.elapsed() < Duration::from_secs(2));
     let text = "local widget: Widgit = make()";
     mcp.request(101, "tools/call", check(json!({ "text": text })));

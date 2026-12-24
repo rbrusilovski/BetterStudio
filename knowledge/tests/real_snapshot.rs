@@ -1257,7 +1257,7 @@ fn the_samples_have_only_the_mistakes_that_were_read() {
         .filter(|((verdict, _), _)| *verdict == Verdict::Mistake)
         .map(|(_, many)| many)
         .sum();
-    assert_eq!((blocks, mistakes), (2082, 86));
+    assert_eq!((blocks, mistakes), (2082, 84));
     assert!(judged * 10 > (judged + unsure) * 6, "most uses are judged");
 }
 
@@ -1298,7 +1298,7 @@ fn only_the_replacements_that_were_read_are_offered() {
         offered += u32::from(finding.right_name.is_some());
     }
     println!("{asked} outdated entries, {offered} with a name to use instead");
-    assert_eq!((asked, offered), (495, 207));
+    assert_eq!((asked, offered), (495, 203));
 }
 
 /// 2F, checks 1, 2 and 4: a name the reference has is never called a mistake where it belongs, and

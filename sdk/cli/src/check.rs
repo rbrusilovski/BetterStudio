@@ -6,7 +6,8 @@
 //! `\u{…}`.
 
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::pin::pin;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use betterstudio_knowledge::check::{self, Checked, Failed, Finding, Verdict};
@@ -33,27 +34,46 @@ pub fn run(out: Output, args: &CheckArgs) -> u8 {
     show_or_fail(out, checked.map_err(why), text)
 }
 
-/// Ctrl-C reaches only this program, so it has to pass it on: the one that checks would work on.
+/// Ctrl-C reaches only this program, so it has to pass it on: the one that checks would work on. When
+/// this returns, it listens.
 fn stopped_by_ctrl_c() -> Arc<Stop> {
     let stop = Arc::new(Stop::default());
     let asked = Arc::clone(&stop);
+    let (listens, listening) = mpsc::channel();
     thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
-        if let Ok(runtime) = runtime
-            && runtime.block_on(tokio::signal::ctrl_c()).is_ok()
-        {
+        let Ok(runtime) = runtime else { return };
+        let pressed = runtime.block_on(async {
+            let mut pressed = pin!(tokio::signal::ctrl_c());
+            // It listens from the first time it is asked.
+            tokio::select! {
+                biased;
+                pressed = &mut pressed => return pressed,
+                () = std::future::ready(()) => {}
+            }
+            let _ = listens.send(());
+            pressed.await
+        });
+        if pressed.is_ok() {
             asked.ask("cancel_requested");
         }
     });
+    // It fails when nothing can listen. Then Ctrl-C ends this program at once.
+    let _ = listening.recv();
     stop
 }
 
 fn why(failed: Failed) -> FrontDoorError {
     match failed {
         Failed::Refused(refused) => crate::lookup::why(refused),
-        Failed::Stopped { .. } => FrontDoorError::local("the check was stopped"),
+        Failed::Stopped { all_gone } => FrontDoorError {
+            code: ErrorCode::Cancelled,
+            message: "the check was stopped, so it gives no result".into(),
+            exit: exit::FAILED,
+            details: Some(json!({ "reason": "cancel_requested", "all_gone": all_gone })),
+        },
         Failed::Unfinished {
             code,
             reason,

@@ -137,6 +137,47 @@ methods:
     tags: []
 ";
 
+/// Uses a type and an enum that have no page. A class below it gives something else with its event.
+const DIAL: &str = "\
+name: Dial
+type: class
+inherits:
+  - Thing
+tags: []
+properties:
+  - name: Dial.Face
+    type: Enum.Shine
+    tags: []
+  - name: Dial.Cover
+    type: Lid
+    tags: []
+events:
+  - name: Dial.Moved
+    parameters:
+      - name: by
+        type: Gadget
+    tags: []
+  - name: Dial.Stopped
+    parameters:
+      - name: by
+        type: Gadget
+    tags: []
+";
+
+const FINE_DIAL: &str = "\
+name: FineDial
+type: class
+inherits:
+  - Dial
+tags: []
+events:
+  - name: FineDial.Moved
+    parameters:
+      - name: to
+        type: number
+    tags: []
+";
+
 /// Outdated, each with another message about what to use instead.
 const OLD: &str = "\
 name: OldGadget
@@ -179,6 +220,12 @@ properties:
       - Deprecated
     deprecation_message: |
       Use `ring()` instead.
+  - name: OldGadget.Heave
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      It is a variant of `Class.Gadget.Speed` which has also been deprecated.
   - name: OldGadget.Name
     type: int
     tags:
@@ -286,6 +333,10 @@ constructors:
     tags: []
 functions:
   - name: SharedTable.size
+    parameters: []
+    returns: []
+    tags: []
+  - name: SharedTable.clone
     parameters: []
     returns: []
     tags: []
@@ -400,6 +451,8 @@ impl Shop {
             ("classes/Gadget", GADGET),
             ("classes/Rocket", ROCKET),
             ("classes/Kettle", KETTLE),
+            ("classes/Dial", DIAL),
+            ("classes/FineDial", FINE_DIAL),
             ("classes/ServiceProvider", PROVIDER),
             ("classes/Yard", YARD),
             ("datatypes/Span", SPAN),
@@ -873,12 +926,141 @@ fn what_a_script_makes_its_own_is_not_a_mistake() {
         // A minus sign can give anything.
         ("local a = -b a:Explode()", &["1:12 not_set_here b", "1:16 unknown_type a:Explode"]),
         ("local function f(a) local b = -a b.Wins = 1 end", &["1:36 unknown_type b.Wins"]),
+        ("local function f(up: Span, a) up.Stretch(-a, up) end", &["1:34 maybe_wrong_sign up.Stretch"]),
         // A type says less than the object it is taken from.
         ("local a: typeof(Thing.new('Gadget')) = yard.Best a:Launch()", &["1:52 maybe_subclass a:Launch"]),
         ("local a: typeof('Gadgit') = 'Kettle' Thing.new(a)", &["1:48 built_name Thing.new(a)"]),
         // What is above everything in the tree can be anything in it, with children.
         ("local function f(o: Base) print(o.Shed, o.Label) o:Discard() end", &["1:35 maybe_child o.Shed", "1:43 maybe_subclass o.Label", "1:52 maybe_subclass o:Discard"]),
     ]);
+}
+
+/// Review of pull request 88: what a list holds and what a variable is can be settled by a function
+/// that is written further up, and by one that is called in between.
+#[test]
+fn the_order_a_script_is_written_in_settles_nothing() {
+    let shop = Shop::new();
+    // Each function needs what the next one does.
+    let chain = |length: usize| {
+        let mut script = "local a0".to_string();
+        for n in 1..=length {
+            write!(script, ", a{n}").unwrap();
+        }
+        script += "\nlocal function show() a0:Explode() end\n";
+        for n in 0..length {
+            writeln!(script, "local function f{n}() a{n} = a{} end", n + 1).unwrap();
+        }
+        script + &format!("a{length} = yard.Best\nprint(show)")
+    };
+    shop.finds(&[
+        (
+            "local all, first\n\
+             local function show() first:Fly() end\n\
+             local function take() first = all[1] end\n\
+             local function wrap() for i, a in all do all[i] = Wrapped(a) end end\n\
+             all = yard:ListParts() wrap() take() show()",
+            &["2:29 unknown_type first:Fly", "4:51 not_set_here Wrapped"],
+        ),
+        (
+            "local all, root\n\
+             local function show() print(all[1]:shout()) end\n\
+             local function fill() for i, a in all do all[i] = a.Label end end\n\
+             local function start() all = root:ListParts() end\n\
+             root = yard start() fill() show()",
+            &[
+                "2:36 unknown_type all[1]:shout",
+                "3:53 unknown_type a.Label",
+            ],
+        ),
+        (
+            "local all, first\n\
+             local function show() print(first:shout()) end\n\
+             local function take() first = all[1] end\n\
+             local function name() for i, a in all do all[i] = a.Label end end\n\
+             all = yard:ListParts() name() take() show()",
+            &["2:35 unknown_type first:shout", "4:53 unknown_type a.Label"],
+        ),
+        // Nothing else is put in these.
+        (
+            "local all, first\n\
+             local function show() first:Fly() end\n\
+             local function take() first = all[1] end\n\
+             all = yard:ListParts() take() show()",
+            &["2:29 made_up first:Fly"],
+        ),
+        (&chain(3), &["2:26 made_up a0:Explode"]),
+    ]);
+    // Gone through so often that BetterStudio stops: it says that it isn't sure.
+    let found = shop.check(&chain(60));
+    assert!(
+        found
+            .findings
+            .iter()
+            .all(|found| found.verdict == Verdict::Unsure),
+        "{:?}",
+        found.findings
+    );
+    assert!(found.not_judged > 0);
+}
+
+/// Review of pull request 88: a script can use a list of Roblox's as a table with names.
+#[test]
+fn a_list_can_be_given_names() {
+    let shop = Shop::new();
+    shop.finds(&[
+        ("local all = yard:ListParts() for _, a in all do all[a.Label] = a end print(all.Sword.Label)", &["1:86 unknown_type all.Sword.Label"]),
+        ("local all = yard:ListParts() for i, a in all do all[i] = a end print(all.Label)", &["1:74 on_a_list all.Label"]),
+        ("local all = yard:ListParts() local n = 'Wins' all[n] = 1 print(all.Wins)", &["1:51 unknown_type all[n]", "1:68 unknown_type all.Wins"]),
+        ("local all = yard:ListParts() rawset(all, 'Wins', 1) print(all.Wins)", &["1:30 not_set_here rawset", "1:63 unknown_type all.Wins"]),
+        // Under a second name.
+        ("local all = yard:ListParts() local too = all too[print()] = 1 print(all.Wins)", &["1:73 unknown_type all.Wins"]),
+        ("local all = yard:ListParts() local too = all too[1] = {} print(all[1].Wins)", &["1:71 unknown_type all[1].Wins"]),
+        ("local all = yard:ListParts() local too = all setmetatable(too, {}) print(all.Wins)", &["1:46 not_set_here setmetatable", "1:78 unknown_type all.Wins"]),
+        ("local all = yard:ListParts() local kept = {them = all} kept.them.Wins = 1 print(all.Wins)", &["1:66 unknown_type kept.them.Wins", "1:85 unknown_type all.Wins"]),
+        ("local kept = {} kept.all = yard:ListParts() for _, a in kept.all do kept.all[a.Label] = a end print(kept.all.Sword)", &["1:80 unknown_type a.Label", "1:110 unknown_type kept.all.Sword"]),
+        // Nobody can have put anything in these.
+        ("local all = yard:ListParts() all[print()] = 1 yard:ListParts():FindFirstChild('x')", &["1:64 on_a_list yard:ListParts():FindFirstChild"]),
+        ("local all = yard:ListParts() all[1] = yard.Best table.insert(all, yard) print(all[1]:Explode())", &["1:86 made_up all[1]:Explode"]),
+    ]);
+}
+
+/// A class below can give something else with an event of the same name.
+#[test]
+fn an_event_gives_what_its_class_says() {
+    let shop = Shop::new();
+    shop.finds(&[
+        (
+            "local function f(a: Dial) a.Moved:Connect(function(by) by:Explode() end) end",
+            &["1:59 unknown_type by:Explode"],
+        ),
+        (
+            "local function f(a: Dial) a.Stopped:Connect(function(by) by:Explode() end) end",
+            &["1:61 made_up by:Explode"],
+        ),
+        (
+            "local function f(a: FineDial) a.Stopped:Connect(function(by) by:Explode() end) end",
+            &["1:65 made_up by:Explode"],
+        ),
+    ]);
+}
+
+/// The reference has no page for these, but uses them itself.
+#[test]
+fn a_name_that_the_reference_only_mentions_is_unsure() {
+    let shop = Shop::new();
+    shop.finds(&[
+        (
+            "print(Enum.Shine.Dull)",
+            &["1:18 only_mentioned Enum.Shine.Dull"],
+        ),
+        ("local a: Lid", &["1:10 only_mentioned Lid"]),
+        ("print(Enum.Shin.Dull)", &["1:12 made_up Enum.Shin"]),
+        ("local a: Lyd", &["1:10 made_up Lyd"]),
+        // This one has a page, and isn't an enum.
+        ("print(Enum.Gadget)", &["1:12 misplaced Enum.Gadget"]),
+    ]);
+    let found = shop.check("print(Enum.Shine.Dull)").findings.remove(0);
+    assert_eq!(found.verdict, Verdict::Unsure);
 }
 
 /// Review of pull request 88: wrong uses that went by in silence.
@@ -895,6 +1077,13 @@ fn what_the_text_settles_is_told() {
         ("xpcall(Thing.new, print, 'Gadgit')", &["1:26 made_up Thing.new, print, 'Gadgit'", "1:1 not_set_here xpcall"]),
         ("task.spawn(Thing.new, 'Gadgit') task.delay(1, Thing.new, 'Gadgit')", &["1:23 made_up Thing.new, 'Gadgit'"]),
         ("pcall(Thing.new, 'Gadget') pcall(yard.Fetch, yard, 'Kettle') pcall(yard.Best.Spin, yard.Best)", &[]),
+        // Also under another name.
+        ("local pcall = pcall pcall(Thing.new, 'Gadgit')", &["1:38 made_up Thing.new, 'Gadgit'"]),
+        ("local go = task.spawn go(Thing.new, 'Gadgit')", &["1:37 made_up Thing.new, 'Gadgit'"]),
+        ("local spin = yard.Best.Spin spin(yard)", &["1:29 wrong_sign spin"]),
+        ("local spin = yard.Best.Spin spin(yard.Best)", &[]),
+        ("yard.Shared:clone()", &["1:13 wrong_sign yard.Shared:clone"]),
+        ("yard.Shared:Wins()", &["1:13 unknown_type yard.Shared:Wins"]),
         // A list has no members.
         ("print(yard:ListParts().Label)", &["1:24 on_a_list yard:ListParts().Label"]),
         ("yard:ListParts():Discard()", &["1:18 on_a_list yard:ListParts():Discard"]),
@@ -946,6 +1135,7 @@ fn the_right_name_is_one_that_replaces() {
     assert_eq!(old("Push"), None, "outdated itself");
     assert_eq!(old("Turn"), None, "one of two");
     assert_eq!(old("Lift"), None, "a name of something else");
+    assert_eq!(old("Heave"), None, "not advised for new work either");
     assert_eq!(old("Name").as_deref(), Some("Thing.Label"));
     assert_eq!(right("\nding()").as_deref(), Some("bench.ring"));
 }

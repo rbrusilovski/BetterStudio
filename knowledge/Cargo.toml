@@ -24,6 +24,8 @@ rusqlite.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The folder that `check` puts its private copy of a script in.
+tempfile.workspace = true
 # Reads the tar inside. Only read entry by entry into memory: nothing is ever unpacked to disk.
 # MIT OR Apache-2.0.
 tar = { version = "0.4", default-features = false }
@@ -38,7 +40,6 @@ yaml-rust2 = { version = "0.13", default-features = false }
 betterstudio-roblox-answers = { path = "../benchmarks/roblox-answers" }
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-knowledge = { path = ".", features = ["test-support"] }
-tempfile.workspace = true
 
 [features]
 # Test-only: made-up sources and a made-up download, for this crate's tests and the CLI's.
