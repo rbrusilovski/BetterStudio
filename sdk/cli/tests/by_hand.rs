@@ -224,7 +224,21 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         said.contains("before still counts") && !said.contains("NOTE"),
         "{said}"
     );
+    let copy = world.spot().shown(&yes);
+    assert!(
+        said.contains(&format!("delete its copy of the file, {copy}")),
+        "{said}"
+    );
     assert_eq!(world.spot().find().unwrap().as_ref(), Some(&yes));
+    // Without its copy it counts no more, and nothing says that it does.
+    let copy = world.home.path().join(copy.trim_start_matches("~/"));
+    let bytes = std::fs::read(&copy).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    assert!(world.is_refused());
+    let (_, said) = at_a_terminal(&world, |_| "n".into());
+    assert!(!said.contains("still counts"), "{said}");
+    std::fs::write(&copy, bytes).unwrap();
+    assert!(!world.is_refused());
 
     // Asked again for the same file, the person hears that it may be there already.
     use betterstudio_core::ops::by_hand::yes::{Import, Seen};
@@ -258,25 +272,42 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
                 whole,
                 meshes: vec![],
             }),
+            maybe: None,
         });
         assert!(world.spot().change(&was, &used).unwrap());
         let (_, said) = at_a_terminal(&world, |_| "n".into());
-        let note = said
-            .lines()
-            .skip_while(|line| !line.starts_with("# NOTE: "));
-        let note: Vec<&str> = note.take(3).collect();
-        assert!(note[0].contains(first), "{said}");
-        assert!(note[0].contains("another upload"), "{said}");
-        assert!(note[1].starts_with("#   - "), "{said}");
-        assert!(note[1].contains(then), "{said}");
+        let line = |start: &str| {
+            let found = said.lines().position(|line| line.starts_with(start));
+            let at = found.unwrap_or_else(|| panic!("{start}: {said}"));
+            (at, said.lines().nth(at).unwrap())
+        };
+        let (each_at, each) = line("#   - ");
+        assert!(each.contains(then), "{said}");
         let times: &[&str] = match whole {
             None => &[steps_shown, again_shown],
             Some(false) => &[steps_shown, again_shown, seen_shown],
             Some(true) => &[seen_shown],
         };
-        assert!(times.iter().all(|time| note[1].contains(time)), "{said}");
-        assert!(note[2].contains("press Import at any time since"), "{said}");
-        assert!(note[2].contains("in UTC, and it is 20"), "{said}");
+        assert!(times.iter().all(|time| each.contains(time)), "{said}");
+        assert!(said.contains("Times are in UTC, and it is 20"), "{said}");
+        let (note_at, note) = line("# NOTE: ");
+        assert!(
+            note.contains(first) && note.contains("another upload"),
+            "{said}"
+        );
+        let (asks_at, asks) = line("# Did you press Import");
+        assert!(asks.contains("at any time since"), "{said}");
+
+        // However long the list is, what is asked stays in sight in a small window.
+        let (top, _) = line("# Say yes to one upload");
+        assert!(
+            each_at < top && top < note_at && note_at < asks_at,
+            "{said}"
+        );
+        let rows = |line: &str| line.chars().count().div_ceil(80).max(1);
+        let asked = said.lines().skip(top).take_while(|line| !line.is_empty());
+        let rows: usize = asked.map(rows).sum();
+        assert!(rows <= 24, "{rows}: {said}");
         assert_eq!(
             world.spot().find().unwrap().as_ref(),
             Some(&used),

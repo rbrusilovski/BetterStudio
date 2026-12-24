@@ -215,6 +215,7 @@ impl Tool for ImportByHand {
                     since: now.clone(),
                     last_given: Some(now),
                     seen: None,
+                    maybe: None,
                 };
                 note(&spot, &yes, &import)?;
                 asked.waiting(&import)
@@ -241,8 +242,12 @@ impl Tool for ImportByHand {
                     seen.remember(&found);
                 }
                 if import.seen.is_none() {
+                    let now = rfc3339(SystemTime::now());
+                    if matches!(found.result, ArrivedResult::CantTell(_)) {
+                        import.maybe.get_or_insert_with(|| now.clone());
+                    }
                     // The answer gives the steps again.
-                    import.last_given = Some(rfc3339(SystemTime::now()));
+                    import.last_given = Some(now);
                 }
                 if yes.import.as_ref() != Some(&import) {
                     note(&spot, &yes, &import)?;
@@ -409,8 +414,9 @@ fn still_known(mut err: OperationError, import: &Import) -> OperationError {
 
 /// The copy alone doesn't tell that it was imported already.
 fn copy_still_known(mut err: OperationError, yes: &Yes) -> OperationError {
-    for line in yes.may_be_imported() {
-        err.message += &format!(" {line}");
+    if let Some(what) = yes.may_be_imported() {
+        let each = yes.each_import().join(" ");
+        err.message += &format!(" {what} The latest first: {each}");
     }
     err
 }

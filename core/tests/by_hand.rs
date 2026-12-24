@@ -101,10 +101,12 @@ impl Setup {
         answer(&self.run())
     }
 
-    /// What Studio names the model when the copy for the last yes is imported.
     /// What the person hears of earlier imports before another yes.
     fn heard(&self) -> Vec<String> {
-        self.spot().find().unwrap().unwrap().may_be_imported()
+        let yes = self.spot().find().unwrap().unwrap();
+        let mut all = Vec::from_iter(yes.may_be_imported());
+        all.extend(yes.each_import());
+        all
     }
 
     fn seen_at(&self) -> String {
@@ -117,6 +119,7 @@ impl Setup {
             .person::<()>(&format!("workspace['{name}']:Destroy()"));
     }
 
+    /// What the person has to name the model when they import the copy for the last yes.
     fn name(&self) -> String {
         let spot = self.spot();
         spot.model_name(&spot.find().unwrap().unwrap())
@@ -757,7 +760,33 @@ fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
     std::fs::remove_file(folder.path().join(s.name() + ".glb")).unwrap();
     let result = s.run();
     assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
-    assert!(result.errors[0].message.contains("imported already"));
+    let heard = s.heard();
+    assert_eq!(heard.len(), 2);
+    for part in heard {
+        assert!(result.errors[0].message.contains(&part), "{part}");
+    }
+}
+
+/// A person takes a yes back by deleting its copy. What is known of earlier imports has to stay.
+#[test]
+fn a_yes_is_taken_back_and_no_import_is_forgotten() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+    let heard = s.heard();
+    s.say_yes();
+    let imports = s.home.path().join(".betterstudio/imports");
+    let folder = std::fs::read_dir(imports).unwrap().next().unwrap().unwrap();
+    std::fs::remove_file(folder.path().join(s.name() + ".glb")).unwrap();
+    let result = s.run();
+    assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
+    assert!(result.errors[0].message.contains("is gone"));
+    assert_eq!(s.heard(), heard);
+    s.say_yes();
+    assert_eq!(s.heard(), heard);
+    assert_eq!(s.answer()["result"], "waiting_for_person");
 }
 
 /// `asset approve-upload` shows this right before the person says yes. In real Studio it once called a
@@ -784,10 +813,14 @@ fn what_a_person_hears_before_another_yes_is_true() {
     assert_eq!(s.answer()["result"], "waiting_for_person");
     maybe("never recognized an import");
     // It fits, but kept another name.
+    assert!(!s.heard()[1].contains("could be that import"));
     s.studio.person::<()>(&import("Scene", &whole(100)));
     assert_eq!(s.answer()["result"], "cant_tell");
     maybe("never recognized an import");
+    maybe("something was in Studio that could be that import");
     s.delete("Scene");
+    assert_eq!(s.answer()["result"], "nothing_arrived");
+    maybe("something was in Studio that could be that import");
     // Another model gets the name.
     let name = s.name();
     s.studio
@@ -800,6 +833,12 @@ fn what_a_person_hears_before_another_yes_is_true() {
     let summary = answer["summary"].as_str().unwrap();
     assert!(summary.contains("or another model"), "{summary}");
     assert!(!summary.contains("This import was in"), "{summary}");
+    assert!(
+        summary.contains("never recognized it as the whole file"),
+        "{summary}"
+    );
+    assert!(!summary.contains("never the whole file"), "{summary}");
+    maybe("could be that import");
     maybe("or another model");
     // A part of the file.
     s.studio.person::<()>(&import(&name, &whole(400)[1..]));

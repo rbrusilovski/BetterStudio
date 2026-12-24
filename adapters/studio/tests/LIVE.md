@@ -292,11 +292,11 @@ Install this version first, from the repo root, or an older one answers:
 7. Delete the character and run it again: `gone`. It must say that it may have been this import or
    another model, and not that this import was there.
 8. Look at the import window without importing. Run `approve-upload` again. Its NOTE must say that the file
-   **may** have been imported, and name the steps of A4 first, with a model that had the name (A6) and
-   wasn't recognized as the whole file. It must not say that it was imported. Type the number, and run the
-   tool for the steps. Do them up to the one before "press Import", and **don't press Import**, nor "Start
-   Import" in the panel "Import Queue". Compare each step and setting with what Studio shows. Write down
-   every name that is different, and every setting that isn't in the list.
+   **may** have been imported, and the list above the question must name the steps of A4 first, with a model
+   that had the name (A6) and wasn't recognized as the whole file. It must not say that it was imported.
+   Type the number, and run the tool for the steps. Do them up to the one before "press Import", and **don't
+   press Import**, nor "Start Import" in the panel "Import Queue". Compare each step and setting with what
+   Studio shows. Write down every name that is different, and every setting that isn't in the list.
    [`import-window.md`](../../../docs/survey/2E-local-build/import-window.md) says what a Mac showed on
    2026-12-23. Write down too whether the name can be replaced by hand: on the Mac, a program sent the keys.
    On Windows, also write down whether "File Path" in the panel can be read while the window is open.
@@ -311,12 +311,13 @@ Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a
 4,128 bytes that shows nothing of a game: 3 meshes and 1 picture.
 
 1. Run `approve-upload` again and type the number. This is the yes. If you did part A here, its NOTE says
-   that the file may have been imported already, and names each yes that got steps, with times in UTC: first
-   that of A8, for which no import was recognized, then that of A4, then those of any earlier run in this
-   folder. That is expected only if nobody pressed Import at any time since. BetterStudio can't know that,
-   so ask yourself. If somebody did, or it names a time that you can't explain, or it says that the file
-   **was** imported already, stop: this would be a second upload. Do check 1 under "Before you press Import"
-   in `docs/upload-by-hand.md`. Then run the tool for the steps, without `--json`.
+   that the file may have been imported already, and the list above the question names each yes that got
+   steps, with times in UTC: first that of A8, for which no import was recognized, then that of A4, then
+   those of any earlier run in this folder. That is expected only if nobody pressed Import at any time
+   since. BetterStudio can't know that, so ask yourself. If somebody did, or the list names a time that you
+   can't explain, or it says that the file **was** imported already, stop: this would be a second upload. Do
+   check 1 under "Before you press Import" in `docs/upload-by-hand.md`. Then run the tool for the steps,
+   without `--json`.
 2. Do the steps up to the one before "press Import". For the file, use the path that your own terminal
    showed after the number, and check that the steps name the same one. Then do check 2 of that document.
    If something looks wrong, close the import window and clear the panel: nothing is uploaded yet.

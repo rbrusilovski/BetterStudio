@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use betterstudio_core::ops::asset::unreadable;
 use betterstudio_core::ops::by_hand::can_import;
 use betterstudio_core::ops::by_hand::steps::{ACCOUNT, GUIDE};
-use betterstudio_core::ops::by_hand::yes::{Model, Yeses, shown_time};
+use betterstudio_core::ops::by_hand::yes::{Model, Yes, Yeses, shown_time};
 use betterstudio_core::project::Project;
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::time::rfc3339;
@@ -62,6 +62,18 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
             project.roots().spelled(&path)
         ),
     };
+    // It can be long, so it goes above the question: what is asked must stay in sight.
+    let each = (earlier.as_ref().ok().and_then(Option::as_ref))
+        .map(Yes::each_import)
+        .unwrap_or_default();
+    if !each.is_empty() {
+        out.human(&format!(
+            "# What BetterStudio knows of earlier imports of this file, the latest first. Times are in \
+             UTC, and it is {} now.\n#   - {}\n",
+            shown_time(&rfc3339(SystemTime::now())),
+            each.join("\n#   - ")
+        ));
+    }
     out.human(&format!(
         "# Say yes to one upload to Roblox?\n\
          # File: {:?}\n\
@@ -78,37 +90,32 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
         file.bytes,
         model.uploads(),
     ));
-    match &earlier {
-        Ok(Some(yes)) => {
-            let lines = yes.may_be_imported();
-            for (at, line) in lines.iter().enumerate() {
-                let start = if at == 0 { "# NOTE:" } else { "#   -" };
-                out.human(&format!("{start} {line}"));
-            }
-            if !lines.is_empty() {
-                out.human(&format!(
-                    "# Did you press Import at any time since the earliest of these times, also long after \
-                     you got the steps? Then this would be another upload. Times are in UTC, and it is \
-                     {} now.",
-                    shown_time(&rfc3339(SystemTime::now()))
-                ));
-            }
-        }
-        Ok(None) => {}
-        Err(_) => out.human(
-            "# NOTE: what was noted about an earlier yes for this file can't be read. If it was \
-             imported already, this would be another upload.",
+    let note = match &earlier {
+        Ok(yes) => yes.as_ref().and_then(Yes::may_be_imported).map(|what| {
+            format!(
+                "{what}\n# Did you press Import at any time since the earliest of the times above, also \
+                 long after you got the steps? Then this would be another upload."
+            )
+        }),
+        Err(_) => Some(
+            "what was noted about an earlier yes for this file can't be read. If it was imported \
+             already, this would be another upload."
+                .into(),
         ),
+    };
+    if let Some(note) = note {
+        out.human(&format!("# NOTE: {note}"));
     }
     let question = "# To say yes, type {number}. Anything else changes nothing: ";
     if !types_the_number(question)? {
-        return Err(no_yes(match &earlier {
-            Ok(None) => "that wasn't the number, so there is no yes",
-            Ok(Some(yes)) if yes.import.is_none() => {
+        return Err(no_yes(&match &earlier {
+            Ok(None) => "that wasn't the number, so there is no yes".to_string(),
+            Ok(Some(yes)) if yes.import.is_none() && spot.model(yes).is_ok() => format!(
                 "that wasn't the number, so nothing changed. The yes you gave this file before still \
-                 counts. To take it back, delete .betterstudio/imports/ in your home folder"
-            }
-            _ => "that wasn't the number, so there is no new yes, and nothing changed",
+                 counts. To take it back, delete its copy of the file, {}",
+                spot.shown(yes)
+            ),
+            _ => "that wasn't the number, so there is no new yes, and nothing changed".into(),
         }));
     }
     // The very bytes that were shown: the file isn't read again.

@@ -92,6 +92,10 @@ pub struct Import {
     pub last_given: Option<String>,
     /// What was seen of it there. Only this import is noted, never another that looks like it.
     pub seen: Option<Seen>,
+    /// When something was first there that could be this import, such as a model that fits the file but
+    /// has another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maybe: Option<String>,
 }
 
 /// An import that was found in the place. Until it was recognized as the whole file, it may be another
@@ -134,11 +138,16 @@ impl Seen {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Trace {
     /// The steps were given, and no import with its name was ever found.
-    Steps { first: String, last: Option<String> },
+    Steps {
+        first: String,
+        last: Option<String>,
+        maybe: Option<String>,
+    },
     /// Something with its name was found, but never recognized as the whole file.
     Name {
         first: String,
         last: Option<String>,
+        maybe: Option<String>,
         seen: String,
     },
     /// It was found whole.
@@ -151,13 +160,19 @@ impl Trace {
     fn of(import: &Import) -> Self {
         let first = import.since.clone();
         let last = import.last_given.clone();
+        let maybe = import.maybe.clone();
         match &import.seen {
-            None => Self::Steps { first, last },
+            None => Self::Steps { first, last, maybe },
             Some(Seen { at, whole, .. }) => {
                 let seen = at.clone();
                 match whole {
                     true => Self::Whole { seen },
-                    false => Self::Name { first, last, seen },
+                    false => Self::Name {
+                        first,
+                        last,
+                        maybe,
+                        seen,
+                    },
                 }
             }
         }
@@ -166,18 +181,25 @@ impl Trace {
     /// For the person. It says what was seen and what isn't known, and never that nothing happened.
     fn told(&self) -> String {
         match self {
-            Self::Steps { first, last } => format!(
+            Self::Steps { first, last, maybe } => format!(
                 "{}: BetterStudio never recognized an import from them, so it doesn't know whether the \
-                 file was imported at any time since the steps were first given.",
-                given(first, last.as_ref())
+                 file was imported at any time since the steps were first given.{}",
+                given(first, last.as_ref()),
+                could_be(maybe.as_ref())
             ),
-            Self::Name { first, last, seen } => format!(
+            Self::Name {
+                first,
+                last,
+                maybe,
+                seen,
+            } => format!(
                 "{}: a model with the name for that import was first in Studio at {}, and BetterStudio \
                  didn't recognize it as the whole file. It may be that import or another model, so \
                  BetterStudio doesn't know whether the file was imported at any time since the steps \
-                 were first given.",
+                 were first given.{}",
                 given(first, last.as_ref()),
-                shown_time(seen)
+                shown_time(seen),
+                could_be(maybe.as_ref())
             ),
             // A note from an older version has the time of the first model with that name.
             Self::Whole { seen } => format!(
@@ -201,13 +223,12 @@ impl Yes {
         all
     }
 
-    /// What a person has to know before they say yes again, line by line: every yes whose import may
-    /// have been done, the latest first. Empty if there was none. It says that the file was imported
-    /// only if it was seen whole.
-    pub fn may_be_imported(&self) -> Vec<String> {
+    /// What a person has to know before they say yes again, if this file may have been imported. It says
+    /// that it was only if it was seen whole.
+    pub fn may_be_imported(&self) -> Option<String> {
         let traces = self.traces();
         if traces.is_empty() {
-            return Vec::new();
+            return None;
         }
         let whole = |trace: &&Trace| matches!(trace, Trace::Whole { .. });
         let known = match traces.iter().filter(whole).count() {
@@ -215,12 +236,14 @@ impl Yes {
             all if all == traces.len() => "was imported already. Importing",
             _ => "was imported already, and maybe more often than BetterStudio saw. Importing",
         };
-        let mut lines = vec![format!(
-            "This file, or an earlier version of it, {known} it again would be another upload. The \
-             latest first:"
-        )];
-        lines.extend(traces.iter().rev().map(Trace::told));
-        lines
+        Some(format!(
+            "This file, or an earlier version of it, {known} it again would be another upload."
+        ))
+    }
+
+    /// What is known of the import for each yes that got steps, the latest first.
+    pub fn each_import(&self) -> Vec<String> {
+        self.traces().iter().rev().map(Trace::told).collect()
     }
 }
 
@@ -232,6 +255,16 @@ fn given(first: &str, last: Option<&String>) -> String {
         Some(last) if last == first => format!("Steps given at {first}"),
         Some(last) => format!("Steps first given at {first}, and last at {last}"),
     }
+}
+
+/// That something was there which could be the import, for the person.
+fn could_be(maybe: Option<&String>) -> String {
+    maybe.map_or(String::new(), |at| {
+        format!(
+            " At {}, something was in Studio that could be that import, and BetterStudio couldn't tell.",
+            shown_time(at)
+        )
+    })
 }
 
 /// A noted time as a person reads it, such as `2026-12-16 09:30 UTC`.
@@ -509,7 +542,8 @@ impl Spot {
                 ErrorCode::ApprovalRequired,
                 "copy_changed",
                 format!(
-                    "{} isn't the file the person said yes to any more, so it must not be imported. \
+                    "{} is gone, or isn't the file the person said yes to any more, so it must not be \
+                     imported. \
                      Tell them, and ask for a new yes.",
                     self.shown(yes)
                 ),
@@ -606,7 +640,8 @@ mod tests {
         assert_eq!(refused.details.unwrap()["reason"], "copy_changed");
 
         // With no earlier import there is nothing to say of one, and the note is as it always was.
-        assert!(yes.may_be_imported().is_empty());
+        assert_eq!(yes.may_be_imported(), None);
+        assert!(yes.each_import().is_empty());
         let note = fs::read_to_string(spot.folder().join(RECORD)).unwrap();
         assert!(!note.contains("earlier"), "{note}");
 
@@ -642,6 +677,7 @@ mod tests {
                 known: vec![],
                 since: "now".into(),
                 last_given: None,
+                maybe: None,
                 seen: None,
             }),
             ..yes.clone()
@@ -675,9 +711,16 @@ mod tests {
             let steps = Trace::Steps {
                 first: first.clone(),
                 last: last.clone(),
+                maybe: None,
             };
             let seen = "2026-01-06T00:00:00.000Z".to_string();
-            let name = Trace::Name { first, last, seen };
+            let maybe = None;
+            let name = Trace::Name {
+                first,
+                last,
+                maybe,
+                seen,
+            };
             assert!(name.told().contains("Studio at 2026-01-06 00:00 UTC"));
             for said in [steps.told(), name.told()] {
                 assert!(said.starts_with(told), "{said}");
@@ -715,6 +758,7 @@ mod tests {
                 known: vec![],
                 since: "1".into(),
                 last_given: Some(last.into()),
+                maybe: None,
                 seen: None,
             }),
             ..yes.clone()
@@ -768,9 +812,10 @@ mod tests {
         // Nobody knows any more whether it was imported, and that isn't forgotten after the next yeses.
         for _ in 0..2 {
             let next = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
-            let said = next.may_be_imported().join("\n");
+            let said = next.may_be_imported().unwrap();
             assert!(said.contains("may have been imported already"), "{said}");
-            assert!(said.contains("couldn't be read"), "{said}");
+            let each = next.each_import();
+            assert!(each[0].contains("couldn't be read"), "{each:?}");
         }
     }
 }
