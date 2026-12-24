@@ -326,8 +326,9 @@ impl Handler for Changes {
     }
 }
 
-/// Runs `test.changes` as its own work, as `skills.run_change` runs a tool. It has longer itself.
-struct ForASkill;
+/// Runs `test.changes` as its own work, as `skills.run_change` runs a tool, once its gate opens. It
+/// has longer itself.
+struct ForASkill(Arc<Gate>);
 
 /// How `test.changes` is run.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -359,6 +360,7 @@ impl Handler for ForASkill {
     }
 
     fn run(&self, ctx: &Context<'_>, _: Empty) -> Result<Outcome<Value>, OperationError> {
+        self.0.enter();
         let operation = serde_json::from_value(json!({ "name": "test.changes", "version": 1 }));
         ctx.run_another(operation.unwrap(), json!({}), json!({ "for": "a skill" }))
     }
@@ -385,7 +387,9 @@ impl AtItsGate {
             sends_first,
             sent: Arc::clone(&sent),
         });
-        registry.add(ForASkill);
+        let before = Arc::new(Gate::default());
+        let _release_before = ReleaseOnDrop(Arc::clone(&before));
+        registry.add(ForASkill(Arc::clone(&before)));
         let server = TestServer::start_with(registry, ChannelOptions::default()).await;
         let project = project_dir(AccessLevel::ReadWrite);
         let mut client = connect(&server, &hello(&project, AccessLevel::ReadWrite))
@@ -397,7 +401,15 @@ impl AtItsGate {
         };
         let request = client.request(name, 1, json!({}));
         send(&mut client, &[serde_json::to_value(request).unwrap()]).await;
-        gate.wait_entered().await;
+        if by == By::ASkill {
+            // The tool starts while this thread is held. So where the test has one thread, the
+            // channel always hears of the start after the test has moved the clock.
+            before.wait_entered().await;
+            before.release();
+            gate.wait_entered_blocking();
+        } else {
+            gate.wait_entered().await;
+        }
         Self {
             client,
             _release: ReleaseOnDrop(Arc::clone(&gate)),
@@ -536,9 +548,7 @@ fn a_tool_that_sent_its_change_and_ran_past_its_limit_answers_for_itself() {
         "operation": { "name": "test.changes", "version": 1 },
     });
     std::thread::spawn(move || {
-        while gate.state.lock().unwrap().0 == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        gate.wait_entered_blocking();
         // More than the 0.5 s that no run is called late for.
         std::thread::sleep(Duration::from_millis(600));
         gate.release();

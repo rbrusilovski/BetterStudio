@@ -208,9 +208,10 @@ impl Context<'_> {
         let prepared = found.prepare(request.input.clone())?;
         if let Some(facts) = &found.descriptor().tool {
             let limit_seconds = facts.limits.time_seconds;
+            let most = Duration::from_secs((limit_seconds + STOP_SECONDS).into());
             self.gate.starts(StartedTool {
                 name: request.operation.name.clone(),
-                deadline: Duration::from_secs((limit_seconds + STOP_SECONDS).into()),
+                give_up_at: tokio::time::Instant::now() + most,
                 limit_seconds,
                 output: if_given_up,
             });

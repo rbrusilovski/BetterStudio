@@ -675,8 +675,9 @@ struct Gated {
 #[derive(Debug, Clone)]
 pub(crate) struct StartedTool {
     pub(crate) name: OperationName,
-    /// How long its result is waited for, from its start.
-    pub(crate) deadline: Duration,
+    /// Until when its result is waited for. Set as it starts, so it doesn't matter how late the
+    /// channel hears of it.
+    pub(crate) give_up_at: tokio::time::Instant,
     pub(crate) limit_seconds: u32,
     /// The `output` of an answer that is given in its place.
     pub(crate) output: Value,

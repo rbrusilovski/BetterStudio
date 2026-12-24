@@ -473,7 +473,7 @@ async fn run_tool<S: AsyncRead + Unpin>(
             }
             () = gate.until_started() => {
                 if let Some(tool) = gate.started() {
-                    give_up = give_up.min(tokio::time::Instant::now() + tool.deadline);
+                    give_up = give_up.min(tool.give_up_at);
                 }
             }
             () = stopped(daemon_stop), if !asked => stop.ask(DAEMON_STOPPING),
