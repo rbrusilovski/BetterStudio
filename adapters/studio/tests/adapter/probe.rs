@@ -142,6 +142,26 @@ async fn a_studio_that_freezes_just_after_it_was_listed_is_not_called_ready() {
     }
 }
 
+/// A tool that changed stays the reason: waiting for that Studio doesn't bring it back.
+#[tokio::test]
+async fn an_operation_that_is_off_for_its_tools_stays_so_when_its_studio_freezes() {
+    let log = LogDir::new();
+    let a = adapter("tools_changed,never_answer=1:execute_luau", &log);
+    let mut report = a.probe_without_luau(Some(STUDIO)).await;
+    let until = Instant::now() + Duration::from_secs(3);
+    let details = deadline::within(until, a.studio_details(STUDIO)).await;
+    report.add_studio(STUDIO, details);
+    for (name, reason) in [
+        ("studio.read", UnavailableReason::Contract),
+        ("studio.set_properties", UnavailableReason::Contract),
+        ("studio.run_tests", UnavailableReason::Busy),
+    ] {
+        let off = (Readiness::Unavailable, Some(reason));
+        assert_eq!(op(&report, name), off, "{name}");
+    }
+    a.shutdown().await;
+}
+
 /// Until its place is open, nobody can say that it is no fixture copy either.
 #[tokio::test]
 async fn a_named_studio_whose_place_is_still_opening_is_busy() {

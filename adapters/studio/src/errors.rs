@@ -1280,6 +1280,32 @@ mod tests {
         }
     }
 
+    /// A server that is slow to start, a list that is late, and time that ran out before the question
+    /// say nothing about the Studio.
+    #[test]
+    fn only_silence_to_the_tool_asked_counts_as_unanswered() {
+        let luau = StudioTool::ExecuteLuau;
+        let after = Duration::from_secs(20);
+        let counts = |e: CallError| went_unanswered(&from_call_error(&e), luau);
+        assert!(counts(CallError::Timeout {
+            stage: Stage::Call(luau),
+            after
+        }));
+        for stage in [
+            Stage::Launch,
+            Stage::Initialize,
+            Stage::ListTools,
+            Stage::Call(StudioTool::ListRobloxStudios),
+        ] {
+            assert!(!counts(CallError::Timeout { stage, after }), "{stage}");
+        }
+        let stage = Stage::Call(luau);
+        assert!(!counts(CallError::NoTimeLeft { stage }));
+        let detail = String::new();
+        assert!(!counts(CallError::Disconnected { stage, detail }));
+        assert!(!went_unanswered(&studio_busy("s"), luau));
+    }
+
     #[test]
     fn revision_moved_other_changed_names_at_most_twenty_and_the_message_counts_the_rest() {
         let names: Vec<String> = (0..25).rev().map(|i| format!("P{i:02}")).collect();

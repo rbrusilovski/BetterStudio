@@ -415,6 +415,25 @@ fn doctor_no_studio_open_is_not_ready() {
     daemon.stop();
 }
 
+/// Studio's server never answers for its list, so the probe's answer comes only when its time is up,
+/// after 30 s. It still arrives.
+#[test]
+fn doctor_waits_for_what_the_probe_says_of_a_list_that_never_came() {
+    let env = Env::with_scenario("normal,never_answer=1:list_roblox_studios");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let args = ["doctor", "--json", "--project", &arg(project.path())];
+    let run = env.cli_within(LONG_TIMEOUT, &args);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_server")["state"], "ok", "{run:?}");
+    let listed = check(&report, "studio_instances");
+    let said = listed["reason"].as_str().unwrap();
+    assert!(said.contains("Studio's MCP server didn't answer"), "{said}");
+    every_problem_names_a_next_step(&report);
+    daemon.stop();
+}
+
 /// Not having been able to look isn't the same as no Studio being open.
 #[test]
 fn doctor_in_a_stopping_daemon_doesnt_say_that_no_studio_is_open() {
