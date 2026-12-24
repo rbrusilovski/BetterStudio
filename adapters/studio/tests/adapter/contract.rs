@@ -1,13 +1,13 @@
 //! Phase 2.4: the contract check on connect and on `notifications/tools/list_changed`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::StudioTool;
 use betterstudio_adapter_studio::contract::{Feature, ToolStatus};
 use serde_json::Map;
 
 use crate::connection::connection;
-use crate::support::LogDir;
+use crate::support::{LogDir, PATIENT};
 
 fn status(
     report: &betterstudio_adapter_studio::contract::ContractReport,
@@ -93,10 +93,8 @@ async fn list_changed_updates_the_report_without_a_reconnect() {
         .await
         .unwrap();
     let mut report = c.contract().await.unwrap();
-    for _ in 0..50 {
-        if !report.disabled.is_empty() {
-            break;
-        }
+    let until = Instant::now() + PATIENT;
+    while report.disabled.is_empty() && Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(20)).await;
         report = c.contract().await.unwrap();
     }
