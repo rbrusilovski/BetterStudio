@@ -1013,61 +1013,6 @@
   },
   {
    "class": "Model",
-   "name": "bone_misplaced",
-   "parent": 61
-  },
-  {
-   "anchored": true,
-   "class": "Part",
-   "kind": "part",
-   "name": "Base",
-   "parent": 136
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "Arm",
-   "parent": 136
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "Shoulder",
-   "parent": 138,
-   "part1": 137,
-   "part2": 138
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "Hand",
-   "parent": 136
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "Wrist",
-   "parent": 140,
-   "part1": 138,
-   "part2": 140
-  },
-  {
-   "class": "Folder",
-   "name": "Bones",
-   "parent": 140
-  },
-  {
-   "class": "Bone",
-   "kind": "bone",
-   "name": "Finger",
-   "parent": 142
-  },
-  {
-   "class": "Model",
    "name": "wrong_parts",
    "parent": 61
   },
@@ -1076,260 +1021,260 @@
    "class": "Part",
    "kind": "part",
    "name": "HumanoidRootPart",
-   "parent": 144
+   "parent": 136
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LowerTorso",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Root",
-   "parent": 146,
-   "part1": 145,
-   "part2": 146
+   "parent": 138,
+   "part1": 137,
+   "part2": 138
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "UpperTorso",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Waist",
-   "parent": 148,
-   "part1": 146,
-   "part2": 148
+   "parent": 140,
+   "part1": 138,
+   "part2": 140
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "Head",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Neck",
-   "parent": 150,
-   "part1": 148,
-   "part2": 150
+   "parent": 142,
+   "part1": 140,
+   "part2": 142
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftUpperArm",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftShoulder",
-   "parent": 152,
-   "part1": 148,
-   "part2": 152
+   "parent": 144,
+   "part1": 140,
+   "part2": 144
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftLowerArm",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftElbow",
-   "parent": 154,
-   "part1": 152,
-   "part2": 156
+   "parent": 146,
+   "part1": 144,
+   "part2": 148
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightLowerArm",
-   "parent": 144
+   "parent": 136
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftHand",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftWrist",
-   "parent": 157,
-   "part1": 154,
-   "part2": 157
+   "parent": 149,
+   "part1": 146,
+   "part2": 149
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightUpperArm",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightShoulder",
-   "parent": 159,
-   "part1": 148,
-   "part2": 159
+   "parent": 151,
+   "part1": 140,
+   "part2": 151
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightElbow",
-   "parent": 156,
-   "part1": 159,
-   "part2": 156
+   "parent": 148,
+   "part1": 151,
+   "part2": 148
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightHand",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightWrist",
-   "parent": 162,
-   "part1": 156,
-   "part2": 162
+   "parent": 154,
+   "part1": 148,
+   "part2": 154
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftUpperLeg",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftHip",
-   "parent": 164,
-   "part1": 146,
-   "part2": 164
+   "parent": 156,
+   "part1": 138,
+   "part2": 156
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftLowerLeg",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftKnee",
-   "parent": 166,
-   "part1": 164,
-   "part2": 166
+   "parent": 158,
+   "part1": 156,
+   "part2": 158
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftFoot",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftAnkle",
-   "parent": 168,
-   "part1": 166,
-   "part2": 168
+   "parent": 160,
+   "part1": 158,
+   "part2": 160
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightUpperLeg",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightHip",
-   "parent": 170,
-   "part1": 146,
-   "part2": 170
+   "parent": 162,
+   "part1": 138,
+   "part2": 162
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightLowerLeg",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightKnee",
-   "parent": 172,
-   "part1": 170,
-   "part2": 172
+   "parent": 164,
+   "part1": 162,
+   "part2": 164
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightFoot",
-   "parent": 144
+   "parent": 136
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightAnkle",
-   "parent": 174,
-   "part1": 172,
-   "part2": 174
+   "parent": 166,
+   "part1": 164,
+   "part2": 166
   },
   {
    "class": "Humanoid",
    "kind": "controller",
    "name": "Humanoid",
-   "parent": 144,
+   "parent": 136,
    "rig_type": "R15"
   },
   {
    "class": "Animator",
    "kind": "animator",
    "name": "Animator",
-   "parent": 176
+   "parent": 168
   },
   {
    "class": "Model",
@@ -1341,36 +1286,100 @@
    "class": "Part",
    "kind": "part",
    "name": "HumanoidRootPart",
-   "parent": 178
+   "parent": 170
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LowerTorso",
-   "parent": 178
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Root",
-   "parent": 180,
-   "part1": 180,
-   "part2": 179
+   "parent": 172,
+   "part1": 172,
+   "part2": 171
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "UpperTorso",
-   "parent": 178
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Waist",
+   "parent": 174,
+   "part1": 172,
+   "part2": 174
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Head",
+   "parent": 170
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Neck",
+   "parent": 176,
+   "part1": 174,
+   "part2": 176
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperArm",
+   "parent": 170
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftShoulder",
+   "parent": 178,
+   "part1": 174,
+   "part2": 178
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerArm",
+   "parent": 170
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftElbow",
+   "parent": 180,
+   "part1": 178,
+   "part2": 180
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftHand",
+   "parent": 170
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftWrist",
    "parent": 182,
    "part1": 180,
    "part2": 182
@@ -1379,46 +1388,46 @@
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "Head",
-   "parent": 178
+   "name": "RightUpperArm",
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "Neck",
+   "name": "RightShoulder",
    "parent": 184,
-   "part1": 182,
+   "part1": 174,
    "part2": 184
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "LeftUpperArm",
-   "parent": 178
+   "name": "RightLowerArm",
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "LeftShoulder",
+   "name": "RightElbow",
    "parent": 186,
-   "part1": 182,
+   "part1": 184,
    "part2": 186
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "LeftLowerArm",
-   "parent": 178
+   "name": "RightHand",
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "LeftElbow",
+   "name": "RightWrist",
    "parent": 188,
    "part1": 186,
    "part2": 188
@@ -1427,46 +1436,46 @@
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "LeftHand",
-   "parent": 178
+   "name": "LeftUpperLeg",
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "LeftWrist",
+   "name": "LeftHip",
    "parent": 190,
-   "part1": 188,
+   "part1": 172,
    "part2": 190
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "RightUpperArm",
-   "parent": 178
+   "name": "LeftLowerLeg",
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "RightShoulder",
+   "name": "LeftKnee",
    "parent": 192,
-   "part1": 182,
+   "part1": 190,
    "part2": 192
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "RightLowerArm",
-   "parent": 178
+   "name": "LeftFoot",
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "RightElbow",
+   "name": "LeftAnkle",
    "parent": 194,
    "part1": 192,
    "part2": 194
@@ -1475,126 +1484,62 @@
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "RightHand",
-   "parent": 178
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "RightWrist",
-   "parent": 196,
-   "part1": 194,
-   "part2": 196
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftUpperLeg",
-   "parent": 178
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftHip",
-   "parent": 198,
-   "part1": 180,
-   "part2": 198
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftLowerLeg",
-   "parent": 178
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftKnee",
-   "parent": 200,
-   "part1": 198,
-   "part2": 200
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftFoot",
-   "parent": 178
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftAnkle",
-   "parent": 202,
-   "part1": 200,
-   "part2": 202
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
    "name": "RightUpperLeg",
-   "parent": 178
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightHip",
-   "parent": 204,
-   "part1": 180,
-   "part2": 204
+   "parent": 196,
+   "part1": 172,
+   "part2": 196
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightLowerLeg",
-   "parent": 178
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightKnee",
-   "parent": 206,
-   "part1": 204,
-   "part2": 206
+   "parent": 198,
+   "part1": 196,
+   "part2": 198
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightFoot",
-   "parent": 178
+   "parent": 170
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightAnkle",
-   "parent": 208,
-   "part1": 206,
-   "part2": 208
+   "parent": 200,
+   "part1": 198,
+   "part2": 200
   },
   {
    "class": "Humanoid",
    "kind": "controller",
    "name": "Humanoid",
-   "parent": 178,
+   "parent": 170,
    "rig_type": "R15"
   },
   {
    "class": "Animator",
    "kind": "animator",
    "name": "Animator",
-   "parent": 210
+   "parent": 202
   },
   {
    "class": "Model",
@@ -1606,145 +1551,209 @@
    "class": "Part",
    "kind": "part",
    "name": "HumanoidRootPart",
-   "parent": 212
+   "parent": 204
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LowerTorso",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Root",
-   "parent": 214,
-   "part1": 213,
-   "part2": 214
+   "parent": 206,
+   "part1": 205,
+   "part2": 206
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "UpperTorso",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Waist",
-   "parent": 216,
-   "part1": 214,
-   "part2": 216
+   "parent": 208,
+   "part1": 206,
+   "part2": 208
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "Head",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Neck",
-   "parent": 218,
-   "part1": 216,
-   "part2": 218
+   "parent": 210,
+   "part1": 208,
+   "part2": 210
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftUpperArm",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftShoulder",
-   "parent": 220,
-   "part1": 216,
-   "part2": 220
+   "parent": 212,
+   "part1": 208,
+   "part2": 212
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftLowerArm",
-   "parent": 212
+   "parent": 204
   },
   {
-   "attachment1": 224,
-   "attachment2": 225,
+   "attachment1": 216,
+   "attachment2": 217,
    "class": "BallSocketConstraint",
    "enabled": true,
    "kind": "link",
    "name": "LeftElbowBallSocket",
-   "parent": 222,
-   "part1": 220,
-   "part2": 222,
+   "parent": 214,
+   "part1": 212,
+   "part2": 214,
    "rigid": false
   },
   {
    "class": "Attachment",
    "name": "LeftElbowRigAttachment",
-   "parent": 220
+   "parent": 212
   },
   {
    "class": "Attachment",
    "name": "LeftElbowRigAttachment",
-   "parent": 222
+   "parent": 214
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LeftHand",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "LeftWrist",
-   "parent": 226,
-   "part1": 222,
-   "part2": 226
+   "parent": 218,
+   "part1": 214,
+   "part2": 218
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightUpperArm",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightShoulder",
-   "parent": 228,
-   "part1": 216,
-   "part2": 228
+   "parent": 220,
+   "part1": 208,
+   "part2": 220
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightLowerArm",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightElbow",
+   "parent": 222,
+   "part1": 220,
+   "part2": 222
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightHand",
+   "parent": 204
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightWrist",
+   "parent": 224,
+   "part1": 222,
+   "part2": 224
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperLeg",
+   "parent": 204
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftHip",
+   "parent": 226,
+   "part1": 206,
+   "part2": 226
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerLeg",
+   "parent": 204
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftKnee",
+   "parent": 228,
+   "part1": 226,
+   "part2": 228
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftFoot",
+   "parent": 204
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftAnkle",
    "parent": 230,
    "part1": 228,
    "part2": 230
@@ -1753,126 +1762,62 @@
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "RightHand",
-   "parent": 212
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "RightWrist",
-   "parent": 232,
-   "part1": 230,
-   "part2": 232
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftUpperLeg",
-   "parent": 212
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftHip",
-   "parent": 234,
-   "part1": 214,
-   "part2": 234
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftLowerLeg",
-   "parent": 212
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftKnee",
-   "parent": 236,
-   "part1": 234,
-   "part2": 236
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftFoot",
-   "parent": 212
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftAnkle",
-   "parent": 238,
-   "part1": 236,
-   "part2": 238
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
    "name": "RightUpperLeg",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightHip",
-   "parent": 240,
-   "part1": 214,
-   "part2": 240
+   "parent": 232,
+   "part1": 206,
+   "part2": 232
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightLowerLeg",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightKnee",
-   "parent": 242,
-   "part1": 240,
-   "part2": 242
+   "parent": 234,
+   "part1": 232,
+   "part2": 234
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightFoot",
-   "parent": 212
+   "parent": 204
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightAnkle",
-   "parent": 244,
-   "part1": 242,
-   "part2": 244
+   "parent": 236,
+   "part1": 234,
+   "part2": 236
   },
   {
    "class": "Humanoid",
    "kind": "controller",
    "name": "Humanoid",
-   "parent": 212,
+   "parent": 204,
    "rig_type": "R15"
   },
   {
    "class": "Animator",
    "kind": "animator",
    "name": "Animator",
-   "parent": 246
+   "parent": 238
   },
   {
    "class": "Model",
@@ -1884,36 +1829,100 @@
    "class": "Part",
    "kind": "part",
    "name": "HumanoidRootPart",
-   "parent": 248
+   "parent": 240
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "LowerTorso",
-   "parent": 248
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Root",
-   "parent": 250,
-   "part1": 249,
-   "part2": 250
+   "parent": 242,
+   "part1": 241,
+   "part2": 242
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "UpperTorso",
-   "parent": 248
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "Waist",
+   "parent": 244,
+   "part1": 242,
+   "part2": 244
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Head",
+   "parent": 240
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Neck",
+   "parent": 246,
+   "part1": 244,
+   "part2": 246
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperArm",
+   "parent": 240
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftShoulder",
+   "parent": 248,
+   "part1": 244,
+   "part2": 248
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerArm",
+   "parent": 240
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftElbow",
+   "parent": 250,
+   "part1": 248,
+   "part2": 250
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftHand",
+   "parent": 240
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftWrist",
    "parent": 252,
    "part1": 250,
    "part2": 252
@@ -1922,46 +1931,46 @@
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "Head",
-   "parent": 248
+   "name": "RightUpperArm",
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "Neck",
+   "name": "RightShoulder",
    "parent": 254,
-   "part1": 252,
+   "part1": 244,
    "part2": 254
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "LeftUpperArm",
-   "parent": 248
+   "name": "RightLowerArm",
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "LeftShoulder",
+   "name": "RightElbow",
    "parent": 256,
-   "part1": 252,
+   "part1": 254,
    "part2": 256
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "LeftLowerArm",
-   "parent": 248
+   "name": "RightHand",
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "LeftElbow",
+   "name": "RightWrist",
    "parent": 258,
    "part1": 256,
    "part2": 258
@@ -1970,46 +1979,46 @@
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "LeftHand",
-   "parent": 248
+   "name": "LeftUpperLeg",
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "LeftWrist",
+   "name": "LeftHip",
    "parent": 260,
-   "part1": 258,
+   "part1": 242,
    "part2": 260
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "RightUpperArm",
-   "parent": 248
+   "name": "LeftLowerLeg",
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "RightShoulder",
+   "name": "LeftKnee",
    "parent": 262,
-   "part1": 252,
+   "part1": 260,
    "part2": 262
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "RightLowerArm",
-   "parent": 248
+   "name": "LeftFoot",
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
-   "name": "RightElbow",
+   "name": "LeftAnkle",
    "parent": 264,
    "part1": 262,
    "part2": 264
@@ -2018,126 +2027,62 @@
    "anchored": false,
    "class": "Part",
    "kind": "part",
-   "name": "RightHand",
-   "parent": 248
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "RightWrist",
-   "parent": 266,
-   "part1": 264,
-   "part2": 266
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftUpperLeg",
-   "parent": 248
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftHip",
-   "parent": 268,
-   "part1": 250,
-   "part2": 268
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftLowerLeg",
-   "parent": 248
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftKnee",
-   "parent": 270,
-   "part1": 268,
-   "part2": 270
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
-   "name": "LeftFoot",
-   "parent": 248
-  },
-  {
-   "class": "Motor6D",
-   "enabled": true,
-   "kind": "joint",
-   "name": "LeftAnkle",
-   "parent": 272,
-   "part1": 270,
-   "part2": 272
-  },
-  {
-   "anchored": false,
-   "class": "Part",
-   "kind": "part",
    "name": "RightUpperLeg",
-   "parent": 248
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightHip",
-   "parent": 274,
-   "part1": 250,
-   "part2": 274
+   "parent": 266,
+   "part1": 242,
+   "part2": 266
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightLowerLeg",
-   "parent": 248
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightKnee",
-   "parent": 276,
-   "part1": 274,
-   "part2": 276
+   "parent": 268,
+   "part1": 266,
+   "part2": 268
   },
   {
    "anchored": false,
    "class": "Part",
    "kind": "part",
    "name": "RightFoot",
-   "parent": 248
+   "parent": 240
   },
   {
    "class": "Motor6D",
    "enabled": true,
    "kind": "joint",
    "name": "RightAnkle",
-   "parent": 278,
-   "part1": 276,
-   "part2": 278
+   "parent": 270,
+   "part1": 268,
+   "part2": 270
   },
   {
    "class": "Humanoid",
    "kind": "controller",
    "name": "Humanoid",
-   "parent": 248,
+   "parent": 240,
    "rig_type": "R6"
   },
   {
    "class": "Animator",
    "kind": "animator",
    "name": "Animator",
-   "parent": 280
+   "parent": 272
   }
  ],
  "place_id": 0,

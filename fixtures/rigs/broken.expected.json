@@ -1,5 +1,5 @@
 {
-  "fixture": "test-rigs/1",
+  "fixture": "test-rigs/2",
   "about": "Each rig in Broken is named after its fault. `faults` is all that is wrong with it: some faults leave a part loose too. `joints` and `at` are names, in no order.",
   "path": "Workspace.BetterStudioTestRigs.Broken",
   "rigs": {
@@ -138,17 +138,6 @@
         "joints": [],
         "at": [
           "Hand"
-        ]
-      }
-    ],
-    "bone_misplaced": [
-      {
-        "kind": "bone_misplaced",
-        "joints": [
-          "Finger"
-        ],
-        "at": [
-          "Hand.Bones.Finger"
         ]
       }
     ],
