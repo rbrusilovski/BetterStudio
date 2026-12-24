@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use betterstudio_protocol::{OperationDescriptor, SideEffects};
+use betterstudio_protocol::{OperationDescriptor, SKILLS_RUN, SKILLS_RUN_CHANGE, SideEffects};
 use betterstudio_sdk::frontdoor::mcp_family;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde::Deserialize;
@@ -32,7 +32,7 @@ pub const FAMILIES: [(&str, &str); 10] = [
     ),
     (
         "scene_change",
-        "Changes the open Studio place; only Studio can undo it. Read with studio.read \
+        "Changes the open Studio place; only Studio can undo it. Run studio.read \
          first and pass its revision as expected_revision. stale_revision: run the read \
          in details.next. If a change comes back unknown, read before you try again.",
     ),
@@ -85,12 +85,11 @@ pub const FAMILIES: [(&str, &str); 10] = [
 
 /// What each operation is for, in a few words, where its name or the opening line doesn't say it. One that isn't here is
 /// given by the first sentence of its own description, so a new operation is never missing.
-const WORDS: [(&str, &str); 29] = [
+const WORDS: [(&str, &str); 31] = [
     ("asset.check", "is an imported model like its .glb"),
     (
         "asset.import",
-        "adds a .glb's model to a test place, without expected_revision; if cancelled or \
-         unknown, run asset.check",
+        "adds a .glb to a test place (no expected_revision); if cancelled or unknown, run asset.check",
     ),
     (
         "asset.import_by_hand",
@@ -116,6 +115,12 @@ const WORDS: [(&str, &str); 29] = [
     ("skills.remove", ""),
     ("skills.report", ""),
     ("skills.rollback", "undoes the last update"),
+    (
+        SKILLS_RUN,
+        "{use, tool, input}: runs a tool its page names. One that changes something, only if the \
+         job needs it: skills.run_change in scene_change",
+    ),
+    (SKILLS_RUN_CHANGE, ""),
     ("skills.update", ""),
     (
         "skills.use",
@@ -123,7 +128,7 @@ const WORDS: [(&str, &str); 29] = [
     ),
     (
         "studio.capture",
-        "a picture; given a camera, moves the view for a moment",
+        "a picture; given a camera, moves the view briefly",
     ),
     (
         "studio.probe",
@@ -146,9 +151,16 @@ pub const TOOLS: &str = "tools";
 const SKILLS_CHANGE: &str = "skills_change";
 
 /// Whether `call` runs one of BetterStudio's tools, which can be cancelled and shows its progress
-/// (decision 0017): any in the family [`TOOLS`], or one of the two that are in another.
+/// (decision 0017): any in the family [`TOOLS`], one of the two that are in another, or one that a
+/// skill runs.
 pub fn runs_a_tool(family: &str, call: &FamilyCall) -> bool {
-    family == TOOLS || ["asset.import", "knowledge.check"].contains(&call.operation.as_str())
+    let others = [
+        "asset.import",
+        "knowledge.check",
+        SKILLS_RUN,
+        SKILLS_RUN_CHANGE,
+    ];
+    family == TOOLS || others.contains(&call.operation.as_str())
 }
 
 /// The tool that describes one operation.

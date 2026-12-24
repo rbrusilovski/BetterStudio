@@ -573,6 +573,15 @@ impl Gate {
         }
     }
 
+    /// As [`Self::wait_entered`], but holds the thread, so that no other task on it runs meanwhile.
+    fn wait_entered_blocking(&self) {
+        let started = std::time::Instant::now();
+        while self.state.lock().unwrap().0 == 0 {
+            assert!(started.elapsed() < TIMEOUT, "the handler started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn release(&self) {
         self.state.lock().unwrap().1 = true;
         self.changed.notify_all();

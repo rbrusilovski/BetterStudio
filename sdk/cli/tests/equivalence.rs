@@ -601,6 +601,15 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         assert_eq!(pages.len(), 3, "{got}");
         assert_eq!(pages[1]["tokens"], cli["tokens"]);
 
+        // A tool that the skill didn't declare. Runs that start are in `skill_runs.rs`.
+        for (operation, changes) in [("skills.run", false), ("skills.run_change", true)] {
+            let input = json!({ "use": its_use, "tool": "mesh.inspect", "input": {} });
+            let run = Case::new(operation, input);
+            let got = sides.compare(&run, changes, "undeclared", c).await;
+            let details = &got["errors"][0]["details"];
+            assert_eq!(details["reason"], "undeclared_tool", "{got}");
+        }
+
         // asset.import and asset.check (roadmap 2E): what is answered without Studio.
         let fixture = "/../../fixtures/glb/nested_parents.glb";
         let fixture = env!("CARGO_MANIFEST_DIR").to_string() + fixture;

@@ -19,6 +19,8 @@ pub const PIDS_VAR: &str = "BETTERSTUDIO_TEST_TOOL_PIDS";
 pub const TIME_SECONDS: u32 = 3;
 /// Its time limit in seconds, for tests of runs that go on for longer.
 pub const SECONDS_VAR: &str = "BETTERSTUDIO_TEST_TOOL_SECONDS";
+/// What it needs, which is always there.
+pub const NEED: (&str, &str) = ("stubborn_program", "The test's own program.");
 /// Its file size limit.
 pub const FILE_BYTES: u64 = 1000;
 
@@ -116,7 +118,7 @@ impl Tool for TestTool {
             description: "Runs a stubborn program, for BetterStudio's own tests.",
             duration: DurationClass::Seconds,
             cost: "None.",
-            needs: &[("stubborn_program", "The test's own program.")],
+            needs: &[NEED],
             changes: &[("test_pids", "The program writes its process IDs to a file.")],
             time_seconds: self.time_seconds,
             file_bytes: Some(FILE_BYTES),

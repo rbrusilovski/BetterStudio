@@ -22,7 +22,9 @@ use betterstudio_protocol::{
 };
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
 use betterstudio_sdk::frontdoor::running::{PROGRESS_EVERY, Progress, call_tool};
-use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout, readback};
+use betterstudio_sdk::frontdoor::{
+    FrontDoorError, Invocation, asked_descriptor, exit, read_timeout, readback,
+};
 use rmcp::RoleServer;
 use rmcp::model::{Implementation, ProgressNotificationParam};
 use rmcp::service::RequestContext;
@@ -277,6 +279,16 @@ impl Daemon {
         }
     }
 
+    /// What describes the tool that `invocation` runs in the end.
+    fn asked(
+        &self,
+        invocation: &Invocation,
+        descriptor: &OperationDescriptor,
+    ) -> OperationDescriptor {
+        let asked = asked_descriptor(invocation, Some(descriptor), &self.operations);
+        asked.unwrap_or(descriptor).clone()
+    }
+
     /// Sends `invocation` (of `descriptor`'s operation) in the session and returns the result
     /// as the daemon sent it. If the connection broke, the session is dropped so the next call
     /// opens a new one.
@@ -299,6 +311,7 @@ impl Daemon {
         if changing && self.connect().await?.welcome().access == AccessLevel::ReadWrite {
             return self.change(invocation, descriptor, waiter).await;
         }
+        let tool = self.asked(invocation, descriptor);
         // A read, a dry run, or a change in a read_only session (which the daemon refuses
         // before running anything): none can have applied, so one more send is safe.
         let mut retried = false;
@@ -309,7 +322,15 @@ impl Daemon {
             let answer = match waiter.filter(|_| descriptor.tool.is_some()) {
                 Some(waiter) => {
                     let tell = |progress| waiter.tell(progress);
-                    call_tool(client, &request, descriptor, waiter.cancelled(), tell).await
+                    call_tool(
+                        client,
+                        &request,
+                        descriptor,
+                        &tool,
+                        waiter.cancelled(),
+                        tell,
+                    )
+                    .await
                 }
                 None => {
                     let wait = read_timeout(Some(descriptor));
@@ -352,6 +373,7 @@ impl Daemon {
         descriptor: &OperationDescriptor,
         waiter: Option<&Waiter>,
     ) -> Result<RawResult, FrontDoorError> {
+        let tool = self.asked(invocation, descriptor);
         let mut invocation = invocation.clone();
         if invocation.idempotency_key.is_none() {
             invocation.idempotency_key = Some(Self::new_key());
@@ -373,7 +395,15 @@ impl Daemon {
             let answer = match waiter.filter(|_| descriptor.tool.is_some()) {
                 Some(waiter) => {
                     let tell = |progress| waiter.tell(progress);
-                    call_tool(client, &request, descriptor, waiter.cancelled(), tell).await
+                    call_tool(
+                        client,
+                        &request,
+                        descriptor,
+                        &tool,
+                        waiter.cancelled(),
+                        tell,
+                    )
+                    .await
                 }
                 None => client.call_raw_within(&request, wait).await,
             };
@@ -517,6 +547,7 @@ impl Daemon {
             Some(("studio.read", _)) => "scene_read (studio.read)",
             Some(("studio.probe", _)) => "scene_read (studio.probe: each Studio's mode)",
             Some(("asset.check", _)) => "tools (asset.check, with the same input)",
+            Some(("skills.list", _)) => "skills (skills.list)",
             Some(_) => "project's sync.check",
             None => "a read",
         };
