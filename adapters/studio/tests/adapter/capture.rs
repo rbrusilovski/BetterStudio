@@ -8,7 +8,9 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode, Viewport};
+use betterstudio_adapter_studio::capture::{
+    CameraView, CaptureRequest, Captured, MARK_SETTLES, Mode, Viewport,
+};
 use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::test_support::{call, connection, cut_next_call, linger};
 use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool};
@@ -163,12 +165,206 @@ async fn another_camera_in_a_playtest_is_refused_before_anything_runs() {
     assert_eq!(log.count("tools/call screen_capture"), 0);
 }
 
+/// How often the mark was drawn and taken away.
+fn marks(log: &LogDir) -> (usize, usize) {
+    (log.count("mark put"), log.count("mark taken"))
+}
+
+/// Whatever is drawn on it: a plugin's notice, or the place's own full-screen menu.
+#[tokio::test]
+async fn a_hidden_view_is_told_by_the_mark_in_its_picture() {
+    for scenario in ["hidden", "hidden_notice", "menu_hidden"] {
+        for request in [here(), aside()] {
+            let log = LogDir::new();
+            let a = adapter(&format!("capture={scenario}"), &log);
+            let shot = take(&a, &request).await.unwrap();
+            let err = shot.check(STUDIO).unwrap_err();
+            assert_eq!(reason(&err), "view_hidden", "{scenario}");
+            assert!(err.retriable, "{err:?}");
+            assert_eq!(marks(&log), (1, 1), "{scenario}");
+            a.shutdown().await;
+        }
+    }
+}
+
+/// However dark it is. Where the mark isn't proven yet, such a picture is still refused.
+#[tokio::test]
+async fn a_shown_view_is_told_by_the_marks_absence() {
+    for (scenario, plain) in [("menu", false), ("real", false), ("night", true)] {
+        let log = LogDir::new();
+        let a = adapter(&format!("capture={scenario}"), &log);
+        let shot = take(&a, &here()).await.unwrap();
+        a.shutdown().await;
+        assert_eq!((shot.mark, marks(&log)), (Ok(()), (1, 1)));
+        assert!(shot.warnings.is_empty(), "{:?}", shot.warnings);
+        match shot.check(STUDIO) {
+            Ok(seen) => assert!(
+                seen.plain == plain
+                    && seen.by_mark.is_ok() == MARK_SETTLES
+                    && (MARK_SETTLES || !plain),
+                "{scenario}"
+            ),
+            Err(err) => {
+                assert_eq!(reason(&err), "blank_picture", "{scenario}");
+                assert!(plain && !MARK_SETTLES, "{scenario}");
+            }
+        }
+    }
+}
+
+/// Nobody can see whether Studio really drew the mark, so a picture that looks like a hidden view, or
+/// is plain in any colour but black, isn't taken for a shown one only because the mark isn't in it.
+#[tokio::test]
+async fn a_plain_picture_is_never_accepted_on_a_missing_mark_alone_unless_black() {
+    for scenario in ["hidden", "hidden_notice", "blank"] {
+        let log = LogDir::new();
+        let a = adapter(&format!("capture={scenario},capture=mark_unseen"), &log);
+        let shot = take(&a, &here()).await.unwrap();
+        a.shutdown().await;
+        assert_eq!(shot.mark, Ok(()));
+        assert_eq!(
+            reason(&shot.check(STUDIO).unwrap_err()),
+            "blank_picture",
+            "{scenario}"
+        );
+    }
+}
+
+/// Real Studio draws no mark after Cmd+Shift+G in a playtest. So unless Studio's own count shows that it
+/// did, a picture there is only given if the game's own interface can't be hiding that the view behind
+/// it is empty.
+#[tokio::test]
+async fn in_a_playtest_a_missing_mark_never_vouches_for_a_menu() {
+    for (scenario, why) in [
+        ("menu_hidden,capture=mark_unseen", Some("menu_covers_view")),
+        ("menu,capture=rise_lost", Some("menu_covers_view")),
+        ("menu,capture=fall_lost", Some("menu_covers_view")),
+        ("real,capture=cover_unknown", Some("menu_covers_view")),
+        (
+            "real,capture=rise_lost,capture=menu_opens",
+            Some("menu_covers_view"),
+        ),
+        (
+            "real,capture=rise_lost,capture=menu_closes",
+            Some("menu_covers_view"),
+        ),
+        ("menu_hidden", Some("view_hidden")),
+        ("hidden,capture=mark_unseen", Some("blank_picture")),
+        ("night,capture=rise_lost", Some("blank_picture")),
+        ("real,capture=rise_lost", None),
+    ] {
+        let log = LogDir::new();
+        let a = adapter(&format!("playtest=already,capture={scenario}"), &log);
+        let mut shot = take(&a, &here()).await.unwrap();
+        a.shutdown().await;
+        let found = shot.check(STUDIO);
+        assert_eq!(found.as_ref().err().map(reason), why, "{scenario}");
+        if let Err(err) = &found {
+            let said = &err.details.as_ref().unwrap()["playtest"];
+            assert_eq!(said["mark_counted"], shot.counted, "{scenario}");
+            assert_eq!(said["interface_covers"], serde_json::json!(shot.covered));
+            // What to look at, wherever the lost count is why.
+            let hint = err.message.contains("Roblox's own buttons");
+            assert_eq!(hint, !shot.counted, "{scenario}: {}", err.message);
+        }
+        if let Ok(seen) = found {
+            assert!(seen.by_mark.is_err());
+            for (covered, accepted) in [(0.39, true), (0.4, false), (f64::NAN, false)] {
+                shot.covered = Some(covered);
+                assert_eq!(shot.check(STUDIO).is_ok(), accepted, "{covered}");
+            }
+        }
+    }
+}
+
+/// With the count, a menu or a night in a playtest is as good as in Edit.
+#[tokio::test]
+async fn in_a_playtest_a_missing_mark_that_was_counted_vouches() {
+    for scenario in ["menu", "night", "real"] {
+        let log = LogDir::new();
+        let a = adapter(&format!("playtest=already,capture={scenario}"), &log);
+        let shot = take(&a, &here()).await.unwrap();
+        a.shutdown().await;
+        assert!(shot.counted);
+        let found = shot.check(STUDIO);
+        assert_eq!(
+            found.is_ok_and(|seen| seen.by_mark.is_ok()),
+            MARK_SETTLES,
+            "{scenario}"
+        );
+    }
+}
+
+/// The mark can't be read in a picture much smaller than the view, so not finding it there says
+/// nothing.
+#[tokio::test]
+async fn a_picture_too_small_for_the_mark_must_show_something_itself() {
+    let log = LogDir::new();
+    let a = adapter("capture=night", &log);
+    let mut shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    assert_eq!(shot.check(STUDIO).is_ok(), MARK_SETTLES);
+    shot.viewport = Viewport {
+        width: 5120.0,
+        height: 2880.0,
+    };
+    let err = shot.check(STUDIO).unwrap_err();
+    assert_eq!(reason(&err), "blank_picture");
+}
+
+/// Without a mark that was there before and after, its absence proves nothing: the picture must show
+/// something by itself.
+#[tokio::test]
+async fn without_a_sure_mark_the_picture_alone_decides() {
+    for lost in ["no_mark", "mark_goes", "thin_view"] {
+        for (scenario, accepted) in [("real", true), ("night", false), ("blank", false)] {
+            let log = LogDir::new();
+            let a = adapter(&format!("capture={scenario},capture={lost}"), &log);
+            let shot = take(&a, &here()).await.unwrap();
+            assert!(shot.mark.is_err(), "{lost}");
+            a.shutdown().await;
+            let found = shot.check(STUDIO);
+            assert_eq!(found.is_ok(), accepted, "{lost}, {scenario}: {found:?}");
+            match found {
+                Ok(seen) => assert!(seen.by_mark.is_err(), "{lost}"),
+                Err(err) => assert_eq!(reason(&err), "blank_picture"),
+            }
+        }
+    }
+}
+
+/// The mark is taken away however the capture ends, also when nothing else was done yet.
+#[tokio::test]
+async fn no_mark_stays_behind() {
+    for (scenario, request) in [
+        ("capture=not_drawing", here()),
+        ("capture=small_view", here()),
+        ("capture=shrinks", aside()),
+        ("capture=error", here()),
+        ("capture=none", aside()),
+        ("playtest=already,capture=play_ends_early", here()),
+    ] {
+        let log = LogDir::new();
+        fails(scenario, &request, &log).await;
+        let (put, taken) = marks(&log);
+        assert_eq!(put, taken, "{scenario}: {:?}", log.lines());
+    }
+    // Before the camera is where the picture is taken from, nobody has to see it.
+    let log = LogDir::new();
+    let a = adapter("normal", &log);
+    take(&a, &aside()).await.unwrap();
+    a.shutdown().await;
+    let lines = log.lines();
+    let at = |what: &str| lines.iter().position(|l| l.starts_with(what)).unwrap();
+    assert!(at("camera ") < at("mark put") && at("mark put") < at("picture Edit"));
+}
+
 /// Judged on real Studio's own pictures: the white one it gave with a script tab in front, and ones
 /// that show the view.
 #[tokio::test]
 async fn a_hidden_views_picture_shows_nothing() {
     let log = LogDir::new();
-    let a = adapter("capture=hidden", &log);
+    let a = adapter("capture=hidden,capture=no_mark", &log);
     let shot = take(&a, &here()).await.unwrap();
     let err = shot.check(STUDIO).unwrap_err();
     assert_eq!(reason(&err), "blank_picture");
@@ -201,6 +397,8 @@ fn pictured(shot: &Captured, picture: DynamicImage, (width, height): (f64, f64))
     picture.write_to(&mut bytes, ImageFormat::Png).unwrap();
     Captured {
         picture: bytes.into_inner(),
+        mark: Err("the picture alone is to decide"),
+        no_mark: None,
         viewport: Viewport { width, height },
         ..shot.clone()
     }
@@ -219,7 +417,7 @@ fn shaded(width: u32, height: u32) -> RgbImage {
 #[tokio::test]
 async fn a_hidden_view_shows_nothing_at_any_size() {
     let log = LogDir::new();
-    let a = adapter("capture=hidden", &log);
+    let a = adapter("capture=hidden,capture=no_mark", &log);
     let shot = take(&a, &here()).await.unwrap();
     a.shutdown().await;
     let real = image::load_from_memory(&shot.picture).unwrap();
@@ -305,7 +503,7 @@ async fn a_shown_view_passes_wherever_something_shows_outside_the_corner() {
 #[tokio::test]
 async fn a_hidden_view_with_a_plugins_notice_on_it_shows_nothing() {
     let log = LogDir::new();
-    let a = adapter("capture=hidden_notice", &log);
+    let a = adapter("capture=hidden_notice,capture=no_mark", &log);
     let shot = take(&a, &here()).await.unwrap();
     a.shutdown().await;
     let made = image::load_from_memory(&shot.picture).unwrap();

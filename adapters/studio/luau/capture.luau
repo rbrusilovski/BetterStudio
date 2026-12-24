@@ -5,6 +5,12 @@
 --   done  says where the camera is after the picture, and puts it back if aim moved it
 -- It changes only the view's own camera, and only until it is put back. PARAMS is data.
 --
+-- A look with `mark` also draws a small mark on the view, for the picture that comes next. Studio
+-- leaves what is in CoreGui out of a picture of a shown view and draws it on a hidden one, so the
+-- picture itself then says which it is. done takes the mark away and says whether it was still whole.
+-- If done never comes, Studio takes it away by itself after MARK_SECONDS, or the next look does. It
+-- isn't in the place: CoreGui is never saved.
+--
 -- Where the person's camera was is kept here, in Studio, so that a camera BetterStudio moved goes
 -- back whatever becomes of BetterStudio: by done, else by itself when the run's time is up, else by
 -- the next capture. A capture is known by its token, and a closed one can't move the camera again,
@@ -144,11 +150,265 @@ local function putBack(moved, always)
 	return if toItsPlace then "put_back" else "left_there"
 end
 
+local MARK = "BetterStudioCaptureMark"
+-- Longer than a picture takes (up to about 0.7 s), and short for a mark that was left behind.
+local MARK_SECONDS = 10
+
+local function takeMarks()
+	pcall(function()
+		local CoreGui = game:GetService("CoreGui")
+		-- More than one only if two daemons capture at once. Never without end.
+		for _ = 1, 10 do
+			local mark = CoreGui:FindFirstChild(MARK)
+			if not mark then
+				return
+			end
+			mark:Destroy()
+		end
+	end)
+end
+
+-- How many triangles Studio says it draws for 2D interface. Nil if it can't be read.
+local function triangles()
+	local ok, count = pcall(function()
+		return game:GetService("Stats").UI2DTriangleCount
+	end)
+	return if ok then count else nil
+end
+
+-- A square is two triangles.
+local TRIANGLES = 2
+local COUNT_SECONDS = 0.5
+
+-- Whether that count comes to be `count` and is so twice running. Not waited for longer than
+-- COUNT_SECONDS.
+local function countComesTo(count)
+	local ends = os.clock() + COUNT_SECONDS
+	local times = 0
+	while os.clock() < ends do
+		task.wait()
+		times = if triangles() == count then times + 1 else 0
+		if times == 2 then
+			return true
+		end
+	end
+	return false
+end
+
+-- Draws `rows` of colours twice, at the bottom left and the top left, in case something covers one.
+-- Those corners are there also if Studio draws less of the view than it says. Fails if CoreGui can't
+-- be used. `more` squares are drawn under those, where nobody sees them: they are only counted.
+local function putMark(token, rows, more)
+	local mark = Instance.new("ScreenGui")
+	mark.Name = MARK
+	mark:SetAttribute("Token", token)
+	mark.DisplayOrder = 2147483647
+	mark.IgnoreGuiInset = true
+	mark.Archivable = false
+	local side, margin = 24, 20
+	for _, corner in { "bottom left", "top left" } do
+		for down, row in rows do
+			for along, colour in row do
+				local square = Instance.new("Frame")
+				square.Size = UDim2.fromOffset(side, side)
+				local x = margin + (along - 1) * side
+				square.Position = if corner == "bottom left"
+					then UDim2.new(0, x, 1, -margin - (#rows - down + 1) * side)
+					else UDim2.new(0, x, 0, margin + (down - 1) * side)
+				square.BorderSizePixel = 0
+				square.BackgroundColor3 = Color3.fromRGB(table.unpack(colour))
+				square.Parent = mark
+			end
+		end
+	end
+	local squares = mark:GetChildren()
+	for i = 1, more do
+		local under = squares[(i - 1) % #squares + 1]:Clone()
+		under.ZIndex = 0
+		under.Parent = mark
+	end
+	mark:SetAttribute("Squares", #squares + more)
+	local CoreGui = game:GetService("CoreGui")
+	mark.Parent = CoreGui
+	task.spawn(function()
+		task.wait(MARK_SECONDS)
+		mark:Destroy()
+	end)
+end
+
+-- How many squares the mark that this capture drew has, if it is still there as it was drawn.
+local function markedSquares(token)
+	local ok, squares = pcall(function()
+		local CoreGui = game:GetService("CoreGui")
+		local mark = CoreGui:FindFirstChild(MARK)
+		local drawn = mark:GetAttribute("Squares")
+		assert(mark:GetAttribute("Token") == token and mark.Enabled and #mark:GetChildren() == drawn)
+		return drawn
+	end)
+	return if ok then squares else nil
+end
+
+-- With Roblox's own interface switched off (Cmd+Shift+G in a playtest) Studio draws nothing of
+-- CoreGui, and then a picture without the mark says nothing. So in a playtest Studio's own count must
+-- rise by exactly the mark's squares as they come, and fall by as many as they go. How many there are
+-- is different each time, so that a game that draws something at that moment doesn't look the same.
+local MOST_MORE = 100
+
+-- How much of the view the playtest's own 2D interface may cover, from 0 to 1: rather too much than
+-- too little. With Roblox's own interface switched off, Studio draws no mark, and then only this tells
+-- whether a menu could be hiding that the view behind it is empty. Nil if it can't be read.
+local ACROSS, DOWN = 40, 24
+local MOST_DRAWN = 20000
+
+-- What changes how its parent looks or lies, and draws nothing outside it. Layouts and constraints
+-- too.
+local HARMLESS = { "UICorner", "UIDragDetector", "UIFlexItem", "UIGradient", "UIPadding" }
+-- The most that a UIScale may enlarge outlines and shadows, whose sizes don't say it.
+local MOST_SCALE = 4
+
+-- At least as far as `distance` reaches, where its scale is of an object whose longer side is `side`.
+local function far(distance, side)
+	return 2 * math.abs(distance.Scale) * side + MOST_SCALE * math.abs(distance.Offset)
+end
+
+-- How far `effect`, something in an object whose longer side is `side`, draws out of it. Nil if it
+-- draws nothing. Fails for what isn't known, as everything here does: then nobody can say.
+local function effectReach(effect, side)
+	if effect:IsA("UIStroke") then
+		if not effect.Enabled or effect.Transparency >= 1 then
+			return nil
+		end
+		local fixed = effect.StrokeSizingMode == Enum.StrokeSizingMode.FixedSize
+		local thick = effect.Thickness * (if fixed then MOST_SCALE else 2 * side)
+		return thick + far(effect.BorderOffset, side)
+	elseif effect:IsA("UIShadow") then
+		if not effect.Enabled or effect.Transparency >= 1 then
+			return nil
+		end
+		local reach = far(effect.BlurRadius, side)
+		for _, distance in { effect.Offset, effect.Spread } do
+			reach += math.max(far(distance.X, side), far(distance.Y, side))
+		end
+		return reach
+	elseif effect:IsA("UIScale") then
+		assert(effect.Scale <= MOST_SCALE, "too large")
+	elseif effect:IsA("Path2D") then
+		assert(not effect.Visible, "a path can go anywhere")
+	elseif effect:IsA("UIBase") then
+		local known = effect:IsA("UILayout") or effect:IsA("UIConstraint")
+		assert(known or table.find(HARMLESS, effect.ClassName), "not known")
+	end
+	return nil
+end
+
+-- How far `object` draws out of itself, or nil if it draws nothing.
+local function reachOf(object)
+	local size = object.AbsoluteSize
+	local reach = nil
+	if object.BackgroundTransparency < 1 then
+		reach = object.BorderSizePixel
+	end
+	if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+		if object:IsA("TextBox") or object.Text ~= "" then
+			local text = object.TextBounds
+			reach = math.max(reach or 0, text.X - size.X, text.Y - size.Y)
+		end
+	elseif not (object:IsA("Frame") or object:IsA("ScrollingFrame")) then
+		reach = reach or 0
+	end
+	-- Text can be larger than a small object, and its outline goes by the text.
+	local side = math.max(size.X, size.Y, 100)
+	for _, child in object:GetChildren() do
+		if not child:IsA("GuiObject") then
+			local further = effectReach(child, side)
+			reach = if further then math.max(reach or 0, 0) + further else reach
+		end
+	end
+	return reach
+end
+
+local function coveredShare(view)
+	local inset = game:GetService("GuiService"):GetGuiInset()
+	local cells, covered, seen = {}, 0, 0
+	local function cover(object, reach)
+		local at, size = object.AbsolutePosition, object.AbsoluteSize
+		local x, y, width, height = at.X + inset.X, at.Y + inset.Y, size.X, size.Y
+		if object.AbsoluteRotation ~= 0 then
+			-- The square it can't reach out of, however it is turned.
+			local across = math.sqrt(width ^ 2 + height ^ 2)
+			x, y = x + (width - across) / 2, y + (height - across) / 2
+			width, height = across, across
+		end
+		x, y, width, height = x - reach, y - reach, width + 2 * reach, height + 2 * reach
+		-- Each cell that it touches.
+		local left = math.max(math.floor(x / view.X * ACROSS), 0)
+		local right = math.min(math.ceil((x + width) / view.X * ACROSS), ACROSS) - 1
+		local top = math.max(math.floor(y / view.Y * DOWN), 0)
+		local bottom = math.min(math.ceil((y + height) / view.Y * DOWN), DOWN) - 1
+		for row = top, bottom do
+			for column = left, right do
+				local cell = row * ACROSS + column
+				if not cells[cell] then
+					cells[cell] = true
+					covered += 1
+				end
+			end
+		end
+	end
+	local function walk(parent)
+		for _, child in parent:GetChildren() do
+			if child:IsA("GuiObject") then
+				seen += 1
+				assert(seen <= MOST_DRAWN, "too much to read")
+				if not child.Visible then
+					continue
+				end
+				local reach = reachOf(child)
+				if reach then
+					cover(child, reach)
+				end
+			elseif child:IsA("LayerCollector") then
+				if not child.Enabled then
+					continue
+				end
+				-- A BillboardGui or SurfaceGui: nobody knows whether Studio draws those on a hidden view.
+				assert(child:IsA("ScreenGui") or #child:GetChildren() == 0, "in the 3D world")
+			elseif not parent:IsA("GuiObject") then
+				effectReach(child, 0)
+			end
+			walk(child)
+		end
+	end
+	walk(game:GetService("Players").LocalPlayer.PlayerGui)
+	return covered / (ACROSS * DOWN)
+end
+
+-- Only in a playtest: that is where Roblox's own interface was seen to be switched off.
+local function readCovered(camera)
+	if not out.is_edit and camera then
+		local ok, share = pcall(coveredShare, camera.ViewportSize)
+		out.covered = if ok then share else nil
+	end
+end
+
 if params.step == "done" then
+	local without
+	if params.mark then
+		local squares = markedSquares(params.mark)
+		out.marked = squares ~= nil
+		local count = triangles()
+		if squares and count and not out.is_edit then
+			without = count - squares * TRIANGLES
+		end
+	end
+	takeMarks()
 	-- Read before it is put back: this is where the picture was taken from.
 	local camera = workspace.CurrentCamera
 	if camera then
 		out.camera = stateOf(camera)
+	end
+	if params.mark then
+		readCovered(camera)
 	end
 	if params.token then
 		local moved = kept.moved
@@ -159,6 +419,9 @@ if params.step == "done" then
 			out.is_back = state == "open" or state == "closed"
 			kept.captures[params.token] = if out.is_back then "closed" else "lost"
 		end
+	end
+	if without then
+		out.counted = countComesTo(without)
 	end
 	return HttpService:JSONEncode(out)
 end
@@ -187,6 +450,20 @@ if params.step == "look" then
 		kept.captures[params.token] = "open"
 	end
 
+	takeMarks()
+	if params.mark then
+		-- Before the frames are counted, so that Studio has drawn it by the time of the picture.
+		local count = if out.is_edit then nil else triangles()
+		local more = if count then math.random(1, MOST_MORE) else 0
+		local ok, why = pcall(putMark, params.mark, params.rows, more)
+		if not ok then
+			takeMarks()
+			out.no_mark = tostring(why)
+		elseif count then
+			out.counted = countComesTo(count + (2 * 8 + more) * TRIANGLES)
+		end
+	end
+
 	local frames = 0
 	local counts, counting = pcall(function()
 		return RunService.PreRender:Connect(function()
@@ -203,6 +480,9 @@ if params.step == "look" then
 	end
 	out.camera = stateOf(camera)
 	out.viewport = { camera.ViewportSize.X, camera.ViewportSize.Y }
+	if params.mark then
+		readCovered(camera)
+	end
 elseif params.step == "aim" then
 	local left = (params.ends_ms - DateTime.now().UnixTimestampMillis) / 1000
 	local state = kept.captures[params.token]
