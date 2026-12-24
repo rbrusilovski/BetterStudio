@@ -21,8 +21,8 @@ pub(crate) fn closest<'a, T>(
     let mut near: Vec<(usize, &str, T)> = candidates
         .filter(|(name, _)| name.chars().count().abs_diff(asked.len()) <= most)
         .filter_map(|(name, what)| {
-            let steps = steps(&asked, &small(name));
-            (steps <= most).then_some((steps, name, what))
+            let steps = steps(&asked, &small(name), most)?;
+            Some((steps, name, what))
         })
         .collect();
     near.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
@@ -31,23 +31,37 @@ pub(crate) fn closest<'a, T>(
         .collect()
 }
 
-/// How many letters to add, take out, change or swap with their neighbour to get from `a` to `b`.
-fn steps(a: &[char], b: &[char]) -> usize {
-    let mut before = vec![0; b.len() + 1];
-    let mut last: Vec<usize> = (0..=b.len()).collect();
+/// How many letters to add, take out, change or swap with their neighbour to get from `a` to `b`,
+/// when that is at most `most`. It looks only as far as that, because a question can have many
+/// words and each is compared with every name.
+fn steps(a: &[char], b: &[char], most: usize) -> Option<usize> {
+    let too_many = most + 1;
+    let mut before = vec![too_many; b.len() + 1];
+    let mut last: Vec<usize> = (0..=b.len()).map(|j| j.min(too_many)).collect();
+    let mut row = vec![too_many; b.len() + 1];
     for i in 1..=a.len() {
-        let mut row = vec![i];
-        for j in 1..=b.len() {
+        // Further from the middle, the lengths alone differ by more than `most`.
+        let (from, to) = (i.saturating_sub(most).max(1), (i + most).min(b.len()));
+        row.fill(too_many);
+        if i <= most {
+            row[0] = i;
+        }
+        for j in from..=to {
             let differs = usize::from(a[i - 1] != b[j - 1]);
             let mut best = (last[j] + 1).min(row[j - 1] + 1).min(last[j - 1] + differs);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 best = best.min(before[j - 2] + 1);
             }
-            row.push(best);
+            row[j] = best;
         }
-        before = std::mem::replace(&mut last, row);
+        // A swap goes on from the row before the last one.
+        if row.iter().chain(&last).all(|steps| *steps > most) {
+            return None;
+        }
+        std::mem::swap(&mut before, &mut last);
+        std::mem::swap(&mut last, &mut row);
     }
-    last[b.len()]
+    Some(last[b.len()]).filter(|steps| *steps <= most)
 }
 
 #[cfg(test)]
@@ -61,12 +75,14 @@ mod tests {
 
     #[test]
     fn counts_letters_added_taken_out_changed_and_swapped() {
-        let count = |a: &str, b: &str| {
+        let within = |a: &str, b: &str, most| {
             steps(
                 &a.chars().collect::<Vec<_>>(),
                 &b.chars().collect::<Vec<_>>(),
+                most,
             )
         };
+        let count = |a, b| within(a, b, 9).unwrap();
         assert_eq!(count("widget", "widget"), 0);
         assert_eq!(count("widget", "wigdet"), 1);
         assert_eq!(count("widget", "wdget"), 1);
@@ -74,6 +90,18 @@ mod tests {
         // Four letters changed and one taken out.
         assert_eq!(count("widget", "gizmo"), 5);
         assert_eq!(count("", "abc"), 3);
+        for (a, b, exactly) in [
+            ("widget", "gizmo", 5),
+            ("widget", "wigdet", 1),
+            ("abcdef", "badcfe", 3),
+            ("gadget", "widget", 2),
+            ("speeds", "peedsy", 2),
+        ] {
+            for most in 0..8 {
+                let found = within(a, b, most);
+                assert_eq!(found, (exactly <= most).then_some(exactly), "{a} {b}");
+            }
+        }
     }
 
     #[test]

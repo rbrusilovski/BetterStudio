@@ -8,7 +8,8 @@ use betterstudio_knowledge::fetch::remove_engine_data;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader, Refused, Source, Status};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::search::{
-    Findings, Fits, Found, LONGEST_QUESTION, PageQuery, PageText, Question, SearchAnswer, Side,
+    Findings, Fits, Found, LONGEST_QUESTION, NamedApi, PageQuery, PageText, Question, SearchAnswer,
+    Side,
 };
 use betterstudio_knowledge::store::DATABASE;
 use betterstudio_knowledge::testing::World;
@@ -1068,7 +1069,7 @@ fn a_page_made_to_take_long_does_not() {
         "spindle ".repeat(2_000),
         "## a\n\nb\n\n".repeat(20_000)
     );
-    let names: String = (0..40_000)
+    let names: String = (0..20_000)
         .map(|n| format!("Oil{n}.spindle{n}()\nOil{n}.Polish()\n"))
         .collect();
     let setup = Setup::new(&[
@@ -1082,6 +1083,75 @@ fn a_page_made_to_take_long_does_not() {
     let answer = setup.ask("Oil the spindle?");
     assert_eq!(answer.status, Fits::Found);
     assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+}
+
+/// The names of a question can take so much room that no passage is left. That is no reason to say
+/// that nothing was found.
+#[test]
+fn no_lack_of_room_reads_as_nothing_found() {
+    let engine = "content/en-us/reference/engine/classes";
+    // Five names that thirty classes with very long names have, and as many names like each.
+    let names = ["SPINDLES", "BOBBINSS", "SPROCKET", "FLYWHEEL", "GEARBOXX"];
+    let classes: Vec<(String, String)> = (0..30)
+        .map(|n| {
+            let class = format!("Z{n:02}{}", "Q".repeat(80));
+            let members = names.map(|name| format!("  - name: {class}.{name}\n"));
+            let text = format!(
+                "name: {class}\ntype: class\nproperties:\n{}",
+                members.concat()
+            );
+            (format!("{engine}/{class}.yaml"), text)
+        })
+        .collect();
+    let mut pages: Vec<(&str, &str, &str)> = docs(&classes);
+    pages.push((
+        "docs",
+        "content/en-us/shed.md",
+        "# Shed\n\nThe shed keeps every ladder dry.\n",
+    ));
+    let setup = Setup::new(&pages);
+    let asked = names.map(|name| format!("`Widget.{name}`")).join(" ");
+    let answer = setup.ask(&format!("Shed ladder dry: {asked}?"));
+    assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+    assert_eq!(answer.names.len(), 5);
+    // What was left out for it: where else some of the names are.
+    let elsewhere = |name: &NamedApi| name.elsewhere.len();
+    assert!(answer.names.iter().any(|name| elsewhere(name) == 0));
+    assert!(answer.names.iter().any(|name| elsewhere(name) > 0));
+    assert_ne!(answer.status, Fits::NothingFound);
+    assert!(!answer.passages.is_empty());
+}
+
+/// One careless or hostile page can't take away the correction of a word, nor become it.
+#[test]
+fn a_misspelled_word_on_a_page_does_not_hide_what_was_meant() {
+    let rack = page("Spindle rack", &"The spindle rack is dry.\n".repeat(30));
+    let read_as = |more: &[(&str, &str, &str)]| {
+        let mut pages = vec![("docs", "content/en-us/rack.md", rack.as_str())];
+        pages.extend(more);
+        let answer = Setup::new(&pages).ask("How dry is the spindel rack?");
+        assert_eq!(titles(&answer)[0], "Spindle rack", "{more:?}");
+        let read_as = answer.read_as.first();
+        read_as.map(|word| word.read_as.clone())
+    };
+    let wrong = "# Notes\n\nspindel\n";
+    let often = format!("# Notes\n\n{}", "spindell\n".repeat(50));
+    assert_eq!(read_as(&[]).as_deref(), Some("spindle"));
+    for more in [
+        ("skills", "skills/more/SKILL.md", wrong),
+        ("docs", "content/en-us/notes.md", wrong),
+        ("skills", "skills/more/SKILL.md", often.as_str()),
+    ] {
+        assert_eq!(read_as(&[more]).as_deref(), Some("spindle"), "{more:?}");
+    }
+    // What several pages have is no mistake.
+    let several: Vec<(String, String)> = (0..3)
+        .map(|n| {
+            let text = format!("Spindel {n} is dry.");
+            (format!("content/en-us/of-{n}.md"), page("Note", &text))
+        })
+        .collect();
+    assert_eq!(read_as(&docs(&several)), None);
 }
 
 /// A title stands in an answer several times, and once more for each part of its page.

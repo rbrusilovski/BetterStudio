@@ -15,6 +15,9 @@ use crate::store::{Snapshot, unreadable};
 
 /// A section longer than this is cut at the next empty line, and at any line at half as much more.
 const LONG_SECTION: usize = 2_000;
+/// And at this length wherever it is, in code and inside a line too: each answer reads all of the
+/// sections it shows. The longest today has 7,485 bytes.
+const LONGEST_SECTION: usize = 20_000;
 /// The most of a heading that is kept, in characters: every section below repeats it. The longest
 /// today has 154.
 const LONGEST_HEADING: usize = 300;
@@ -60,6 +63,12 @@ const OTHER_SIDE: f64 = 0.5;
 const MOST_WORDS: usize = 40;
 /// A misspelled word is only read as one that is in the sources at least this often.
 const COMMON: u32 = 20;
+/// Of two words that it could be, one that is on this many times fewer pages is most likely
+/// misspelled itself.
+const RARE_BESIDE: u32 = 20;
+/// When a question gives nothing, a word on fewer of Roblox's pages than this may be misspelled
+/// there too.
+const RARE_PAGES: usize = 3;
 /// Two words of a question are also looked for as one when Roblox writes them so this often.
 const WRITTEN_AS_ONE: u32 = 3;
 /// Two words with a capital are the name of something else, such as `Open Cloud`, when this many of
@@ -215,10 +224,23 @@ pub(crate) struct Index {
     /// How much the title of each of BetterStudio's own passages says. They stand first in
     /// `passages`.
     titles: Vec<f64>,
-    /// How often each word is in the sources.
-    vocabulary: HashMap<String, u32>,
-    /// The same in Roblox's words alone, so that no other page decides what is written as one.
-    robloxs: HashMap<String, u32>,
+    /// Every word that Roblox wrote. No other source decides what is written as one, or how a word
+    /// is spelled that is like one of these.
+    robloxs: Vocabulary,
+    /// The words of everyone else.
+    others: Vocabulary,
+}
+
+type Vocabulary = HashMap<String, Known>;
+
+/// How much a word is used.
+#[derive(Debug, Clone, Copy)]
+struct Known {
+    times: u32,
+    /// On how many pages.
+    pages: u32,
+    /// The last passage it was in, while the pages are counted.
+    last: usize,
 }
 
 /// The names in a question.
@@ -388,7 +410,17 @@ pub(crate) fn sections(title: &str, text: &str) -> Vec<Section> {
             let above = under.iter().map(|(_, text)| text.len());
             copied += title.len() + above.sum::<usize>();
         } else {
-            part.push_str(line);
+            let mut rest = line;
+            let mut began = at;
+            while part.len() + rest.len() > LONGEST_SECTION {
+                let cut = rest.floor_char_boundary(LONGEST_SECTION - part.len());
+                let (start, after) = rest.split_at(cut);
+                part.push_str(start);
+                began += start.chars().count();
+                end(&mut part, &under, from);
+                (from, rest) = (began, after);
+            }
+            part.push_str(rest);
             let most = if line.trim().is_empty() {
                 LONG_SECTION
             } else {
@@ -412,9 +444,8 @@ impl Index {
         let mut passages = findings;
         read_pages(snapshot, &mut passages).map_err(unreadable)?;
         read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
-        let (mut vocabulary, mut robloxs) = (HashMap::new(), HashMap::new());
         let db = Connection::open_in_memory().map_err(unreadable)?;
-        fill(&db, &passages, &mut vocabulary, &mut robloxs).map_err(unreadable)?;
+        let (robloxs, others) = fill(&db, &passages).map_err(unreadable)?;
         let mut entries: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, passage) in passages.iter().enumerate() {
             if let Spot::Entry { name, .. } = &passage.spot {
@@ -426,11 +457,11 @@ impl Index {
             passages,
             entries,
             titles: Vec::new(),
-            vocabulary,
             robloxs,
+            others,
         };
         for passage in &index.passages[..ours] {
-            let rows = index.rows(&passage.title.join(" "), &mut Hits::default())?;
+            let rows = index.rows(&passage.title.join(" "), &mut Hits::default(), false)?;
             index.titles.push(rows.iter().map(|row| row.weight).sum());
         }
         Ok(index)
@@ -450,8 +481,35 @@ impl Index {
         other_side: impl Fn(&Passage) -> bool,
         page: usize,
     ) -> Result<Hits> {
+        let found = self.search_once(question, named, &other_side, page, false)?;
+        let pages = |hits: &Hits| {
+            let pages = hits.hits.iter().map(|hit| &self.passages[hit.at].spot);
+            let pages = pages.filter(|spot| !spot.is_ours());
+            pages.count()
+        };
+        if !found.weak && pages(&found) >= FEW {
+            return Ok(found);
+        }
+        // A page or two with the same misspelled word mustn't hide what was meant.
+        let doubted = self.search_once(question, named, &other_side, page, true)?;
+        let better = doubted.read_as.len() > found.read_as.len()
+            && !doubted.weak
+            && (found.weak || pages(&doubted) > pages(&found));
+        Ok(if better { doubted } else { found })
+    }
+
+    /// With `doubt`, a word that only a page or two have is also looked for as the common one that
+    /// it is most like.
+    fn search_once(
+        &self,
+        question: &str,
+        named: &Named,
+        other_side: &impl Fn(&Passage) -> bool,
+        page: usize,
+        doubt: bool,
+    ) -> Result<Hits> {
         let mut found = Hits::default();
-        let mut rows = self.rows(question, &mut found)?;
+        let mut rows = self.rows(question, &mut found, doubt)?;
         for (row, word) in rows.iter_mut().zip(&found.words) {
             row.is_type = named.types.contains(word);
             row.is_member = named.members.contains(word);
@@ -684,7 +742,7 @@ impl Index {
     }
 
     /// Which passages have each word of `question`. What the words were goes in `found`.
-    fn rows(&self, question: &str, found: &mut Hits) -> Result<Vec<Shares>> {
+    fn rows(&self, question: &str, found: &mut Hits, doubt: bool) -> Result<Vec<Shares>> {
         let mut rows = Vec::new();
         let question = without_short_forms(question);
         let all: Vec<&str> = pieces(&question).collect();
@@ -718,7 +776,8 @@ impl Index {
                 let Some(both) = joined(first, last, hyphens.contains(&second)) else {
                     continue;
                 };
-                if self.robloxs.get(&both).copied().unwrap_or(0) >= WRITTEN_AS_ONE {
+                let written = self.robloxs.get(&both).map_or(0, |known| known.times);
+                if written >= WRITTEN_AS_ONE {
                     as_one.push(both);
                 }
             }
@@ -726,22 +785,59 @@ impl Index {
             for both in as_one {
                 shares = self.either(shares, self.shares(&[both])?);
             }
-            if shares.by_passage.is_empty() {
-                let known = self.vocabulary.iter();
-                let known = known.filter(|(_, count)| **count >= COMMON);
-                let known = known.map(|(word, _)| (word.as_str(), ()));
-                match near::closest(&asked, known).first() {
-                    Some((word, ())) => {
-                        shares = self.shares(&[(*word).to_string()])?;
-                        found.read_as.push((asked.clone(), (*word).to_string()));
+            if !self.is_known(&shares, doubt) {
+                match self.correction(&asked).filter(|word| *word != asked) {
+                    Some(word) => {
+                        let corrected = self.shares(&[word.to_string()])?;
+                        found.read_as.push((asked.clone(), word.to_string()));
+                        // Whoever wrote it this way too can still be meant.
+                        shares = if shares.by_passage.is_empty() {
+                            corrected
+                        } else {
+                            self.either(shares, corrected)
+                        };
                     }
-                    None => found.unknown.push(asked.clone()),
+                    None if shares.by_passage.is_empty() => found.unknown.push(asked.clone()),
+                    None => {}
                 }
             }
             found.words.push(asked);
             rows.push(shares);
         }
         Ok(rows)
+    }
+
+    /// Whether a word that these passages have can be taken as spelled right. With `doubt`, not
+    /// when only a page or two of Roblox's and one other source have it: they can have it wrong.
+    fn is_known(&self, shares: &Shares, doubt: bool) -> bool {
+        if !doubt {
+            return !shares.by_passage.is_empty();
+        }
+        let (mut pages, mut sources) = (HashSet::new(), HashSet::new());
+        for at in shares.by_passage.keys() {
+            let passage = &self.passages[*at];
+            match (&passage.spot, passage.words.as_str()) {
+                (Spot::Finding(_) | Spot::Disagreement(_), _) => return true,
+                (spot, "roblox") => pages.insert(spot.page()),
+                (spot, _) => sources.insert(spot.page().split(':').next()),
+            };
+        }
+        pages.len() >= RARE_PAGES || sources.len() > 1
+    }
+
+    /// The common word that is most likely meant by a misspelled one: the closest, but not one that
+    /// is rare beside another close one, which is most likely misspelled too. A word that only
+    /// others than Roblox use is meant when nothing of Roblox's is close.
+    fn correction(&self, asked: &str) -> Option<&str> {
+        [&self.robloxs, &self.others].into_iter().find_map(|words| {
+            let common = words.iter().filter(|(_, known)| known.times >= COMMON);
+            let common = common.map(|(word, known)| (word.as_str(), known.pages));
+            let close = near::closest(asked, common);
+            let most = close.iter().map(|(_, pages)| *pages).max()?;
+            let mut close = close.into_iter();
+            let word = close.find(|(_, pages)| pages.saturating_mul(RARE_BESIDE) >= most);
+            word.map(|(word, _)| word)
+        })
     }
 
     /// How else the sources may write a word: `DataStore` as `data store`, `built` as `build`,
@@ -825,36 +921,60 @@ impl Index {
         both
     }
 
-    /// Whether Roblox's pages write `first` and `second` as a name inside a sentence, such as
+    /// Which of these pairs of words Roblox's pages write as a name inside a sentence, such as
     /// `with Open Cloud`. What the community writes doesn't count: it could take an API's name
     /// away. Nor is a name of something that begins with a word such as `the` or `new`.
-    pub fn is_a_name(&self, first: &str, second: &str, with_a_type: bool) -> Result<bool> {
-        if is_ignored(first) && !HALF_A_NAME.contains(&&*first.to_lowercase()) {
-            return Ok(false);
-        }
-        let small = [first.to_lowercase(), second.to_lowercase()];
-        let read = || -> rusqlite::Result<bool> {
-            let phrase = format!("\"{first} {second}\"");
-            let mut read = self.db.prepare("SELECT rowid FROM f WHERE f MATCH ?1")?;
-            let mut rows = read.query([phrase])?;
-            let (mut pages, mut in_small) = (HashSet::new(), HashSet::new());
-            while let Some(row) = rows.next()? {
-                let at = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
-                let passage = &self.passages[at];
-                if passage.words != "roblox" {
-                    continue;
-                }
-                if names_it(&passage.text, first, second) {
-                    pages.insert(passage.spot.page());
-                } else if with_a_type && names_it(&passage.text, &small[0], &small[1]) {
-                    in_small.insert(passage.spot.page());
+    pub fn are_names(&self, pairs: &[Pair<'_>]) -> Result<Vec<bool>> {
+        // Each passage is read once for all pairs: a question can have very many.
+        let mut to_read: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (number, pair) in pairs.iter().enumerate() {
+            let first = pair.first;
+            if is_ignored(first) && !HALF_A_NAME.contains(&&*first.to_lowercase()) {
+                continue;
+            }
+            for at in self.with_phrase(&format!("\"{first} {}\"", pair.second))? {
+                if self.passages[at].words == "roblox" {
+                    to_read.entry(at).or_default().push(number);
                 }
             }
-            Ok(if with_a_type {
-                pages.len() >= WITH_A_TYPE && pages.len() > in_small.len()
+        }
+        let small: Vec<[String; 2]> = pairs
+            .iter()
+            .map(|pair| [pair.first.to_lowercase(), pair.second.to_lowercase()])
+            .collect();
+        let mut pages: Vec<HashSet<&str>> = vec![HashSet::new(); pairs.len()];
+        let mut in_small = pages.clone();
+        for (at, asked) in to_read {
+            let passage = &self.passages[at];
+            let inside = inside_a_sentence(&passage.text);
+            for number in asked {
+                let (pair, small) = (&pairs[number], &small[number]);
+                let page = passage.spot.page();
+                if names_it(&inside, pair.first, pair.second) {
+                    pages[number].insert(page);
+                } else if pair.with_a_type && names_it(&inside, &small[0], &small[1]) {
+                    in_small[number].insert(page);
+                }
+            }
+        }
+        let enough = |(number, pair): (usize, &Pair<'_>)| {
+            let (pages, in_small) = (pages[number].len(), in_small[number].len());
+            if pair.with_a_type {
+                pages >= WITH_A_TYPE && pages > in_small
             } else {
-                pages.len() >= WRITTEN_AS_A_NAME
-            })
+                pages >= WRITTEN_AS_A_NAME
+            }
+        };
+        Ok(pairs.iter().enumerate().map(enough).collect())
+    }
+
+    /// The passages with these words next to each other.
+    fn with_phrase(&self, phrase: &str) -> Result<Vec<usize>> {
+        let read = || -> rusqlite::Result<Vec<usize>> {
+            let mut read = self.db.prepare("SELECT rowid FROM f WHERE f MATCH ?1")?;
+            let rows = read.query_map([phrase], |row| row.get::<_, i64>(0))?;
+            rows.map(|at| at.map(|at| usize::try_from(at).unwrap_or(0)))
+                .collect()
         };
         read().map_err(unreadable)
     }
@@ -934,18 +1054,40 @@ impl Score {
     }
 }
 
-/// Whether `text` has these two words with their capitals inside a sentence, where only a name has
-/// them. One of something and several are the same name: `Game Pass` and `Game Passes`.
-fn names_it(text: &str, first: &str, second: &str) -> bool {
+/// Two words of a question that can be the name of something.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pair<'a> {
+    pub first: &'a str,
+    pub second: &'a str,
+    /// One of them is a type of the reference.
+    pub with_a_type: bool,
+}
+
+/// Each two words that follow each other inside a sentence of `text`, by the first of them.
+fn inside_a_sentence(text: &str) -> HashMap<&str, Vec<&str>> {
     let pieces: Vec<&str> = text.split_whitespace().collect();
-    pieces.windows(3).any(|three| {
-        let inside = three[0].ends_with(|c: char| c.is_lowercase() || c == ',');
-        let start = three[2].split(|c: char| !c.is_alphanumeric()).next();
-        let start = start.unwrap_or_default();
+    let mut inside: HashMap<&str, Vec<&str>> = HashMap::new();
+    for three in pieces.windows(3) {
+        if three[0].ends_with(|c: char| c.is_lowercase() || c == ',') {
+            let first = three[1].trim_start_matches(|c: char| !c.is_alphanumeric());
+            let second = three[2].split(|c: char| !c.is_alphanumeric()).next();
+            let after = inside.entry(first).or_default();
+            let second = second.unwrap_or_default();
+            if !after.contains(&second) {
+                after.push(second);
+            }
+        }
+    }
+    inside
+}
+
+/// Whether a text has these two words, as they are written, inside a sentence, where only a name
+/// has capitals. One of something and several are the same name: `Game Pass` and `Game Passes`.
+fn names_it(inside: &HashMap<&str, Vec<&str>>, first: &str, second: &str) -> bool {
+    let mut after = inside.get(first).into_iter().flatten();
+    after.any(|start| {
         let several = start.strip_prefix(second).or(second.strip_prefix(start));
-        inside
-            && three[1].trim_start_matches(|c: char| !c.is_alphanumeric()) == first
-            && several.is_some_and(|rest| ["", "s", "es"].contains(&rest))
+        several.is_some_and(|rest| ["", "s", "es"].contains(&rest))
     })
 }
 
@@ -973,31 +1115,82 @@ fn share_of_these<'a>(words: impl Iterator<Item = (&'a Shares, &'a bool)>, odd: 
     }
 }
 
-fn fill(
-    db: &Connection,
-    passages: &[Passage],
-    vocabulary: &mut HashMap<String, u32>,
-    robloxs: &mut HashMap<String, u32>,
-) -> rusqlite::Result<()> {
+/// A passage as the index gets it: its title, with names also in their single words, and its text.
+fn indexed(passage: &Passage) -> (String, String) {
+    let title = passage.title.join(" > ");
+    let title = format!("{title} {}", apart(&title));
+    (title, said(&passage.text))
+}
+
+/// Puts the passages in the search, and gives the words that Roblox wrote and those of the others.
+fn fill(db: &Connection, passages: &[Passage]) -> rusqlite::Result<(Vocabulary, Vocabulary)> {
+    let (mut robloxs, mut others) = (HashMap::new(), HashMap::new());
     db.execute_batch(
         "CREATE VIRTUAL TABLE f USING fts5(title, body, content='', tokenize='porter unicode61');
          BEGIN",
     )?;
     let mut add = db.prepare("INSERT INTO f(rowid, title, body) VALUES (?1, ?2, ?3)")?;
     for (at, passage) in passages.iter().enumerate() {
-        let title = passage.title.join(" > ");
-        let title = format!("{title} {}", apart(&title));
-        let body = said(&passage.text);
+        let (title, body) = indexed(passage);
+        let vocabulary = match passage.words.as_str() {
+            "roblox" => &mut robloxs,
+            _ => &mut others,
+        };
         for word in words(&title).chain(words(&body)) {
-            if passage.words == "roblox" {
-                *robloxs.entry(word.clone()).or_default() += 1;
-            }
-            *vocabulary.entry(word).or_default() += 1;
+            let known = vocabulary.entry(word).or_insert(Known {
+                times: 0,
+                pages: 0,
+                last: at,
+            });
+            // The passages of one page follow each other.
+            let same_page = passages[known.last].spot.page() == passage.spot.page();
+            known.pages += u32::from(known.times == 0 || !same_page);
+            known.times += 1;
+            known.last = at;
         }
         add.execute((i64::try_from(at).unwrap_or(i64::MAX), title, body))?;
     }
     drop(add);
-    db.execute_batch("COMMIT")
+    db.execute_batch("COMMIT")?;
+    Ok((robloxs, others))
+}
+
+/// What one repository puts in the index. The time and the memory that a question takes follow
+/// from these, so they are counted on what the index gets and not on the files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Size {
+    /// Passages.
+    pub parts: usize,
+    /// Bytes of titles and text.
+    pub bytes: usize,
+    /// Words, each time that one is there.
+    pub words: usize,
+    /// Different words.
+    pub different: usize,
+}
+
+/// How much each repository of `snapshot` puts in the index.
+pub(crate) fn sizes(snapshot: &Snapshot, names: &Names) -> Result<BTreeMap<String, Size>> {
+    let mut passages = Vec::new();
+    read_pages(snapshot, &mut passages).map_err(unreadable)?;
+    read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
+    let mut sizes: BTreeMap<String, (Size, HashSet<u64>)> = BTreeMap::new();
+    for passage in &passages {
+        let source = passage.spot.page().split(':').next().unwrap_or_default();
+        let (size, different) = sizes.entry(source.into()).or_default();
+        let (title, body) = indexed(passage);
+        size.parts += 1;
+        size.bytes += title.len() + body.len();
+        for word in words(&title).chain(words(&body)) {
+            size.words += 1;
+            different.insert(crate::leaks::hash(&word));
+        }
+    }
+    let counted = sizes.into_iter().map(|(source, (size, different))| {
+        let different = different.len();
+        (source, Size { different, ..size })
+    });
+    Ok(counted.collect())
 }
 
 fn read_pages(snapshot: &Snapshot, passages: &mut Vec<Passage>) -> rusqlite::Result<()> {
@@ -1102,16 +1295,15 @@ mod tests {
                 text,
             })
             .collect();
-        let (mut vocabulary, mut robloxs) = (HashMap::new(), HashMap::new());
         let db = Connection::open_in_memory().unwrap();
-        fill(&db, &passages, &mut vocabulary, &mut robloxs).unwrap();
+        let (robloxs, others) = fill(&db, &passages).unwrap();
         Index {
             db,
             passages,
             entries: HashMap::new(),
             titles: Vec::new(),
-            vocabulary,
             robloxs,
+            others,
         }
     }
 
@@ -1131,7 +1323,7 @@ mod tests {
         let (barrel, one) = (of("barrel"), of("barrelhead"));
         assert!(barrel.weight > 1.0 && one.weight > 1.0);
         for question in ["barrel head", "barrel-head"] {
-            let rows = index.rows(question, &mut Hits::default()).unwrap();
+            let rows = index.rows(question, &mut Hits::default(), false).unwrap();
             let weight = index.rarity(texts.len());
             assert!((rows[0].weight - weight).abs() < 1e-9, "{question}");
             for (at, of) in [(0, &one), (3, &barrel)] {
@@ -1153,7 +1345,9 @@ mod tests {
             "The barrelhead.",
         ];
         let index = index(&texts, 60);
-        let rows = index.rows("barrel head", &mut Hits::default()).unwrap();
+        let rows = index
+            .rows("barrel head", &mut Hits::default(), false)
+            .unwrap();
         let together = index.together(&rows).unwrap();
         assert_eq!(together.keys().copied().collect::<Vec<_>>(), [0, 1, 3, 4]);
     }
@@ -1264,5 +1458,72 @@ mod tests {
         let text = said(text);
         let words: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(words, ["See", "[the", "plan", "now", ",", "if", "1", "2."]);
+    }
+
+    /// Of words that are as close, the one that is far more common is meant, and Roblox's words go
+    /// before those of others.
+    #[test]
+    fn a_word_is_corrected_to_a_common_one() {
+        let on_pages = |word: &str, times: usize, pages: usize, words: &str| {
+            let page = |n| Passage {
+                spot: Spot::Page {
+                    record: format!("{words}:{word}{n}.md"),
+                    from: 0,
+                },
+                words: words.into(),
+                title: Vec::new(),
+                text: format!("{word} ").repeat(times),
+            };
+            (0..pages).map(page).collect::<Vec<_>>()
+        };
+        let passages = [
+            on_pages("sprocket", 5, 40, "roblox"),
+            on_pages("sprockte", 5, 1, "roblox"),
+            on_pages("sprockett", 90, 1, "roblox"),
+            on_pages("sprocked", 5, 60, "community"),
+            on_pages("trombone", 5, 5, "community"),
+        ]
+        .concat();
+        let db = Connection::open_in_memory().unwrap();
+        let (robloxs, others) = fill(&db, &passages).unwrap();
+        assert_eq!(
+            (robloxs["sprocket"].times, robloxs["sprocket"].pages),
+            (200, 40)
+        );
+        let index = Index {
+            db,
+            passages,
+            entries: HashMap::new(),
+            titles: Vec::new(),
+            robloxs,
+            others,
+        };
+        assert_eq!(index.correction("sprockte"), Some("sprocket"));
+        assert_eq!(index.correction("sprockettt"), Some("sprocket"));
+        assert_eq!(index.correction("trombon"), Some("trombone"));
+        assert_eq!(index.correction("umbrella"), None);
+    }
+
+    /// Each answer reads all of the sections it shows, so code and long lines are cut too, and none
+    /// of it is lost.
+    #[test]
+    fn a_section_is_only_so_long_whatever_it_is() {
+        let line = "漢 oil ".repeat(LONGEST_SECTION / 5);
+        for text in [
+            format!("```\n{}```\n", "oil the spindle\n".repeat(4_000)),
+            line.clone(),
+            format!("a\n{line}\nb\n"),
+        ] {
+            let sections = sections("Care", &text);
+            assert!(sections.len() > 1);
+            let mut at = 0;
+            for section in &sections {
+                assert!(section.text.len() <= LONGEST_SECTION);
+                assert_eq!(section.from, at);
+                at += section.text.chars().count();
+            }
+            let all: String = sections.into_iter().map(|section| section.text).collect();
+            assert_eq!(all, text);
+        }
     }
 }

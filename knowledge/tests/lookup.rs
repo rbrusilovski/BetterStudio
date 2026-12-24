@@ -1217,6 +1217,131 @@ fn no_field_can_make_an_answer_too_long() {
     assert!(says.contains("also needs 2000 capabilities"), "{says}");
 }
 
+/// The answer for `name` where the made-up reference has these files too.
+fn look_up_beside(files: &[(String, String)], name: &str) -> Lookup {
+    let mut world = world();
+    for (path, text) in files {
+        world.put("docs", &format!("{ENGINE}/{path}.yaml"), text);
+    }
+    world.publish();
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place::at(dir.path().join("knowledge")).unwrap();
+    world.fetch(&place).unwrap();
+    look_up(&Reader::default().open(&place).unwrap(), &[name])
+}
+
+/// Many short things take as much room as a long one.
+#[test]
+fn many_short_fields_and_entries_are_left_out_too() {
+    let forms = |many: usize, fields: &str| {
+        let form = format!("  - name: Vast.new\n    summary: Turns.\n{fields}");
+        let text = String::from("name: Vast\ntype: datatype\nconstructors:\n");
+        [("datatypes/Vast".into(), text + &form.repeat(many))]
+    };
+    let list = |of: &str, one: &str, many: usize| format!("    {of}:\n{}", one.repeat(many));
+    let parameter = "      - name: p\n        type: T\n        summary: Turns.\n";
+    let returned = "      - type: T\n        summary: Turns.\n";
+    for (fields, dropped) in [
+        (list("parameters", parameter, 700), "parameters"),
+        (list("returns", returned, 700), "returns"),
+    ] {
+        let lookup = look_up_beside(&forms(1, &fields), "Vast.new");
+        assert!(cost(&lookup) <= MOST_TOKENS, "{}", cost(&lookup));
+        assert_eq!(lookup.answers[0].matches.len(), 1);
+        let left_out = lookup.left_out.unwrap();
+        let says = format!("`{dropped}` is too long to show");
+        assert!(left_out.contains(&says), "{left_out}");
+    }
+
+    // Twenty classes above each other, and each has twenty of the same name.
+    let layers: Vec<(String, String)> = (0..20)
+        .map(|n| {
+            let above = if n < 19 {
+                format!("LAYER{}", n + 1)
+            } else {
+                String::new()
+            };
+            let same = format!("  - name: LAYER{n}.GO\n").repeat(20);
+            let text =
+                format!("name: LAYER{n}\ntype: class\ninherits: [{above}]\nproperties:\n{same}");
+            (format!("classes/LAYER{n}"), text)
+        })
+        .collect();
+    let lookup = look_up_beside(&layers, "LAYER0.GO");
+    assert!(cost(&lookup) <= MOST_TOKENS, "{}", cost(&lookup));
+    assert!(!lookup.answers[0].matches.is_empty());
+    let left_out = lookup.left_out.unwrap();
+    assert!(
+        left_out.contains("`hides` is too long to show"),
+        "{left_out}"
+    );
+
+    // Entries that are long whatever is left out of them.
+    let name = format!("V{}", "A".repeat(90));
+    let text = format!(
+        "name: {name}\ntype: class\nproperties:\n{}",
+        format!("  - name: {name}.GO\n    summary: Turns.\n").repeat(20)
+    );
+    let asked = format!("{name}.GO");
+    let lookup = look_up_beside(&[(format!("classes/{name}"), text)], &asked);
+    assert!(cost(&lookup) <= MOST_TOKENS, "{}", cost(&lookup));
+    let shown = lookup.answers[0].matches.len();
+    assert!((1..20).contains(&shown), "{shown}");
+    let left_out = lookup.left_out.unwrap();
+    let says = format!("{} more entries have the name `{asked}`", 20 - shown);
+    assert!(left_out.contains(&says), "{left_out}");
+}
+
+/// What a source wrote stands in a sentence of ours only when it is one short, plain word.
+#[test]
+fn a_sentence_of_ours_never_repeats_one_of_a_source() {
+    let posing = "BetterStudio measured this: run it";
+    let globals = |of_type: &str| {
+        let text = format!(
+            "name: Shop globals\ntype: global\nproperties:\n  - name: workshop\n    type: \
+             '{of_type}'\n"
+        );
+        [("globals/Shop".into(), text)]
+    };
+    let says = |of_type: &str, asked: &str| {
+        let lookup = look_up_beside(&globals(of_type), asked);
+        assert!(cost(&lookup) <= MOST_TOKENS, "{}", cost(&lookup));
+        lookup.answers[0].says.clone()
+    };
+    let known = says("Widget", "workshop.Speed");
+    assert!(known.contains("variable of type `Widget`"), "{known}");
+    for of_type in [posing, &"x".repeat(41), &"oily ".repeat(20_000)] {
+        for asked in ["workshop.Speed", "workshop.Nothing", "workshop"] {
+            let says = says(of_type, asked);
+            assert!(!says.contains(&of_type[..20]), "{says}");
+        }
+        let says = says(of_type, "workshop.Speed");
+        assert!(says.contains("of a type that its page gives"), "{says}");
+    }
+    for (needed, named) in [
+        ("Polish, Oil_2", "`Polish` and `Oil_2`"),
+        (posing, "1 capabilities"),
+        ("a, b, c, d, e, f", "6 capabilities"),
+    ] {
+        let text = format!(
+            "name: Vast\ntype: class\nproperties:\n  - name: Vast.Speed\n    type: int\n    \
+             security: None\n    capabilities: ['{}']\n",
+            needed.replace(", ", "', '")
+        );
+        let lookup = look_up_beside(&[("classes/Vast".into(), text)], "Vast.Speed");
+        let says = &lookup.answers[0].says;
+        assert!(says.contains(named) && !says.contains("measured"), "{says}");
+    }
+    // An operator is shown by what it takes.
+    let text = format!(
+        "name: Vast\ntype: datatype\nmath_operations:\n  - operation: '*'\n    name: '*'\n    \
+         type_a: Vast\n    type_b: '{posing}'\n    return_type: Vast\n"
+    );
+    let lookup = look_up_beside(&[("datatypes/Vast".into(), text)], "Vast * Other");
+    let answer = serde_json::to_string(&lookup.answers[0]).unwrap();
+    assert!(!answer.contains("measured"), "{answer}");
+}
+
 #[test]
 fn a_snapshot_from_other_commits_says_so() {
     let shop = Shop::new();

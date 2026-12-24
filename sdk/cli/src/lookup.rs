@@ -229,8 +229,10 @@ fn show_match(text: &mut String, found: &Match) {
             line(label, &list.join(", "));
         }
     }
+    // Any name can stand here, also one that reads like a label of ours.
     for (name, value) in &found.other {
-        line(&format!("{}: ", escape_invisible(name)), &value.to_string());
+        let label = format!("Roblox's field `{}`: ", escape_invisible(name));
+        line(&label, &value.to_string());
     }
     let says = [&found.roblox_says.summary, &found.roblox_says.text];
     for says in says.into_iter().flatten() {

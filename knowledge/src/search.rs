@@ -17,7 +17,7 @@ mod findings;
 mod index;
 mod sides;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -35,7 +35,8 @@ use crate::place::Place;
 use crate::store::{StoredRecord, damaged, unreadable};
 pub use findings::Findings;
 use findings::{Finding, Position as Listed, Theirs};
-use index::{Hit, Index, Named, Passage, Spot};
+use index::{Hit, Index, Named, Pair, Passage, Spot};
+pub(crate) use index::{Size, sizes};
 pub use sides::Side;
 
 /// The longest question, in characters.
@@ -618,22 +619,28 @@ impl Reference {
                 answer.left_out = Some(left_out.collect::<Vec<_>>().join(" "));
             }
             let from_us = answer.our_findings.len() + answer.disagreements.len();
-            answer.status = match (from_us, answer.passages.len()) {
+            // By what there is, so that no lack of room reads as nothing found.
+            let there = plan.hits.len().saturating_sub(plan.from);
+            answer.status = match (from_us, there) {
                 (0, 0) => Fits::NothingFound,
                 (0, _) if found.weak => Fits::Weak,
                 _ if only_aside => Fits::Weak,
                 _ => Fits::Found,
             };
             answer.says = says(&answer, &plan, &found.words, &found.unknown);
-            if cost(&answer) <= MOST_TOKENS - WRAPPING || show == 0 {
+            if cost(&answer) <= MOST_TOKENS - WRAPPING {
                 return Ok(answer);
             }
             if room > LEAST_QUOTE {
                 room = room * 4 / 5;
-            } else if show > least || ours.len() < 2 {
+            } else if show > least || (show > 1 && ours.len() < 2) {
                 show -= 1;
-            } else if let Some(last) = ours.pop() {
+            } else if ours.len() > 1
+                && let Some(last) = ours.pop()
+            {
                 more_ours.insert(0, last.at);
+            } else if !shorten_names(&mut answer.names) {
+                return Ok(answer);
             }
         }
     }
@@ -813,9 +820,9 @@ impl Reference {
             return Ok(vec![trimmed(alone)]);
         }
         let begins = |at: usize| at == 0 || pieces[at - 1].ends_with(['.', '?', '!', ':']);
-        // Each pair is looked for in the pages, so the same one only once.
-        let mut looked_up: HashMap<(&str, &str), bool> = HashMap::new();
-        let mut in_a_name = vec![false; pieces.len()];
+        // Where each pair is in the question. The same one is looked for only once.
+        let mut asked: Vec<Pair<'_>> = Vec::new();
+        let mut places: Vec<Vec<usize>> = Vec::new();
         for (at, pair) in pieces.windows(2).enumerate() {
             // In quotes, in brackets or with `'s`, but nothing between the two.
             let first = pair[0].trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
@@ -824,17 +831,24 @@ impl Reference {
             if !has_one_capital(first) || !has_one_capital(second) {
                 continue;
             }
-            let are_one_name = match looked_up.get(&(first, second)) {
-                Some(known) => *known,
-                None => {
-                    let member = self.names.exactly(&format!("{first}.{second}"));
-                    let with_a_type = self.names.is_type(first) || self.names.is_type(second);
-                    member.is_empty() && index.is_a_name(first, second, with_a_type)?
-                }
-            };
-            looked_up.insert((first, second), are_one_name);
-            in_a_name[at] |= are_one_name;
-            in_a_name[at + 1] |= are_one_name;
+            let same = |of: &Pair<'_>| (of.first, of.second) == (first, second);
+            if let Some(known) = asked.iter().position(same) {
+                places[known].push(at);
+            } else if self.names.exactly(&format!("{first}.{second}")).is_empty() {
+                asked.push(Pair {
+                    first,
+                    second,
+                    with_a_type: self.names.is_type(first) || self.names.is_type(second),
+                });
+                places.push(vec![at]);
+            }
+        }
+        let mut in_a_name = vec![false; pieces.len()];
+        for (is_name, places) in index.are_names(&asked)?.into_iter().zip(places) {
+            for at in places.into_iter().filter(|_| is_name) {
+                in_a_name[at] = true;
+                in_a_name[at + 1] = true;
+            }
         }
         let mut words = Vec::new();
         for (at, piece) in pieces.iter().enumerate() {
@@ -1005,11 +1019,6 @@ fn add_source(sources: &mut Vec<Source>, source: Source) {
     }
 }
 
-/// In how many parts a page or an entry is read.
-pub(crate) fn parts(title: &str, text: &str) -> usize {
-    index::sections(title, text).len()
-}
-
 pub(crate) fn shortened(title: &str) -> String {
     let start = title.char_indices().nth(MOST_TITLE);
     let start = &title[..start.map_or(title.len(), |(at, _)| at)];
@@ -1135,6 +1144,16 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
         says.push(format!("In none of the sources: {}.", unknown.join(", ")));
     }
     says.join(" ")
+}
+
+/// Takes the longest list of other names out of what is said of a question's names. False when none
+/// is left. One of our findings, one passage and what is said of [`MOST_NAMES`] names always fit.
+fn shorten_names(names: &mut [NamedApi]) -> bool {
+    let lists = names
+        .iter_mut()
+        .flat_map(|name| [&mut name.elsewhere, &mut name.close_names]);
+    let longest = lists.max_by_key(|list| list.iter().map(String::len).sum::<usize>());
+    longest.is_some_and(|list| !std::mem::take(list).is_empty())
 }
 
 /// Whether `word` is written like `Word`.

@@ -510,7 +510,7 @@ fn nothing_in_the_snapshot_reaches_the_terminal_unescaped() {
         "docs",
         "content/en-us/reference/engine/classes/Odd.yaml",
         "name: Odd\ntype: class\nsummary: ''\ninherits: []\ntags: []\nproperties:\n  \
-         - name: \"Odd.Han\\u202Edle\"\n    summary: \"A \\u202E one\"\n    type: \"in\\u202Et\"\n    \
+         - name: Odd.Handles\n    summary: \"A \\u202E one\"\n    type: \"in\\u202Et\"\n    \
          tags: [\"Hid\\u202Eden\"]\n",
     );
     world.publish();
