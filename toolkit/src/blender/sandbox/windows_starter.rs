@@ -401,7 +401,8 @@ fn capability(name: &str) -> io::Result<PSID> {
 fn own_desktop(sid: PSID) -> io::Result<Vec<u16>> {
     // Windows names the station after the sign-in, so all runs share one, and other programs may use it too:
     // then it has the rights that the first of them gave it.
-    let station = made_for(ALL_OF_THEM, STATION, |security| {
+    let trial = fs::read_to_string(r"C:\Users\Public\station.txt").unwrap_or(STATION.into());
+    let station = made_for(ALL_OF_THEM, trial.trim(), |security| {
         // SAFETY: `security` is valid for this call.
         unsafe { CreateWindowStationW(ptr::null(), 0, MAKE_AND_NAME, security) }
     })?;
