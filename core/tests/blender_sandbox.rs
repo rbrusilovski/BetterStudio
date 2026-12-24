@@ -5,9 +5,9 @@
 //! **This test looks from outside at what happened.** What the script says counts only when it brings back
 //! a secret that it can't have known.
 //!
-//! BetterStudio has no sandbox yet. The `real_` test shows that every attempt works without one, so that a
-//! sandbox that does nothing can't pass. The `trial_` tests try the means that decision 0020 proposes. No
-//! product code uses those.
+//! `real_without_a_sandbox_every_attempt_works` shows just that, so a sandbox that does nothing can't pass.
+//! On Windows the `real_held_` tests try the sandbox that BetterStudio runs Blender in. On macOS the `trial_`
+//! tests try the means that decision 0020 chose. No product code uses those yet.
 //!
 //! All of them need a real Blender:
 //!

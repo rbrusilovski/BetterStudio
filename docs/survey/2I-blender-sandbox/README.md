@@ -107,9 +107,23 @@ In `C:\Windows` that includes System32 and some logs. In Program Files it is nea
 - *A Blender elsewhere doesn't start.* From `C:\elsewhere` it ended with 0xC0000135 in both kinds: it can't read its own libraries. Only that one folder was tried.
 - *Python in Blender can't open `NUL`,* in either kind, so a script that starts programs with no input fails for the wrong reason. The test avoids it.
 
+## Windows, switched on
+
+Pull request 4 puts the less privileged kind around every run on Windows. Tried on GitHub's Windows Server 2025 only, with Blender 5.2.5 and 5.3.0 as an administrator, and with 5.3.0 from an ordinary account. The tests are the `real_held_…` ones in [`windows.rs`](../../../core/tests/support/sandbox/windows.rs). They took the place of the two `trial_windows_…` tests.
+
+- *How it is started.* A desktop in another window station can only be made by a process that moves there as a whole. So BetterStudio starts itself once more for each run, and that process makes the desktop, starts Blender stopped and asks Windows how Blender is held before it lets it go. All this and the profile take about 50 ms.
+- *The attempts and the time.* Every attempt is stopped, the same as in the trial, and so are two new ones: asking Windows' download service (0x80070005) and using a file that BetterStudio had open. The counts of what stays open are those of the table above. Three files give the same answers, and the middle of five runs takes 0.2 to 0.3 seconds longer. A test now fails above 1 second.
+- *What Blender needs of the window station.* Each of the 13 rights was left out in turn. Without the one to read who may use it, or the one to share short texts (`0x20020`), Blender ends with 0xC0000142. Without the one to read its name (`0x2`), it takes 0.9 seconds longer. None of the others made a difference, so Blender gets those three. The trial had given it all, with the clipboard among them.
+- *Eight runs at once.* Each found its own file and window. None found another's file, folder, process, window, clipboard or shared text, though each could leave a shared text.
+- *A killed daemon.* Blender ended with it. The profile stayed, and the next run cleared it. It didn't touch the one of a run that was still going.
+- *What Blender printed* can't be read back: as it is, copied and opened again, each gives error 5. The check from inside relies on that.
+- *What a broken Blender leaves.* It can't make a link or a junction. In its profile Windows lets it close files to everybody, and then the profile stayed. BetterStudio now takes that right away before the run. It can still close a registry key there, which didn't keep the profile from going.
+- *A box on the screen.* From the ordinary account, a Blender that Windows couldn't start hung until its time was up, most likely behind Windows' box that says so. BetterStudio now tells Windows not to show one, and since then it ends at once.
+- *"Less privileged".* Windows has a question for that (`TokenIsLessPrivilegedAppContainer`), but answered it with error 87. So BetterStudio asks Windows whether Blender would get a right that only the plain kind has.
+
 ## Not covered
 
-A killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. They belong to pull requests 3 and 4 or to the two people's computers.
+In pull request 1: a killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. Pull request 4 did all but the last two on Windows. The rest belongs to pull request 3 or to the two people's computers.
 
 **A link in the run's folder goes past both sandboxes,** because BetterStudio reads the result from outside. That was so when this was tried. Since pull request 2 BetterStudio follows no link there.
 
