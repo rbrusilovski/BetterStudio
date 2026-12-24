@@ -10,7 +10,7 @@ use std::pin::pin;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
-use betterstudio_knowledge::check::{self, Checked, Failed, Finding, Verdict};
+use betterstudio_knowledge::check::{self, Checked, Failed, Finding, KnownKind, Verdict};
 use betterstudio_knowledge::lookup::Refused;
 use betterstudio_knowledge::place::Place;
 use betterstudio_protocol::ErrorCode;
@@ -29,7 +29,8 @@ pub fn run(out: Output, args: &CheckArgs) -> u8 {
     let place = Place::of_this_user().map_err(Refused::Snapshot);
     let script = place.and_then(|place| Ok((place, check::read(&args.file)?)));
     let checked = script.map_err(Failed::Refused).and_then(|(place, script)| {
-        check::check_apart(&place, &script, from, &stopped_by_ctrl_c())
+        let kind = KnownKind::of_file(args.kind.map(Into::into), &args.file);
+        check::check_apart(&place, &script, kind, from, &stopped_by_ctrl_c())
     });
     show_or_fail(out, checked.map_err(why), text)
 }
@@ -94,6 +95,10 @@ fn why(failed: Failed) -> FrontDoorError {
 
 fn text(checked: &Checked) -> String {
     let mut text = format!("{}\n\n", escape_invisible(&checked.says));
+    let _ = match checked.kind {
+        Some(kind) => writeln!(text, "Judged as: {}\n", kind.as_str()),
+        None => writeln!(text, "Judged as: not known, --kind can tell\n"),
+    };
     for place in &checked.unread {
         let why = escape_invisible(&place.why);
         let _ = writeln!(text, "Line {} can't be read: {why}.", place.line);

@@ -28,7 +28,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `knowledge status`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
 | `knowledge lookup <name>...` | read-only: exact Roblox API names in that copy, the same answer as `knowledge.lookup`; needs no daemon and no project | never |
 | `knowledge search <question>`, `knowledge read <page>` | read-only: passages of that copy for a plain question, with our own findings, and a page of it, the same answers as `knowledge.search` and `knowledge.read`; need no daemon and no project | never |
-| `knowledge check <file>` | read-only: made-up, misplaced and outdated Roblox names in one Luau script by that copy, the same answer as `knowledge.check`; never runs it, needs no daemon and no project. Exits 0 whatever it finds, and 1 when it wasn't done after 4 s or broke down | never |
+| `knowledge check <file>` | read-only: made-up, misplaced and outdated Roblox names in one Luau script by that copy, and names that this kind of script may not use (`--kind`, where the file's name doesn't tell it), the same answer as `knowledge.check`; never runs it, needs no daemon and no project. Exits 0 whatever it finds, and 1 when it wasn't done after 4 s or broke down | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
 | `tool list`, `tool describe <name>`, `tool run <name>` | the same as `op`, for tools only; `tool run` changes something only with `--write` (`asset.import`) | never |

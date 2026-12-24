@@ -82,7 +82,7 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 
 ## Checking a script
 
-`betterstudio knowledge check <file>` and `knowledge.check` give the same answer ([`src/check.rs`](src/check.rs)). The operation takes the script's `path` in the project or its `text`, 1 MB at most. Everything above about snapshots, damage and refusals holds here too. It keeps no list of Roblox's API of its own: it asks the lookup.
+`betterstudio knowledge check <file>` and `knowledge.check` give the same answer ([`src/check.rs`](src/check.rs)). The operation takes the script's `path` in the project or its `text`, 1 MB at most, and both take [what kind of script it is](#what-kind-of-script-it-is). Everything above about snapshots, damage and refusals holds here too. It keeps no list of Roblox's API of its own: it asks the lookup.
 
 **It reads the script and never runs it.** It follows what each name is, as far as the text says so: globals, `Enum`, constructors, new objects by class, services, declared types, and what properties and calls give. The first of these that the text doesn't settle makes the rest `unsure`.
 
@@ -94,27 +94,46 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 | | `not_a_method` | `:` calls it, and it is a property, an event or the like. |
 | | `not_a_service` | A class that isn't a service, asked for as one. |
 | | `on_a_list` | A member asked of a list that Roblox gives, not of something in that list. |
+| | `plugin_only` | Only plugins may use it, and whoever asks says that this is a server or client script of the game. |
+| | `not_for_scripts` | Only Roblox's own scripts may use it, or none at all. `says` has Roblox's word for it. |
+| | `read_only` | The script sets something that scripts can only read, or that is no property at all, such as an event. |
+| | `not_creatable` | `Instance.new` with a class that can't be created. |
 | `outdated` | `deprecated` | It has Roblox's `Deprecated` tag. A message alone doesn't count. Roblox's own message, when there is one, is in `roblox_says`. |
 | `unsure` | `unknown_type` | The text doesn't say what this is a member of. |
 | | `maybe_child` | No member has this name, but a child of the object can have it. |
-| | `maybe_subclass` | Classes below this one have it, and the object can be one of those. |
+| | `maybe_subclass` | Classes below this one have it, and the object can be one of those. When none of them has it for every script, `says` tells that too. Where the script only reads it, it can also be a child with that name, and `says` tells that. |
 | | `built_name` | The name is put together while the script runs. |
 | | `maybe_wrong_sign` | A method called with `.`, and its first argument may or may not be what it is called on. |
 | | `type_or_value` | The reference has it on a datatype's values and the script asks the datatype itself, such as `Datatype.Property`, or the other way round. |
 | | `not_set_here` | A global that neither the reference has nor the script sets. |
 | | `only_mentioned` | An enum, one of its items or a type that Roblox's reference itself uses, such as `Enum.KeyCode.Unknown`, but has no entry for. So nobody can look up what it is. |
 | | `inheritance_unknown` | Only after `remove-engine-data`: the class itself doesn't have it, and what it inherits isn't known. |
+| | `maybe_not_allowed` | Not every script may use it, and nobody knows whether this one may: only plugins may, and nobody has said what kind of script this is. The same goes for a property that a game's script only reads and that needs `PluginOrOpenCloud`, unless Roblox's text says that reading it fails, as it does of `Script.Source`, and for what needs a capability that Roblox doesn't explain. Also reading a property that scripts don't have (`NotScriptable`), because a child can have its name. |
+| | `maybe_read_only` | Setting a property of a datatype. The reference has no field for whether that works. It is only taken as right for a datatype that nothing can be given when it is made. Also setting what is in a library, such as `table.find`: that fails wherever it runs, but code for where it is missing never runs. |
+| | `maybe_wrong_side` | Roblox's text says that it only works on the client or on the server, and this script runs on the other side, or nobody knows where. The sentence is in `roblox_says`. |
+
+### What kind of script it is
+
+Who may use a name depends on the script. The kind is `server`, `client`, `module` or `plugin`, and the answer's `kind` says which one it was judged as.
+
+1. What whoever asks says counts first: `kind`, or `--kind` on the command line.
+2. Otherwise the file's name says it, by [decision 0009](../docs/decisions/0009-script-sync.md) rule 4: `.server` and `.legacy` are `server`, `.client` and `.local` are `client`, `.plugin` is `plugin`, and any other `.luau` or `.lua` file is a `module`.
+3. A plugin's scripts can be named like a game's. So `.server` and `.client` only tell where a script runs, and what only plugins may use stays `unsure`. The finding says so. Only a `kind` that is given makes it a mistake. For a security level that isn't a plugin's either, the name is enough.
+
+A module runs where it is required, and that can be in a plugin or on either side. So for a `module`, and when the kind isn't known, what only some may use is `unsure` and never a mistake. **Give the kind whenever you know it, above all for a plugin's script and for a script given as text.** What no script may do is a mistake for every kind.
+
+Security levels, capabilities, `ReadOnly`, `NotScriptable` and `NotCreatable` are fields in the reference. Most capabilities are ones that every ordinary script has, and those give no finding. Only `PluginOrOpenCloud` leaves a name to plugins, and three that Roblox doesn't explain are `unsure`. Client or server is not: BetterStudio looks for sentences that say so ([`src/check/access.rs`](src/check/access.rs)). It finds one for 124 entries of the pinned reference that aren't outdated, and each was read. A sentence with other words is missed, and then nothing is said. A script can also check where it runs before it uses a name, which isn't looked at.
 
 - **`unsure` isn't a fault.** It says that nobody can tell from the text. Don't change a script for that alone.
-- **No mistake found doesn't mean that the script is right.** Every answer says how many uses were judged and how many weren't (`judged`, `not_judged`), and `not_checked` lists what this never looks at: what is there at run time, arguments, who may use a name and where, `require`, and the script's logic.
+- **No mistake found doesn't mean that the script is right.** Every answer says how many uses were judged and how many weren't (`judged`, `not_judged`), and `not_checked` lists what this never looks at: what is there at run time, arguments, whether a use is guarded by a check of where it runs, `require`, and the script's logic.
 - **A script it can't read in full is never called clean.** `unread` has the line, and only what stands before it was checked. Luau's own parser isn't used, so a very new piece of syntax can end up here. So do code nested more than 64 deep and more than about 70 texts joined with `..` in a row. If the line above the broken one can go on in it, it isn't judged either.
 - **The same finding on other lines is there once**, with `times` and `also_on` (20 lines at most). Mistakes come first. An answer has at most 6,000 tokens, and `more` has the `from` that gets the rest.
 - **`right_name` is only there when the reference itself gives it.** For something outdated, that is the one name Roblox's message says to use, if it is the same kind of thing and not outdated too. `close_names` are only spelled alike.
-- **Without engine data** nothing is called outdated, and members of an object that its own page doesn't have are `unsure`.
+- **Without engine data** nothing is called outdated, plugin-only, read-only by its tag or impossible to create, and members of an object that its own page doesn't have are `unsure`.
 - **What the script does itself counts for more than a type.** Keys of a `SharedTable` and variables that are set again after an `IsA` make the rest `unsure`. So does a list of Roblox's that the script puts something else into, gives names (`list[tool.Name] = tool`) or gives to a function nobody knows, wherever in the script that is written. Another name for the same list counts too: `list or {}`, one with the type `any`, and what a function returns or `assert` gives back. Through `pcall`, `xpcall` and `task.spawn`, `defer` and `delay`, a call is judged as if the script made it itself, also when it has its own name for one of them. A script with `getfenv` or `setfenv` can have another `game`, so there only global functions are judged.
-- **What it gets wrong:** old spellings that Studio still takes and the reference leaves out are called `made_up`: methods in lower case such as `:connect`, and old names of properties and enum items. A misspelled member of the script's own tables is nobody's API, so nothing is said about it. A few calls through another function, such as `coroutine.wrap(Instance.new)("Prat")`, aren't followed. An `only_mentioned` name can be a real one with a gap in the reference, or one that Studio doesn't have either: a wrong item of such an enum goes by as `unsure`.
+- **What it gets wrong:** old spellings that Studio still takes and the reference leaves out are called `made_up`: methods in lower case such as `:connect`, and old names of properties and enum items. A misspelled member of the script's own tables is nobody's API, so nothing is said about it. A table that stands in for one of Roblox's objects in a test, such as `local mock: Player = {} :: any`, is taken for the real one, so setting its methods is called a mistake. A few calls through another function, such as `coroutine.wrap(Instance.new)("Prat")`, aren't followed. An `only_mentioned` name can be a real one with a gap in the reference, or one that Studio doesn't have either: a wrong item of such an enum goes by as `unsure`.
 
-On the 2,082 pieces of code that the accepted sources mark as Lua or Luau, those in the reference's own descriptions included, 65% of the uses can be judged. Code that a source doesn't mark so isn't counted. The 84 mistakes it finds there were all read. Each is right by the pinned reference, which doesn't have these there: beta APIs, one renamed enum item, a few properties and events, and types that the sample uses without declaring them.
+On the 2,082 pieces of code that the accepted sources mark as Lua or Luau, those in the reference's own descriptions included, 63% of the uses can be judged. Of the rest, 310 are only unsure because of the side they run on. Code that a source doesn't mark so isn't counted. The 84 mistakes it finds there were all read. Each is right by the pinned reference, which doesn't have these there: beta APIs, one renamed enum item, a few properties and events, and types that the sample uses without declaring them. None is about who may use a name. The code there has 31 uses of what only plugins may use, each in code for a plugin or for Studio's command bar, or on the page of what it uses.
 
 **A script can't stop the daemon or keep it busy.** One can be made to need all the time, memory or stack there is, in the parser and in the judging. So the daemon and the command line never look at a script themselves. They start their own program again, only for that ([`src/check/apart.rs`](src/check/apart.rs)), and end it at a limit or a cancel. In new code, call `check::check_apart` too. When it doesn't finish, there is no answer, never a part of one:
 
@@ -127,7 +146,7 @@ On the 2,082 pieces of code that the accepted sources mark as Lua or Luau, those
 | A signal ended it, mostly because the computer ran out of memory. If it comes back, a shorter part may do | `internal`, `program_killed`, `retriable` |
 | No private copy of the script could be put in the folder for temporary files | `internal`, `no_private_copy` |
 
-A script of 1 MB that is made to be slow took at most 3 s in 199 kinds tried on Linux, an ordinary one 0.2 s. One kind went over the memory limit.
+A script of 1 MB that is made to be slow took at most 3.7 s in the kinds tried on Linux, about 200, an ordinary one 0.2 s. One kind went over the memory limit.
 
 `retriable` is in the operation's result. The command line doesn't show it.
 
