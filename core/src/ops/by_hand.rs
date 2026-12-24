@@ -50,13 +50,13 @@ pub enum ByHandResult {
     NothingArrived,
     /// The file is in the place, and what was compared matches. Only this is done.
     Arrived,
-    /// This import arrived, but isn't what is in the file.
+    /// A model with this import's name is there, but doesn't match what is in the file.
     NotThisFile,
     /// Only a part of the file arrived.
     PartlyArrived,
     /// Something that fits arrived, but nobody can tell that it is this file.
     CantTell,
-    /// This import had arrived, and isn't in the place any more.
+    /// This import, or another model with its name, was in the place, and isn't any more.
     Gone,
 }
 
@@ -370,14 +370,17 @@ fn check_studio(import: &Import, studio_id: &str) -> Result<(), OperationError> 
 /// What is still known of an import whose place was closed.
 fn was_seen(seen: &Seen) -> String {
     let what = if seen.whole {
-        "This import was seen there, whole"
+        format!("This import was seen there, whole, at {} or later", seen.at)
     } else {
-        "A model with this import's name was seen there, but never the whole file"
+        format!(
+            "A model with this import's name was first seen there at {}, and BetterStudio never \
+             recognized it as the whole file, so it may be this import or another model",
+            seen.at
+        )
     };
     format!(
-        "it can't be looked at again. {what}, first at {}. Whether it is still there isn't known. \
-         Importing it again is another upload, and needs a new yes from the person",
-        seen.at
+        "it can't be looked at again. {what}. Whether it is still there isn't known. Importing it again \
+         is another upload, and needs a new yes from the person"
     )
 }
 
@@ -400,8 +403,8 @@ fn still_known(mut err: OperationError, import: &Import) -> OperationError {
 
 /// The copy alone doesn't tell that it was imported already.
 fn copy_still_known(mut err: OperationError, yes: &Yes) -> OperationError {
-    if let Some(what) = yes.may_be_imported() {
-        err.message += &format!(" {what}");
+    for line in yes.may_be_imported() {
+        err.message += &format!(" {line}");
     }
     err
 }
@@ -488,9 +491,9 @@ impl Asked<'_> {
             (ArrivedResult::NothingArrived, Some(seen)) if !seen.whole => (
                 ByHandResult::Gone,
                 format!(
-                    "A model with this import's name was in the place, first seen at {}, but it was \
-                     never the whole file, and it can't be found there any more. It may have been this \
-                     import, not finished or changed, or another model with that name. Ask the person. \
+                    "A model with this import's name was in the place, first seen at {}. \
+                     BetterStudio never recognized it as the whole file, and it can't be found there \
+                     any more. It may have been this import or another model. Ask the person. \
                      If they pressed Import, what was uploaded is still on Roblox. {AGAIN}",
                     seen.at
                 ),
@@ -498,7 +501,7 @@ impl Asked<'_> {
             (ArrivedResult::NothingArrived, Some(seen)) => (
                 ByHandResult::Gone,
                 format!(
-                    "This import was in the place, first seen at {}, but it can't be found there any \
+                    "This import was in the place, seen at {} or later, but it can't be found there any \
                      more. It was deleted, or the import was undone. The meshes that had an asset ID \
                      are still on Roblox. Or it was renamed and put in another import's model: then \
                      the person names it {name:?} again, and you run this again. {AGAIN}",

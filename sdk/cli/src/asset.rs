@@ -75,15 +75,18 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
         file.bytes,
         model.uploads(),
     ));
-    if let Ok(Some(yes)) = &earlier
-        && let Some(what) = yes.may_be_imported()
-    {
-        out.human(&format!("# NOTE: {what}"));
-    } else if earlier.is_err() {
-        out.human(
+    match &earlier {
+        Ok(Some(yes)) => {
+            for (at, line) in yes.may_be_imported().iter().enumerate() {
+                let start = if at == 0 { "# NOTE:" } else { "#   -" };
+                out.human(&format!("{start} {line}"));
+            }
+        }
+        Ok(None) => {}
+        Err(_) => out.human(
             "# NOTE: what was noted about an earlier yes for this file can't be read. If it was \
              imported already, this would be another upload.",
-        );
+        ),
     }
     let question = "# To say yes, type {number}. Anything else changes nothing: ";
     if !types_the_number(question)? {

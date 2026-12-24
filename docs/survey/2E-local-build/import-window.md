@@ -13,8 +13,8 @@ Seen in two runs on 2026-12-23 in Studio 0.751.0.7511598, macOS 27.2.1, with `mu
 - **Import as Package** goes away once Upload to Roblox is off, and everything below it moves up. So the next click can hit the wrong setting.
 - **Folded shut at first:** Rig General, File Transform, File Geometry, Object Geometry, and lines in the list of meshes.
 - **Each object has a Name and an Anchored of its own.** Turning Anchored on for the file turned it on for all of them. Studio shows the three meshes, all named `Crate` in the file, as `Crate`, `Crate2` and `Crate3`.
-- **Fields that can only be read:** File Dimensions, Polygon Count and Object Dimensions. A mesh with a picture also has Color File Path, which said "Embedded File".
-- **The preview was a plain grey cube.** Our crate's picture showed only when the line of the mesh that has it was chosen.
+- **Fields that can only be read:** File Dimensions, Polygon Count and Object Dimensions. The line `Crate_Label` also has Color File Path, which said "Embedded File".
+- **The preview was a plain grey cube.** Our crate's picture showed when the line `Crate_Label` was chosen. It is under the mesh `Crate3`, which was folded shut at first.
 - **The file window** takes a path that starts with `~`.
 
 ## The panel "Import Queue"

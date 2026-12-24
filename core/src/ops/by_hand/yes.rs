@@ -66,10 +66,10 @@ pub struct Yes {
     id: String,
     /// The one import it is for, once the steps were given.
     pub import: Option<Import>,
-    /// What is most certain about an import for an earlier yes for this file, without its asset IDs. A new
-    /// yes must not make the person forget that one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    earlier: Option<Import>,
+    /// What is known of the imports for earlier yeses for this file, the oldest first. A new yes must not
+    /// make the person forget any of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<Trace>,
 }
 
 /// An import by hand that a yes was used for.
@@ -90,14 +90,15 @@ pub struct Import {
     pub seen: Option<Seen>,
 }
 
-/// An import that was found in the place. Until it was found whole, it may be another model that has its
-/// name.
+/// An import that was found in the place. Until it was recognized as the whole file, it may be another
+/// model that has its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seen {
-    /// When it was first found whole, or until then, when a model with its name was first found.
+    /// When it was first recognized as whole, or until then, when a model with its name was first found.
+    /// A note from an older version always has the latter.
     pub at: String,
-    /// Whether it was ever found whole.
+    /// Whether it was ever recognized as the whole file.
     pub whole: bool,
     /// The asset IDs of its meshes: only those that are in the file, once it was found whole.
     pub meshes: Vec<String>,
@@ -124,45 +125,87 @@ impl Seen {
     }
 }
 
-impl Yes {
-    /// What is most certain about an import of this file: for this yes, or for one before it.
-    fn most_certain(&self) -> Option<&Import> {
-        let how_certain = |import: &&Import| match &import.seen {
-            Some(seen) if seen.whole => 2,
-            Some(_) => 1,
-            None => 0,
-        };
-        // The last of the most certain ones.
-        [&self.earlier, &self.import]
-            .into_iter()
-            .flatten()
-            .max_by_key(how_certain)
+/// What is known of one time that this file may have been imported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Trace {
+    /// The steps were given then, and no import with its name was ever found.
+    Steps { given: String },
+    /// Something with its name was found, but never recognized as the whole file.
+    Name { given: String, seen: String },
+    /// It was found whole.
+    Whole { seen: String },
+    /// What was noted before that yes couldn't be read.
+    Unreadable { yes: String },
+}
+
+impl Trace {
+    fn of(import: &Import) -> Self {
+        let given = import.since.clone();
+        match &import.seen {
+            None => Self::Steps { given },
+            Some(Seen { at, whole, .. }) => {
+                let seen = at.clone();
+                match whole {
+                    true => Self::Whole { seen },
+                    false => Self::Name { given, seen },
+                }
+            }
+        }
     }
 
-    /// What a person has to know before they say yes again, if this file may have been imported. Only one
-    /// that was seen whole is said to have been.
-    pub fn may_be_imported(&self) -> Option<String> {
-        let import = self.most_certain()?;
-        Some(match &import.seen {
-            Some(Seen {
-                at, whole: true, ..
-            }) => format!(
-                "This file, or an earlier version of it, was imported already: all of it was seen in \
-                 Studio at {at}. Importing it again would be another upload."
+    /// For the person. It says what was seen and what isn't known, and never that nothing happened.
+    fn told(&self) -> String {
+        match self {
+            Self::Steps { given } => format!(
+                "Steps given at {given}: BetterStudio never recognized an import from them, so it \
+                 doesn't know whether the file was imported then."
             ),
-            Some(Seen { at, .. }) => format!(
-                "This file, or an earlier version of it, may have been imported already. At {at}, Studio \
-                 had a model with the name for that import, but it wasn't the whole file. It may be an \
-                 import that wasn't finished or was changed, or another model with that name. If it was \
-                 imported, this would be another upload."
+            Self::Name { given, seen } => format!(
+                "Steps given at {given}: a model with the name for that import was in Studio at {seen}, \
+                 and BetterStudio didn't recognize it as the whole file. It may be that import or \
+                 another model, so BetterStudio doesn't know whether the file was imported then."
             ),
-            None => format!(
-                "This file, or an earlier version of it, may have been imported already: the steps for \
-                 it were given at {}, and BetterStudio never recognized it in Studio. If it was imported, this \
-                 would be another upload.",
-                import.since
+            // A note from an older version has the time of the first model with that name.
+            Self::Whole { seen } => {
+                format!("Imported: the whole file was seen in Studio, at {seen} or later.")
+            }
+            Self::Unreadable { yes } => format!(
+                "Before the yes of {yes}: what was noted couldn't be read, so BetterStudio doesn't know \
+                 whether the file was imported before that."
             ),
-        })
+        }
+    }
+}
+
+impl Yes {
+    /// Every time that this file may have been imported, the oldest first.
+    fn traces(&self) -> Vec<Trace> {
+        let mut all = self.earlier.clone();
+        all.extend(self.import.as_ref().map(Trace::of));
+        all
+    }
+
+    /// What a person has to know before they say yes again, line by line: every time that this file may
+    /// have been imported, the latest first. Empty if there was none. It says that the file was imported
+    /// only if it was seen whole.
+    pub fn may_be_imported(&self) -> Vec<String> {
+        let traces = self.traces();
+        if traces.is_empty() {
+            return Vec::new();
+        }
+        let whole = |trace: &&Trace| matches!(trace, Trace::Whole { .. });
+        let known = match traces.iter().filter(whole).count() {
+            0 => "may have been imported already. If it was, importing",
+            all if all == traces.len() => "was imported already. Importing",
+            _ => "was imported already, and maybe more often than BetterStudio saw. Importing",
+        };
+        let mut lines = vec![format!(
+            "This file, or an earlier version of it, {known} it again would be another upload. The \
+             latest first:"
+        )];
+        lines.extend(traces.iter().rev().map(Trace::told));
+        lines
     }
 }
 
@@ -364,28 +407,30 @@ impl Spot {
         let what = "the yes couldn't be saved";
         make_private(&self.folder()).map_err(|err| failed(what, &err))?;
         let _turn = self.turn()?;
-        let before = self.read().ok();
-        let earlier = before.as_ref().and_then(Yes::most_certain).cloned();
+        let at = rfc3339(SystemTime::now());
+        let before = match self.folder().join(RECORD).exists() {
+            true => Some(self.read()),
+            false => None,
+        };
+        let earlier = match &before {
+            None => Vec::new(),
+            Some(Ok(before)) => before.traces(),
+            Some(Err(_)) => vec![Trace::Unreadable { yes: at.clone() }],
+        };
         let yes = Yes {
             format_version: FORMAT_VERSION,
             file: file.to_string(),
             sha256: model.file.sha256.clone(),
             bytes: model.file.bytes,
-            at: rfc3339(SystemTime::now()),
+            at,
             id: uuid::Uuid::new_v4().simple().to_string()[..ID_LETTERS].to_string(),
             import: None,
-            earlier: earlier.map(|mut import| {
-                import.known.clear();
-                if let Some(seen) = &mut import.seen {
-                    seen.meshes.clear();
-                }
-                import
-            }),
+            earlier,
         };
         write_via_temp(&self.folder(), &self.copy(&yes), &model.bytes)
             .map_err(|err| failed(what, &err))?;
         self.write(&yes)?;
-        if let Some(before) = before {
+        if let Some(Ok(before)) = before {
             // It must not be imported any more. If it can't be deleted, the steps still name the new one.
             let _ = fs::remove_file(self.folder().join(self.copy(&before)));
         }
@@ -517,7 +562,7 @@ mod tests {
         assert_eq!(refused.details.unwrap()["reason"], "copy_changed");
 
         // With no earlier import there is nothing to say of one, and the note is as it always was.
-        assert_eq!(yes.may_be_imported(), None);
+        assert!(yes.may_be_imported().is_empty());
         let note = fs::read_to_string(spot.folder().join(RECORD)).unwrap();
         assert!(!note.contains("earlier"), "{note}");
 
@@ -589,6 +634,13 @@ mod tests {
             let refused = spot.find().unwrap_err();
             assert_eq!(refused.code, ErrorCode::ApprovalRequired);
             assert_eq!(refused.details.unwrap()["reason"], "yes_unreadable");
+        }
+        // Nobody knows any more whether it was imported, and that isn't forgotten after the next yeses.
+        for _ in 0..2 {
+            let next = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
+            let said = next.may_be_imported().join("\n");
+            assert!(said.contains("may have been imported already"), "{said}");
+            assert!(said.contains("couldn't be read"), "{said}");
         }
     }
 }

@@ -231,18 +231,18 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     let steps_at = "2026-01-02T03:04:05.000Z";
     let seen_at = "2026-01-02T04:05:06.000Z";
     let mut was = yes;
-    for (whole, shown, not_shown) in [
-        (
-            None,
-            "may have been imported already: the steps",
-            "was imported already",
-        ),
+    for (whole, first, then) in [
+        (None, "may have been imported already", "never recognized"),
         (
             Some(false),
-            "another model with that name",
-            "was imported already",
+            "may have been imported already",
+            "another model",
         ),
-        (Some(true), "was imported already", "may have been"),
+        (
+            Some(true),
+            "was imported already",
+            "the whole file was seen",
+        ),
     ] {
         let mut used = was.clone();
         used.import = Some(Import {
@@ -259,12 +259,15 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         });
         assert!(world.spot().change(&was, &used).unwrap());
         let (_, said) = at_a_terminal(&world, |_| "n".into());
-        let note = said.lines().find(|line| line.starts_with("# NOTE: "));
-        let note = note.unwrap_or_else(|| panic!("{said}"));
+        let note = said
+            .lines()
+            .skip_while(|line| !line.starts_with("# NOTE: "));
+        let note: Vec<&str> = note.take(2).collect();
         let at = if whole.is_some() { seen_at } else { steps_at };
-        assert!(note.contains(shown) && note.contains(at), "{note}");
-        assert!(!note.contains(not_shown), "{note}");
-        assert!(note.contains("another upload"), "{note}");
+        assert!(note[0].contains(first), "{said}");
+        assert!(note[0].contains("another upload"), "{said}");
+        assert!(note[1].starts_with("#   - "), "{said}");
+        assert!(note[1].contains(then) && note[1].contains(at), "{said}");
         assert_eq!(
             world.spot().find().unwrap().as_ref(),
             Some(&used),
