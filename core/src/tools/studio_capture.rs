@@ -87,8 +87,9 @@ impl Tool for StudioCapture {
                           fails if the picture can't be opened, if the camera isn't where it \
                           was asked to be, or if Studio isn't seen drawing the view. It can't tell \
                           what the picture shows: look at it. A board, name tag or sign with \
-                          AlwaysOnTop (a BillboardGui or SurfaceGui) is missing from the picture \
-                          even when it is on screen, without a warning about it. That the picture \
+                          AlwaysOnTop (a BillboardGui or SurfaceGui) was missing from the picture \
+                          of a playtest on a Mac although it was on screen, and no warning says so; \
+                          nobody has tried it in Edit mode or on Windows. That the picture \
                           is new is judged only by \
                           counting the frames Studio draws, which it also does while the view is \
                           hidden, and in a playtest the game's own scripts can change the view.",

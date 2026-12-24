@@ -698,11 +698,13 @@ pub fn with_viewport(mut error: OperationError, width: f64, height: f64) -> Oper
 
 /// `error` about a picture of a playtest, with what it was judged by in `details.playtest`: whether
 /// Studio's own count showed the mark, and how much the game's interface may cover. If the picture was
-/// refused for either, it also says what to do, with what helps most often first.
+/// refused for either, it also says what to do, with what helps most often first. `mark` says why
+/// there was no mark to count, if there was none.
 pub fn with_playtest(
     mut error: OperationError,
     counted: bool,
     covered: Option<f64>,
+    mark: Result<(), &str>,
 ) -> OperationError {
     let details = error.details.get_or_insert_with(|| json!({}));
     details["playtest"] = json!({ "mark_counted": counted, "interface_covers": covered });
@@ -713,8 +715,10 @@ pub fn with_playtest(
     }
     if menu && !MARK_SETTLES {
         error.message.push_str(" On Windows nothing else helps yet, because BetterStudio's mark isn't proven there. Otherwise ask the person to look in Studio instead.");
+    } else if let (true, Err(why)) = (menu || blank, mark) {
+        error.message.push_str(&format!(" BetterStudio's mark can't settle it: {why}. If nothing of this helps, ask the person to look in Studio instead."));
     } else if (menu || blank) && !counted {
-        error.message.push_str(" Nothing shows that Studio drew BetterStudio's mark. Look whether Roblox's own buttons are at the top left of the 3D view. If they are gone, Roblox's interface is switched off: ask the person to click the 3D view and press Cmd+Shift+G (Ctrl+Shift+G on Windows) to bring it back, and try again. If they are there, don't press it, because that would switch it off: the game's own interface is probably changing while the picture is taken. Trying again only helps once it stands still. If it never does, ask the person to look in Studio instead.");
+        error.message.push_str(" Nothing shows that Studio drew BetterStudio's mark. Look whether Roblox's own buttons are at the top left of the 3D view. If they are gone, Roblox's interface is switched off: ask the person to click the 3D view and press Cmd+Shift+G (Ctrl+Shift+G on Windows) to bring it back, and try again. If they are there, don't press it, because that would switch it off. The game's own interface may be changing while the picture is taken: then it can help to try again when it stands still. If nothing of this helps, ask the person to look in Studio instead.");
     }
     error
 }
