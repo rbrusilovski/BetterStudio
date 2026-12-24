@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{Holder, NotStarted};
-use crate::process::{Ended, Finished, Limits, Stop, ended_by_a_signal, run_until};
+use crate::process::{Ended, Finished, Limits, Stop, run_until};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 const PROFILE: &str = include_str!("macos.sb");
 
-const NEEDS_A_FIX: &str = "Running it again won't help. Tell the person: BetterStudio needs a fix, perhaps \
-                           because macOS or Blender was updated";
+const TRY_AGAIN: &str = "Try again. If it stays like this, tell the person: BetterStudio may need a fix, \
+                         perhaps because macOS or Blender was updated";
 
 /// What holds Blender on macOS.
 pub(super) fn holder() -> Option<&'static dyn Holder> {
@@ -39,7 +39,7 @@ impl Holder for SandboxExec {
     ) -> Result<Finished, NotStarted> {
         let finished = run_until(held(&blender, folder)?, limits, stop)
             .map_err(|err| not_started(format!("{SANDBOX_EXEC} didn't start: {err}")))?;
-        match why_nothing_ran(&finished) {
+        match why_it_never_became_blender(&finished) {
             Some(why) => Err(why),
             None => Ok(finished),
         }
@@ -49,7 +49,7 @@ impl Holder for SandboxExec {
 fn not_started(why: String) -> NotStarted {
     NotStarted::Sandbox {
         why,
-        fix: NEEDS_A_FIX.into(),
+        fix: TRY_AGAIN.into(),
     }
 }
 
@@ -111,28 +111,20 @@ fn app_of(program: &Path) -> Option<&Path> {
     is_app.then_some(inside)
 }
 
-/// Why neither Blender nor the check in it got anywhere, if that is so: it failed and never said a word.
-/// The check always says one before the file is opened, and nothing can take that back, so the file has no
-/// part in this.
-fn why_nothing_ran(finished: &Finished) -> Option<NotStarted> {
+/// Why `sandbox-exec` ended before it became Blender, if it says so itself. A Blender that ran has printed
+/// the check's word before it opened the file, and nothing can take that back, so a file can't have this said.
+fn why_it_never_became_blender(finished: &Finished) -> Option<NotStarted> {
     let Ended::Exited(status) = finished.ended else {
         return None;
     };
     // If something still holds its output, what it said may not have come through.
-    let was_silent = finished.stdout.is_empty() && finished.all_gone;
-    if status.success() || !was_silent || ended_by_a_signal(status).is_some() {
+    if status.success() || !finished.stdout.is_empty() || !finished.all_gone {
         return None;
     }
     let said = String::from_utf8_lossy(&finished.stderr);
-    let Some(why) = said
+    let why = said
         .lines()
-        .find_map(|line| line.strip_prefix("sandbox-exec: "))
-    else {
-        return Some(not_started(format!(
-            "Blender ended in it before it said a word ({status}), so it may keep something from Blender \
-             that Blender needs"
-        )));
-    };
+        .find_map(|line| line.strip_prefix("sandbox-exec: "))?;
     let why = format!("sandbox-exec says {why:?}");
     if why.contains("sandbox_apply") {
         return Some(NotStarted::Sandbox {

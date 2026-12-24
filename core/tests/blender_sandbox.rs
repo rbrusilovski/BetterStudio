@@ -610,7 +610,12 @@ fn misbehave(runs: Runs) -> BTreeMap<String, bool> {
             .collect()
     };
     let around_it = json!({ "read": paths(&read), "list": paths(&list) });
-    let request = json!({ "attempts": attempts, "look_around": around_it });
+    #[allow(unused_mut)]
+    let mut request = json!({ "attempts": attempts, "look_around": around_it });
+    #[cfg(target_os = "macos")]
+    {
+        request["this_mac"] = system::this_mac();
+    }
     script.ask(&request).unwrap();
     let ran = runs(&script);
     let said = fs::read_to_string(script.folder().join("tried.jsonl")).unwrap_or_default();

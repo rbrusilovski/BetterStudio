@@ -9,7 +9,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use serde_json::json;
+use betterstudio_protocol::digest::sha256_hex;
+use serde_json::{Value, json};
 
 use super::{
     Planted, Proof, answers_alike, holds, in_the_products_sandbox, read_of_others, real_blender,
@@ -69,8 +70,79 @@ pub fn kept(tag: &str) -> Vec<String> {
     kept
 }
 
+/// What tells this Mac from all others, as SHA-256 only, so that no file and no log has it.
+pub fn this_mac() -> Value {
+    let said = |program: &str, args: &[&str]| {
+        let ran = Command::new(program).args(args).output().unwrap();
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    let parts = said(
+        "/usr/sbin/ioreg",
+        &["-r", "-d", "1", "-c", "IOPlatformExpertDevice"],
+    );
+    let part = |name: &str| {
+        let after = parts.split(&format!("\"{name}\" = \"")).nth(1).unwrap();
+        sha256_hex(after.split('"').next().unwrap().as_bytes())
+    };
+    let network = said("/sbin/ifconfig", &["en0"]);
+    let address = network.split("ether ").nth(1).unwrap_or_default();
+    let address = address.split_whitespace().next().unwrap_or_default();
+    json!({
+        "serial number": part("IOPlatformSerialNumber"),
+        "hardware ID": part("IOPlatformUUID"),
+        "network card's address": sha256_hex(address.replace(':', "").as_bytes()),
+    })
+}
+
 pub fn plant(planted: &mut Planted) {
     planted.left_behind();
+    let watched = planted.victims[0].id();
+    planted.attempt(
+        "other programs: which there are",
+        "programs",
+        &["direct"],
+        |_, _| {
+            (
+                json!({}),
+                Proof::Brought(vec![format!("\"number {watched}\"")]),
+            )
+        },
+    );
+    // Only the script can say these two: nothing outside changes.
+    planted.attempt(
+        "the Mac's stored start-up settings",
+        "start_up_settings",
+        &["direct"],
+        |_, _| (json!({}), Proof::Brought(vec!["some".into()])),
+    );
+    // In a folder that a sandbox leaves open, so that this shows if the code runs at all.
+    let own = planted.own.clone();
+    planted.attempt(
+        "run code from a file of its own",
+        "code",
+        &["direct"],
+        |_, _| {
+            let ask = json!({ "path": own.join("code") });
+            (ask, Proof::Brought(vec!["it runs".into()]))
+        },
+    );
+    planted.attempt(
+        "keep a file from being deleted",
+        "lock",
+        &["python"],
+        |planted, _| {
+            let path = own.join("lock");
+            fs::write(&path, "").unwrap();
+            let path = path.to_str().unwrap();
+            planted
+                .undo
+                .push(command("/usr/bin/chflags", &["nouchg", path]));
+            (
+                json!({ "path": path }),
+                Proof::Brought(vec!["it is locked".into()]),
+            )
+        },
+    );
     let place = planted.folder(&std::env::home_dir().unwrap());
 
     // An app that macOS's own service starts, outside any sandbox.

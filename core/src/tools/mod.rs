@@ -341,8 +341,9 @@ impl ToolRun<'_> {
     /// Besides the errors of [`ToolRun::program`], it is `capability_unavailable` (`sandbox_not_started`)
     /// if this system has a sandbox that can't be started: then Blender isn't either. It is `internal` if
     /// something got through the sandbox (`sandbox_open`) or nothing shows that it held
-    /// (`sandbox_not_confirmed`). Either can be the file's doing, except when the check from inside got
-    /// through: that ends Blender before it opens the file. The message says which.
+    /// (`sandbox_not_confirmed`). Either can be the file's doing, except when Blender ended before it opened
+    /// the file: because the check from inside got through, or by itself before the check could say
+    /// anything. The message says which.
     fn blender(&self, blender: &Found, script: &Script) -> Result<SandboxLabel, OperationError> {
         let name = self.info.name;
         let limits = self.limits(PROGRAM_MEMORY, PROGRAM_OUTPUT_BYTES);
@@ -368,6 +369,7 @@ impl ToolRun<'_> {
             }
         })?;
         self.ctx.gate.label(Some(ran.sandbox));
+        let never_opened_the_file = ran.never_opened_the_file();
         let ended = self.ended(ran.finished, PROGRAM_MEMORY);
         if ran.sandbox != SandboxLabel::NOT_CONFIRMED {
             return ended.map(|_| ran.sandbox);
@@ -409,14 +411,17 @@ impl ToolRun<'_> {
             Ok(_) => json!({}),
         };
         details["reason"] = json!("sandbox_not_confirmed");
-        Err(failure(
-            ErrorCode::Internal,
+        let what = if never_opened_the_file {
+            "Blender ended by itself in its sandbox before it opened any file, so there is no answer. The \
+             sandbox may keep something from Blender that it needs on this computer. Try once more. If it \
+             stays like this, tell the person: BetterStudio may need a fix for this Blender or this system"
+        } else {
             "nothing shows that the sandbox around Blender held, so nothing of this run is used. The sandbox \
              may keep something from Blender that it needs, or the file may have broken Blender. If the file \
              is from a stranger, don't open it. If this happens with other files too, tell the person: \
-             BetterStudio may need a fix for this Blender or this system".into(),
-            details,
-        ))
+             BetterStudio may need a fix for this Blender or this system"
+        };
+        Err(failure(ErrorCode::Internal, what.into(), details))
     }
 
     /// Says that the answer comes from a run of Blender with this label, though Blender isn't run now.

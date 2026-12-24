@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use betterstudio_toolkit::blender::sandbox::{NotStarted, Sandbox};
+use betterstudio_toolkit::blender::sandbox::{NotStarted, Sandbox, SandboxLabel};
 use betterstudio_toolkit::blender::{Ran, script};
 use betterstudio_toolkit::process::{Limits, Stop};
 
@@ -52,11 +52,14 @@ fn a_program_that_isnt_in_an_app_isnt_started() {
     refused(Path::new("/nowhere"));
 }
 
+/// It was started, so nobody may say that it wasn't.
 #[test]
 fn a_blender_that_ends_without_a_word_isnt_the_files_fault() {
     let folder = tempfile::tempdir().unwrap();
-    let (why, _) = refused(&in_an_app(folder.path()));
-    assert!(why.contains("before it said a word"), "{why}");
+    let ran = run(&in_an_app(folder.path())).unwrap();
+    assert_eq!(ran.sandbox, SandboxLabel::NOT_CONFIRMED, "{ran:?}");
+    assert!(ran.never_opened_the_file(), "{ran:?}");
+    assert!(ran.finished.stdout.is_empty() && !ran.finished.stderr.is_empty());
 }
 
 /// Such as that of an agent, from which it started the daemon.

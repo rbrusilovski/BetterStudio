@@ -479,6 +479,7 @@ impl Holder for StandIn {
         let mut ran = run_until(command, limits, stop).map_err(NotStarted::Program);
         if let (true, Ok(ran)) = (loses, &mut ran) {
             ran.stdout.clear();
+            ran.all_gone = false;
             if self.0 == "lost" {
                 ran.ended = Ended::Lost;
             }
@@ -562,11 +563,19 @@ fn a_sandbox_that_lets_something_through_ends_the_run_before_the_file_is_opened(
 #[test]
 fn a_blender_that_ends_before_the_check_gives_no_answer() {
     let fake = Fake::new();
-    let world = held!(fake, "dies");
-    let result = world.run(json!({ "file": "a.blend" }));
-    let details = details(&result);
-    assert_eq!(details["reason"], "sandbox_not_confirmed", "{result:?}");
-    assert_eq!(details["sandbox"]["reason"], "not_confirmed");
+    for world in [held!(fake, "dies"), held!(fake, "dies talking")] {
+        let result = world.run(json!({ "file": "a.blend" }));
+        let details = details(&result);
+        assert_eq!(details["reason"], "sandbox_not_confirmed", "{result:?}");
+        assert_eq!(details["sandbox"]["reason"], "not_confirmed");
+        // The person's file has no part in it, and Blender did start.
+        let message = &result.errors[0].message;
+        assert!(message.contains("before it opened any file"), "{message}");
+        assert!(message.contains("may keep something"), "{message}");
+        for wrong in ["stranger", "the file", "wasn't started"] {
+            assert!(!message.contains(wrong), "{message}");
+        }
+    }
     assert_eq!(fake.runs(), 0);
 
     // After the check it is the file's fault, as without a sandbox.
@@ -1959,12 +1968,12 @@ fn a_file_without_a_scene_of_its_own_gets_no_made_up_one() {
 
 // ---- with a real Blender
 
-/// A project with the files `support/mesh_files.py` makes.
 /// As a person's computer has it: a real Blender in the system's own sandbox, if it has one.
 fn with_real_blender() -> World {
     World::new(Some(&real_blender())).held_by(Sandbox::of_this_system)
 }
 
+/// A project with the files `support/mesh_files.py` makes.
 fn real_world() -> World {
     let program = real_blender();
     // On a new computer, Blender's first start fills a list of its own assets. Several first starts at once can

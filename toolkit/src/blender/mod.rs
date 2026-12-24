@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::process::{self, Finished, Limits, Stop};
+use crate::process::{self, Ended, Finished, Limits, Stop, ended_by_a_signal};
 use sandbox::{Checked, NotStarted, Planted, Sandbox, SandboxLabel};
 
 mod folder;
@@ -205,6 +205,17 @@ pub struct Ran {
     pub sandbox: SandboxLabel,
     /// What was seen of the sandbox. `None` when there was none.
     pub checked: Option<Checked>,
+}
+
+impl Ran {
+    /// Whether it is certain that Blender ended before it opened the file: it ended by itself, all that it
+    /// printed came through, and the check's word isn't in it. The check prints that first, and nothing can
+    /// take it back. A signal that others send says nothing for certain, so that doesn't count.
+    pub fn never_opened_the_file(&self) -> bool {
+        self.checked == Some(Checked::Unknown)
+            && self.finished.all_gone
+            && matches!(self.finished.ended, Ended::Exited(status) if ended_by_a_signal(status).is_none())
+    }
 }
 
 /// A new folder that nobody else may read, for copies of a person's files. It goes when it is dropped.
