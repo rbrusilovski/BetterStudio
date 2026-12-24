@@ -7,11 +7,15 @@
 //! until the group has been killed, the group's ID can't have passed to another program.
 //!
 //! A second guard waits outside the group, for when this process dies in the very instant the
-//! program starts another.
+//! program starts another, and for a program that has left the group.
+//!
+//! No program gets the files and connections that this process was itself started with.
 
+use std::fs;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Instant;
@@ -28,11 +32,12 @@ const GUARD: &str = "trap '' HUP INT TERM
 read -r line
 kill -KILL 0";
 
-/// Reads the number of the program, waits outside group `$1` for its own pipe to close, and then kills the
-/// program, which may have left the group, and the group until nothing in it answers. The guard inside can kill only once, since it dies of it too, and macOS can miss a
-/// program that is just being started. The dead nobody waits for can answer for ever on Linux, so
-/// it stops trying after some seconds. After `$2` seconds it gives up without killing anything but
-/// itself: by then the first guard has ended the group, and its ID could pass to another program.
+/// Reads the number of the program, waits outside group `$1` for its own pipe to close, and then
+/// kills the program, which may have left the group, and the group until nothing in it answers. The
+/// guard inside can kill only once, since it dies of it too, and macOS can miss a program that is
+/// just being started. The dead nobody waits for can answer for ever on Linux, so it stops trying
+/// after some seconds. After `$2` seconds it gives up without killing anything but itself: by then
+/// the first guard has ended the group, and its ID could pass to another program.
 const SECOND_GUARD: &str = "trap '' HUP INT TERM
 (/bin/sleep \"$2\"; kill -KILL 0) &
 read -r program
@@ -111,6 +116,26 @@ impl Drop for Turn {
     }
 }
 
+/// Closes to every program it starts what this process was itself started with, such as a connection that
+/// belongs to whoever started it. A sandbox doesn't stop a program from using one it was given. What this
+/// process opens itself is closed to them anyway, so once is enough.
+fn keep_what_it_was_given() -> io::Result<()> {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    for open in fs::read_dir("/dev/fd")? {
+        let number = open?.file_name().to_str().and_then(|n| n.parse().ok());
+        if let Some(number @ 3..) = number {
+            // SAFETY: it takes and gives only numbers. One that isn't open any more is an error, and one
+            // that now stands for another file of this process is for no other program either.
+            unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+    }
+    DONE.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
 /// Starts one of the guards, in a new group that it leads.
 fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
     let mut guard = Command::new("/bin/sh");
@@ -129,6 +154,7 @@ fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
 impl Group {
     /// Starts the guard, then `command` in its group.
     pub(super) fn start(mut command: Command, ends: Instant) -> io::Result<Self> {
+        keep_what_it_was_given()?;
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs() + 1 + GUARD_LATER;
         let seconds = seconds.to_string();
         let mut guard = start_guard(GUARD, &[&seconds])?;

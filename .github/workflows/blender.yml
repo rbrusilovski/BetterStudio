@@ -144,12 +144,20 @@ jobs:
           done < "$RUNNER_TEMP/blenders"
           exit $failed
 
-      - name: TEMPORARY which allowances are needed
+      - name: TEMPORARY where Blender keeps what it writes, with and without the folders above RUN
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
+          run=$(realpath "$(mktemp -d)")
+          mkdir "$run/temp"
+          profile=toolkit/src/blender/sandbox/macos.sb
+          { cat $profile; echo '(allow file-read-metadata (path-ancestors (param "RUN")))'; } > with.sb
           while read -r program; do
-            echo "=== $program"
-            python3 .github/temporary_trial.py "$program" < /dev/null || true
+            for sb in $profile with.sb; do
+              echo "=== $sb $program"
+              TMPDIR="$run/temp" TEMP="$run/temp" TMP="$run/temp" sandbox-exec -f $sb -D "PROGRAM=$program" \
+                -D "APP=${program%/MacOS/Blender}" -D "RUN=$run" "$program" --background --factory-startup \
+                --offline-mode --python-expr 'import bpy, tempfile; print("KEEPS IT IN", bpy.app.tempdir, tempfile.gettempdir())' < /dev/null 2>&1 || true
+            done
           done < "$RUNNER_TEMP/blenders"
 
       - name: TEMPORARY a sandbox that does nothing, and one with a single hole, have to be noticed
@@ -159,9 +167,9 @@ jobs:
           BETTERSTUDIO_TEST_BLENDER=$(tail -1 "$RUNNER_TEMP/blenders")
           export BETTERSTUDIO_TEST_BLENDER
           try() {
-            cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored real_the_fixtures 2>&1 | tail -40
+            cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored real_the_fixtures 2>&1 | tail -40 || true
             cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture \
-              --test-threads 1 real_macos_ 2>&1 | grep -v "^   Compiling" | tail -150
+              --test-threads 1 real_macos_ 2>&1 | grep -v "^   Compiling" | tail -150 || true
           }
           echo "=== DOES NOTHING"
           printf '(version 1)\n(allow default)\n' > $profile

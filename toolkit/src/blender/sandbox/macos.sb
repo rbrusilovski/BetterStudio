@@ -27,14 +27,15 @@
     (subpath "/usr/lib"))
 ; Read its run's folder, and make, change and delete what is in there. Not who may open it and not macOS's
 ; marks that keep a file from being deleted, so that BetterStudio can always delete it all afterwards.
+; Blender starts without "file-write-data" and "file-write-unlink" too, but can't change or delete its own
+; files then.
 (allow file-read* file-write-create file-write-data file-write-unlink (subpath (param "RUN")))
 
 ; Every program opens "/" when it starts. This shows the names in it, and nothing below it.
 (allow file-read* (literal "/"))
 
-; Follow the paths to the two folders above. This shows that the folders on the way are there, not what is in
-; them. Without the folders above RUN, Blender runs but tries to use /tmp instead.
-(allow file-read-metadata (path-ancestors (param "RUN")) (path-ancestors (param "APP")))
+; Follow the path to its app. This shows that the folders on the way are there, not what is in them.
+(allow file-read-metadata (path-ancestors (param "APP")))
 
 ; Python opens these. They hold nothing.
 (allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
