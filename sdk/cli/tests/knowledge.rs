@@ -249,6 +249,44 @@ print(widget.Glossy)
     }
 }
 
+/// Ctrl-C can't be sent to one program from a test on Windows. The script is checked by another
+/// program, which has to end too.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_a_check() {
+    let setup = Setup::new();
+    World::new().fetch(&setup.place()).unwrap();
+    let temp = setup.dir.path().join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    let being_checked = || std::fs::read_dir(&temp).unwrap().count();
+    let script = "widget:Assemble() ".repeat((1 << 20) / 18);
+    std::fs::write(setup.repo().join("script.luau"), script).unwrap();
+    let mut command = setup.command(&["check", "script.luau"]);
+    let running = command
+        .env("TMPDIR", &temp)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    while being_checked() == 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The program listens for Ctrl-C from about when it starts the other one.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let pid = running.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status();
+    assert!(sent.unwrap().success());
+    let output = running.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("the check was stopped"), "{said}");
+    assert_eq!((code(&output), output.stdout), (1, Vec::new()));
+    assert_eq!(
+        being_checked(),
+        0,
+        "the other program and its file are gone"
+    );
+}
+
 /// The same answers as the daemon's (`equivalence.rs`), as a person sees them.
 #[test]
 fn search_and_read_show_a_person_quotes_with_their_source() {

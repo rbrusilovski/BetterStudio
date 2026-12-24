@@ -150,6 +150,7 @@ dependencies = [
  "betterstudio-protocol",
  "betterstudio-roblox-answers",
  "betterstudio-skill-package",
+ "betterstudio-toolkit",
  "flate2",
  "full_moon",
  "rusqlite",

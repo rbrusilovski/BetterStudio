@@ -31,16 +31,6 @@ const READ: &str = "read-files-for-the-daemon";
 /// The longest answer it gives: the biggest one that is saved, and some words.
 const MOST_SAID: usize = PROGRAM_OUTPUT_BYTES + (1 << 20);
 
-/// The program to read with: this one, however it was started.
-pub(super) fn this_program() -> io::Result<PathBuf> {
-    if cfg!(target_os = "linux") {
-        // Also right after an update has put another one in its place.
-        Ok("/proc/self/exe".into())
-    } else {
-        std::env::current_exe()
-    }
-}
-
 /// The program that reads, and the most memory it may use.
 pub(super) struct Reader {
     pub program: PathBuf,
@@ -155,12 +145,12 @@ pub(super) fn no_private_copy(why: &str) -> OperationError {
     )
 }
 
-/// Reads files and gives the exit code, if this program was started for that. Every program that can
-/// be the daemon calls this before anything else.
+/// Reads files, or checks a script, and gives the exit code, if this program was started for that.
+/// Every program that can be the daemon calls this before anything else.
 pub fn read_if_asked() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(READ)) {
-        return None;
+        return betterstudio_knowledge::check::check_if_asked();
     }
     let folder = PathBuf::from(args.next().unwrap_or_default());
     Some(match read(&folder) {

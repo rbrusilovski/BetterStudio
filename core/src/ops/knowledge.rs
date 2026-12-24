@@ -3,22 +3,29 @@
 //! plain question, and a page of those sources, all from this computer's snapshot.
 //! `knowledge.check` (roadmap 2F): which uses of Roblox's API in a script are mistakes by it.
 //!
+//! A script can take any amount of work, so `knowledge.check` runs in a program of its own and is
+//! registered as a tool, which can be cancelled (decision 0017).
+//!
 //! **They only read.** The snapshot comes from `betterstudio knowledge fetch`, which a person runs
 //! in a terminal: nothing here may reach the internet (decision 0006 rule 8), so without a
 //! snapshot that can be trusted this fails with `capability_unavailable` and says what to run.
 //! The daemon's own `BETTERSTUDIO_KNOWLEDGE_DIR`, when set, says where the snapshot is.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use betterstudio_knowledge::check::{self, Checked, Input};
+use betterstudio_knowledge::check::{self, Checked, Failed, Input};
 use betterstudio_knowledge::error::Error;
 use betterstudio_knowledge::lookup::{Lookup, Query, Reader, Refused};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::search::{PageQuery, PageText, Question, SearchAnswer};
-use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
+use betterstudio_protocol::{
+    DurationClass, ErrorCode, OperationError, SideEffects, TOOL_ANSWER_BYTES, ToolFacts, ToolLimits,
+};
 use serde_json::json;
 
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
+use crate::tools::{self, CANCEL_REQUESTED, Runs, STOP_SECONDS};
 
 /// Adds the `knowledge.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
@@ -30,10 +37,10 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(KnowledgeSearch {
         reader: Arc::clone(&reader),
     });
-    registry.add(KnowledgeRead {
-        reader: Arc::clone(&reader),
+    registry.add(KnowledgeRead { reader });
+    registry.add(KnowledgeCheck {
+        runs: registry.runs(),
     });
-    registry.add(KnowledgeCheck { reader });
 }
 
 /// `knowledge.lookup`: names in Roblox's engine reference.
@@ -133,7 +140,7 @@ impl Handler for KnowledgeRead {
 /// `knowledge.check`: the uses of Roblox's API in one script.
 #[derive(Debug)]
 struct KnowledgeCheck {
-    reader: Arc<Reader>,
+    runs: Runs,
 }
 
 impl Handler for KnowledgeCheck {
@@ -153,11 +160,25 @@ impl Handler for KnowledgeCheck {
             duration: DurationClass::Instant,
             cost: "Reads this computer's copy of the reference, never the internet.",
             needs_editor: false,
-            deadline_seconds: Some(30),
+            deadline_seconds: Some(check::MOST_SECONDS + STOP_SECONDS),
         }
     }
 
+    fn tool(&self) -> Option<ToolFacts> {
+        Some(ToolFacts {
+            needs: Vec::new(),
+            changes: Vec::new(),
+            limits: ToolLimits {
+                time_seconds: check::MOST_SECONDS,
+                file_bytes: Some(check::LONGEST_SCRIPT as u64),
+                answer_bytes: TOOL_ANSWER_BYTES,
+            },
+        })
+    }
+
     fn run(&self, ctx: &Context<'_>, input: Input) -> Result<Outcome<Checked>, OperationError> {
+        let ends = Instant::now() + Duration::from_secs(check::MOST_SECONDS.into());
+        let _place = (self.runs).take(ctx.project_session()?.project_id(), ends, ctx.stop)?;
         let script = match (input.path, input.text) {
             (Some(path), None) => {
                 let path = ctx.resolve_path(&path)?;
@@ -171,7 +192,29 @@ impl Handler for KnowledgeCheck {
             }
         };
         let from = input.from.unwrap_or(0) as usize;
-        from_place(|place| self.reader.check(place, &script, from))
+        let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
+        check::check_apart(&place, &script, from, ctx.stop)
+            .map(Outcome::output)
+            .map_err(|failed| match failed {
+                Failed::Refused(refused) => refuse(refused),
+                Failed::Stopped { all_gone } => {
+                    let why = ctx.stop.asked().unwrap_or(CANCEL_REQUESTED);
+                    tools::cancelled("knowledge.check", why, all_gone)
+                }
+                Failed::Unfinished {
+                    code,
+                    reason,
+                    message,
+                    retriable,
+                    all_gone,
+                } => OperationError {
+                    code,
+                    message,
+                    resource: None,
+                    details: Some(json!({ "reason": reason, "all_gone": all_gone })),
+                    retriable,
+                },
+            })
     }
 }
 

@@ -11,6 +11,8 @@ publish.workspace = true
 betterstudio-protocol = { path = "../sdk/protocol" }
 # How many tokens an answer costs, counted as skills count theirs (decision 0019 rule 8).
 betterstudio-skill-package = { path = "../toolkit/skill-package" }
+# Runs `check` in a program of its own, under its limits.
+betterstudio-toolkit = { path = "../toolkit" }
 # Reads the gzip around GitHub's source archives. Pure Rust (miniz_oxide). MIT OR Apache-2.0.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Reads a Luau script for `check`, without running it. Rust only, and it stops at deep nesting by

@@ -1228,27 +1228,77 @@ fn the_samples_have_only_the_mistakes_that_were_read() {
     let (place, _snapshot, db) = snapshot();
     let reference = Reader::default().open(&place).unwrap();
     assert!(reference.is_up_to_date(), "fetch it again first");
-    let (mut blocks, mut judged, mut unsure) = (0, 0, 0);
+    let (mut judged, mut unsure) = (0, 0);
     let mut counts: BTreeMap<(Verdict, Reason), u32> = BTreeMap::new();
-    for page in strings(&db, "SELECT text FROM record ORDER BY id") {
-        for block in luau_blocks(&page) {
-            let (findings, sure, not) = check(&reference, &block);
-            blocks += 1;
-            judged += sure;
-            unsure += not;
-            for finding in findings {
-                let key = (finding.verdict, finding.reason);
-                *counts.entry(key).or_default() += finding.times.unwrap_or(1);
+    let pages = strings(&db, "SELECT text FROM record ORDER BY id");
+    let mut blocks: Vec<String> = pages.iter().flat_map(|page| luau_blocks(page)).collect();
+    // What the reference says about an entry isn't in the text of its page.
+    let entries = "SELECT coalesce(summary, '') || char(10) || coalesce(description, '')
+        FROM symbol ORDER BY id";
+    for entry in strings(&db, entries) {
+        for block in luau_blocks(&entry) {
+            if !blocks.contains(&block) {
+                blocks.push(block);
             }
         }
     }
+    for block in &blocks {
+        let (findings, sure, not) = check(&reference, block);
+        judged += sure;
+        unsure += not;
+        for finding in findings {
+            let key = (finding.verdict, finding.reason);
+            *counts.entry(key).or_default() += finding.times.unwrap_or(1);
+        }
+    }
+    let blocks = blocks.len();
     println!("{blocks} blocks: {judged} uses judged, {unsure} not; {counts:?}");
     let mistakes: u32 = (counts.iter())
         .filter(|((verdict, _), _)| *verdict == Verdict::Mistake)
         .map(|(_, many)| many)
         .sum();
-    assert_eq!((blocks, mistakes), (1818, 79));
+    assert_eq!((blocks, mistakes), (2082, 86));
     assert!(judged * 10 > (judged + unsure) * 6, "most uses are judged");
+}
+
+/// 2F, check 3: what is offered instead of something outdated. A builder has read each of these.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn only_the_replacements_that_were_read_are_offered() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let outdated = "SELECT s.kind || ' ' || s.name FROM symbol s
+        JOIN engine_data t ON t.symbol = s.id AND t.field = 'tags'
+            AND t.value LIKE '%\"Deprecated\"%'
+        JOIN symbol e ON e.record = s.record AND e.position = 0
+        WHERE s.kind != 'math_operation' ORDER BY s.id";
+    let (mut asked, mut offered) = (0, 0);
+    for entry in strings(&db, outdated) {
+        let (kind, name) = entry.split_once(' ').unwrap();
+        let script = match (kind, name.split_once(['.', ':'])) {
+            ("class", _) => format!("Instance.new('{name}')"),
+            ("enum", _) => format!("print(Enum.{name})"),
+            ("function" | "constructor" | "constant", _) => format!("print({name})"),
+            (_, Some((of, member))) if name.contains(':') => {
+                format!("local it: {of} = ...\nit:{member}()")
+            }
+            (_, Some((of, member))) => format!("local it: {of} = ...\nprint(it.{member})"),
+            _ => continue,
+        };
+        // The type above it can be outdated too.
+        let line = script.lines().count() as u32;
+        let (findings, ..) = check(&reference, &script);
+        let mut findings = findings.into_iter();
+        let Some(finding) = findings.find(|f| f.verdict == Verdict::Outdated && f.line == line)
+        else {
+            continue;
+        };
+        asked += 1;
+        offered += u32::from(finding.right_name.is_some());
+    }
+    println!("{asked} outdated entries, {offered} with a name to use instead");
+    assert_eq!((asked, offered), (495, 207));
 }
 
 /// 2F, checks 1, 2 and 4: a name the reference has is never called a mistake where it belongs, and

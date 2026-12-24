@@ -1,12 +1,13 @@
 //! Reading a script: from its text to one flat list of the expressions in it, with every variable
 //! already found. What they are is for [`super::judge`] to say.
 //!
-//! **Hostile text can't take the daemon down.** The parser stops at 64 levels of nesting by
-//! itself. The one shape it reads without that limit is a long row of operators (`1+1+1…`), and
-//! giving that back would overflow the stack, so [`too_long`] refuses it before, at the length
-//! where Luau itself refuses it. It all runs on a thread with its own stack, and a panic there is
-//! an error here. Never ask the parser where an expression starts or ends, only a token: with
-//! backtick texts inside each other, each one doubles the time that takes.
+//! **Text that is made to break this mostly doesn't, but only a program of its own is safe from it**
+//! ([`super::check_apart`]). The parser stops at 64 levels of nesting by itself. The one shape it
+//! reads without that limit is a long row of operators (`1+1+1…`), and giving that back would
+//! overflow the stack, so [`too_long`] refuses it before, at the length where Luau itself refuses
+//! it. A panic of the parser is caught, and the script then counts as unread. Never ask the parser
+//! where an expression starts or ends, only a token: with backtick texts inside each other, each
+//! one doubles the time that takes.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -33,6 +34,15 @@ const STACK: usize = 64 << 20;
 const MOST_FACTS: usize = 16;
 /// How many places that can't be read are named.
 const MOST_UNREAD: usize = 5;
+/// The functions that call another one with the rest of what they are given: which argument that
+/// one is, and where its own begin.
+const PASS_ON: [(&str, &str, usize, usize); 5] = [
+    ("", "pcall", 0, 1),
+    ("", "xpcall", 0, 2),
+    ("task", "spawn", 0, 1),
+    ("task", "defer", 0, 1),
+    ("task", "delay", 1, 2),
+];
 
 /// Where an expression is in [`Script::nodes`]. What an expression is made of comes before it.
 pub(super) type NodeId = usize;
@@ -72,6 +82,8 @@ pub(super) enum Kind {
         var: VarId,
         /// What an `IsA` around it says it is.
         fact: Option<usize>,
+        /// Whether this is in another function than the variable's own, and so can run later.
+        elsewhere: bool,
     },
     Global,
     Member {
@@ -146,6 +158,12 @@ pub(super) struct Variable {
     pub annotation: Option<Type>,
     /// Whether it is given to `setmetatable`.
     pub has_metatable: bool,
+    /// Whether it gets another value after it was declared.
+    pub is_set_again: bool,
+    /// The same in another function than the one that declares it. Any call or wait can run that.
+    pub is_set_elsewhere: bool,
+    /// The function that declares it.
+    function: usize,
     /// The innermost fact about it, while reading.
     fact: Option<usize>,
 }
@@ -271,6 +289,8 @@ fn read_here(text: &str) -> Script {
         maybe_set,
         names: HashMap::new(),
         scope: Vec::new(),
+        functions: 0,
+        function: 0,
     };
     reader.block(parsed.ast().nodes());
     reader.script
@@ -403,6 +423,9 @@ struct Reader<'a> {
     names: HashMap<&'a str, Vec<VarId>>,
     /// The names of the current blocks, in the order they were declared.
     scope: Vec<&'a str>,
+    /// How many functions there were so far, and which this is in. The script itself is number 0.
+    functions: usize,
+    function: usize,
 }
 
 fn span(token: &TokenReference) -> Span {
@@ -432,12 +455,16 @@ impl<'a> Reader<'a> {
     fn declare_as(&mut self, name: &'a str, def: Def, annotation: Option<Type>) -> VarId {
         let var = self.script.vars.len();
         let mut defs = vec![def];
-        if self.maybe_set.contains(name) {
+        let maybe_set = self.maybe_set.contains(name);
+        if maybe_set {
             defs.push(Def::Unknown);
         }
         self.script.vars.push(Variable {
             defs,
             annotation,
+            is_set_again: maybe_set,
+            is_set_elsewhere: maybe_set,
+            function: self.function,
             ..Variable::default()
         });
         self.names.entry(name).or_default().push(var);
@@ -496,8 +523,11 @@ impl<'a> Reader<'a> {
     }
 
     fn assigned(&mut self, var: VarId, def: Def) {
-        self.script.vars[var].defs.push(def);
-        let mut fact = self.script.vars[var].fact;
+        let variable = &mut self.script.vars[var];
+        variable.defs.push(def);
+        variable.is_set_again = true;
+        variable.is_set_elsewhere |= variable.function != self.function;
+        let mut fact = variable.fact;
         while let Some(at) = fact {
             self.script.facts[at].spoiled = true;
             fact = self.script.facts[at].outer;
@@ -728,15 +758,22 @@ impl<'a> Reader<'a> {
     }
 
     fn is_set(&mut self, id: NodeId) {
-        let name = self.script.nodes[id].name.clone();
-        match &mut self.script.nodes[id].kind {
-            Kind::Member { usage, .. } => {
-                *usage = Use::Set;
-                let name = self.slice(name).to_string();
-                self.script.own_fields.insert(name);
-            }
-            Kind::Element { usage, .. } => *usage = Use::Set,
-            _ => {}
+        let name = match &self.script.nodes[id].kind {
+            Kind::Member { .. } => Some(self.script.nodes[id].name.clone()),
+            Kind::Element { key, .. } => match &self.script.nodes[*key].kind {
+                Kind::Text(text) => text.clone(),
+                _ => None,
+            },
+            _ => return,
+        };
+        if let Some(name) = name {
+            let name = self.slice(name).to_string();
+            self.script.own_fields.insert(name);
+        }
+        if let Kind::Member { usage, .. } | Kind::Element { usage, .. } =
+            &mut self.script.nodes[id].kind
+        {
+            *usage = Use::Set;
         }
     }
 
@@ -810,6 +847,8 @@ impl<'a> Reader<'a> {
             .collect();
         self.annotation(body.return_type());
         let types = types.into_iter().chain(std::iter::repeat(None));
+        self.functions += 1;
+        let around = std::mem::replace(&mut self.function, self.functions);
         self.scoped(|this| {
             for (at, (parameter, of)) in body.parameters().iter().zip(types).enumerate() {
                 let Parameter::Name(name) = parameter else {
@@ -826,6 +865,7 @@ impl<'a> Reader<'a> {
             }
             this.block(body.block());
         });
+        self.function = around;
     }
 
     // Expressions.
@@ -990,6 +1030,7 @@ impl<'a> Reader<'a> {
             Some(var) => Kind::Local {
                 var,
                 fact: self.script.vars[var].fact,
+                elsewhere: self.script.vars[var].function != self.function,
             },
             None => Kind::Global,
         };
@@ -1110,6 +1151,7 @@ impl<'a> Reader<'a> {
                     if asserts {
                         found.yes = first.yes;
                     }
+                    self.passes_on(id, &args, start);
                     id = self.push(Kind::Call { callee: id, args }, 0..0, start);
                 }
                 Suffix::Call(Call::MethodCall(call)) => {
@@ -1132,6 +1174,13 @@ impl<'a> Reader<'a> {
                         found.yes.push((var, class.clone()));
                     }
                     id = self.push(Kind::Call { callee, args }, 0..0, start);
+                }
+                // `f<<Widget>>(…)`
+                Suffix::TypeInstantiation(types) => {
+                    for of in types.types() {
+                        self.type_info(of);
+                    }
+                    continue;
                 }
                 _ => continue,
             }
@@ -1167,6 +1216,38 @@ impl<'a> Reader<'a> {
             FunctionArgs::TableConstructor(table) => (vec![self.table(table)], Facts::default()),
             _ => (Vec::new(), Facts::default()),
         }
+    }
+
+    /// Adds the call that `pcall(f, …)` and its like make.
+    fn passes_on(&mut self, callee: NodeId, args: &[NodeId], start: usize) {
+        let nodes = &self.script.nodes;
+        let library = match nodes[callee].kind {
+            Kind::Global => "",
+            Kind::Member { on, sign: '.', .. } if self.is_global(on, "task") => "task",
+            _ => return,
+        };
+        let name = self.slice(nodes[callee].name.clone());
+        let known = (PASS_ON.iter()).find(|known| (known.0, known.1) == (library, name));
+        let Some((_, _, function, first)) = known else {
+            return;
+        };
+        let Some(&function) = args.get(*function) else {
+            return;
+        };
+        match &mut self.script.nodes[function].kind {
+            Kind::Member { usage, .. } | Kind::Element { usage, .. } => *usage = Use::Called,
+            Kind::Global | Kind::Local { .. } => {}
+            _ => return,
+        }
+        let args = args.get(*first..).unwrap_or_default().to_vec();
+        self.push(
+            Kind::Call {
+                callee: function,
+                args,
+            },
+            0..0,
+            start,
+        );
     }
 
     /// Remembers that a variable is given to `setmetatable`.

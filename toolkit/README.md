@@ -25,7 +25,7 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has a few words for each tool and what it needs, and says once for all of them how long they may take, that they change nothing and that none costs money. **Add a new tool's few words to `WORDS` in `sdk/cli/src/mcp/tools.rs`.** Without them it gets the first sentence of its `description`, so make that say what the tool is for. A tool that costs money needs a person's approval, and is in no family until there is a way to ask for it. The text also says that the tools that need Studio empty its Redo: a test fails when that stops being true. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has a few words for each tool and what it needs, and says once for all of them how long they may take, that they change nothing and that none costs money. **Add a new tool's few words to `WORDS` in `sdk/cli/src/mcp/tools.rs`.** Without them it gets the first sentence of its `description`, so make that say what the tool is for. A tool that costs money needs a person's approval, and is in no family until there is a way to ask for it. The text also says that the tools that need Studio empty its Redo: a test fails when that stops being true. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only. `knowledge.check` is in `knowledge`, with everything else about Roblox's API.
 
 ## The tools
 
@@ -198,7 +198,7 @@ It is in the operation's descriptor (`sdk/schemas/operation-descriptor.schema.js
 | `input_schema`, `output_schema` | What it takes and returns |
 | `side_effects`, `required_access` | `read_only` and `read_only` access, or `changes_project` and `read_write` for one that changes something (`asset.import`) |
 | `tool.needs` | What has to be there, such as `studio`: a name and what it is for |
-| `tool.changes` | What a run can leave behind: a name and what it means. Every tool has `saved_answers` |
+| `tool.changes` | What a run can leave behind: a name and what it means. Every tool has `saved_answers`, but for `knowledge.check`, which keeps nothing |
 | `tool.limits` | `time_seconds`, `file_bytes` (the largest file it reads, if it reads any), `answer_bytes` |
 | `deadline_seconds` | The time limit plus 5 s, in which its programs are stopped |
 

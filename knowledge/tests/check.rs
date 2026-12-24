@@ -17,7 +17,8 @@ use tempfile::TempDir;
 const THING: &str = "\
 name: Thing
 type: class
-inherits: []
+inherits:
+  - Base
 tags: []
 properties:
   - name: Thing.Label
@@ -26,11 +27,10 @@ properties:
   - name: Thing.Holder
     type: Thing
     tags: []
-methods:
-  - name: Thing:IsA
-    parameters: []
-    returns: []
+  - name: Thing.Shared
+    type: SharedTable
     tags: []
+methods:
   - name: Thing:Discard
     parameters: []
     returns: []
@@ -51,6 +51,19 @@ methods:
         type: string
     returns:
       - type: Thing?
+    tags: []
+";
+
+/// Above everything that can have children, without having any itself.
+const BASE: &str = "\
+name: Base
+type: class
+inherits: []
+tags: []
+methods:
+  - name: Base:IsA
+    parameters: []
+    returns: []
     tags: []
 ";
 
@@ -122,6 +135,56 @@ methods:
     parameters: []
     returns: []
     tags: []
+";
+
+/// Outdated, each with another message about what to use instead.
+const OLD: &str = "\
+name: OldGadget
+type: class
+inherits:
+  - Thing
+tags:
+  - Deprecated
+deprecation_message: |
+  This class is an `Class.OldGadget` as it was before the `Class.Gadget`. Use `Class.Gadget`
+  for new work, and set its `Class.Gadget.Speed`.
+properties:
+  - name: OldGadget.Rate
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      It holds what `Class.Rocket.Fuel` needs.
+  - name: OldGadget.Pull
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      Use `Class.Gadget:Spin()` instead.
+  - name: OldGadget.Push
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      Use `Class.OldGadget.Pull` instead.
+  - name: OldGadget.Turn
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      Use `Class.Gadget.Speed` or `Class.Rocket.Fuel` instead.
+  - name: OldGadget.Lift
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      Use `ring()` instead.
+  - name: OldGadget.Name
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      This was superseded by `Label`, which is the same.
 ";
 
 /// Gives out services: BetterStudio knows the class by this name.
@@ -212,6 +275,48 @@ methods:
     tags: []
 ";
 
+/// Its keys are what a script puts in, as a table's are.
+const SHARED: &str = "\
+name: SharedTable
+type: datatype
+tags: []
+constructors:
+  - name: SharedTable.new
+    parameters: []
+    tags: []
+functions:
+  - name: SharedTable.size
+    parameters: []
+    returns: []
+    tags: []
+";
+
+const TASK: &str = "\
+name: task
+type: library
+tags: []
+functions:
+  - name: task.spawn
+    parameters: []
+    returns: []
+    tags: []
+  - name: task.delay
+    parameters: []
+    returns: []
+    tags: []
+";
+
+const TABLE: &str = "\
+name: table
+type: library
+tags: []
+functions:
+  - name: table.insert
+    parameters: []
+    returns: []
+    tags: []
+";
+
 const ENUM_ITEM: &str = "\
 name: EnumItem
 type: datatype
@@ -268,6 +373,15 @@ functions:
     parameters: []
     returns: []
     tags: []
+  - name: pcall
+    parameters: []
+    returns: []
+    tags: []
+  - name: typeof
+    parameters: []
+    returns:
+      - type: string
+    tags: []
 ";
 
 struct Shop {
@@ -280,7 +394,9 @@ impl Shop {
     fn new() -> Self {
         let mut world = World::new();
         for (path, text) in [
+            ("classes/Base", BASE),
             ("classes/Thing", THING),
+            ("classes/OldGadget", OLD),
             ("classes/Gadget", GADGET),
             ("classes/Rocket", ROCKET),
             ("classes/Kettle", KETTLE),
@@ -290,6 +406,9 @@ impl Shop {
             ("datatypes/Thing", MAKES_THINGS),
             ("datatypes/RBXScriptSignal", SIGNAL),
             ("datatypes/EnumItem", ENUM_ITEM),
+            ("datatypes/SharedTable", SHARED),
+            ("libraries/task", TASK),
+            ("libraries/table", TABLE),
             ("libraries/bench", BENCH),
             ("libraries/string", STRING),
             ("globals/YardGlobals", GLOBALS),
@@ -626,7 +745,7 @@ fn what_the_text_cannot_settle_is_unsure() {
         ),
         (
             "local a, b = pcall(print) b:Explode()",
-            &["1:14 not_set_here pcall", "1:29 unknown_type b:Explode"],
+            &["1:29 unknown_type b:Explode"],
         ),
         // Names that are the script's own.
         (
@@ -712,6 +831,123 @@ fn a_fact_ends_with_its_block() {
             &["1:66 maybe_subclass g:Launch"],
         ),
     ]);
+}
+
+/// A variable that can be set again before the use isn't what an `IsA` said it was.
+#[test]
+fn a_fact_does_not_outlive_its_variable() {
+    let shop = Shop::new();
+    shop.finds(&[
+        (
+            "local g: Thing = yard.Best local function f() g = print() end \
+             if g:IsA('Rocket') then f() g:Boil() end",
+            &["1:93 maybe_subclass g:Boil"],
+        ),
+        (
+            "local g: Thing = yard.Best if g:IsA('Rocket') then \
+             task.spawn(function() g:Boil() end) end g = Thing.new('Kettle')",
+            &["1:76 maybe_subclass g:Boil"],
+        ),
+        // Nothing sets this one again, so the fact holds wherever it is used.
+        (
+            "local g: Thing = yard.Best if g:IsA('Rocket') then \
+             task.spawn(function() g:Boil() end) end",
+            &["1:76 misplaced g:Boil"],
+        ),
+    ]);
+}
+
+/// Review of pull request 88: right code that was called a mistake.
+#[test]
+fn what_a_script_makes_its_own_is_not_a_mistake() {
+    let shop = Shop::new();
+    shop.finds(&[
+        ("local s = SharedTable.new() s.Wins = 1 print(s.Wins, yard.Shared.Wins)", &[]),
+        ("print(SharedTable.siez)", &["1:19 made_up SharedTable.siez"]),
+        // Lists that hold something else than what Roblox put in.
+        ("local all = yard:ListParts() all[1] = {} print(all[1].Wins)", &["1:55 unknown_type all[1].Wins"]),
+        ("local all = yard:ListParts() table.insert(all, {}) for _, a in all do print(a.Wins) end", &["1:79 unknown_type a.Wins"]),
+        ("local all = yard:ListParts() Fill(all) print(all[1].Wins)", &["1:30 not_set_here Fill", "1:53 unknown_type all[1].Wins"]),
+        ("local all = yard:ListParts() for _, a in all do print(a.Wins) all[2] = {} end", &["1:57 unknown_type a.Wins"]),
+        ("local all = yard:ListParts() print(#all, all[1].Label) all[1]:Explode()", &["1:63 made_up all[1]:Explode"]),
+        // A minus sign can give anything.
+        ("local a = -b a:Explode()", &["1:12 not_set_here b", "1:16 unknown_type a:Explode"]),
+        ("local function f(a) local b = -a b.Wins = 1 end", &["1:36 unknown_type b.Wins"]),
+        // A type says less than the object it is taken from.
+        ("local a: typeof(Thing.new('Gadget')) = yard.Best a:Launch()", &["1:52 maybe_subclass a:Launch"]),
+        ("local a: typeof('Gadgit') = 'Kettle' Thing.new(a)", &["1:48 built_name Thing.new(a)"]),
+        // What is above everything in the tree can be anything in it, with children.
+        ("local function f(o: Base) print(o.Shed, o.Label) o:Discard() end", &["1:35 maybe_child o.Shed", "1:43 maybe_subclass o.Label", "1:52 maybe_subclass o:Discard"]),
+    ]);
+}
+
+/// Review of pull request 88: wrong uses that went by in silence.
+#[test]
+fn what_the_text_settles_is_told() {
+    let shop = Shop::new();
+    shop.finds(&[
+        // A dot instead of a colon, with another object first.
+        ("local a = Thing.new('Kettle') yard.Best.Spin(a)", &["1:41 wrong_sign yard.Best.Spin"]),
+        ("yard.Best.Spin(yard.Best) yard.Best.Discard(yard)", &[]),
+        // Through what calls a function for the script.
+        ("pcall(Thing.new, 'Gadgit')", &["1:18 made_up Thing.new, 'Gadgit'"]),
+        ("pcall(yard.Fetch, yard, 'Ketle')", &["1:25 made_up yard.Fetch, yard, 'Ketle'"]),
+        ("xpcall(Thing.new, print, 'Gadgit')", &["1:26 made_up Thing.new, print, 'Gadgit'", "1:1 not_set_here xpcall"]),
+        ("task.spawn(Thing.new, 'Gadgit') task.delay(1, Thing.new, 'Gadgit')", &["1:23 made_up Thing.new, 'Gadgit'"]),
+        ("pcall(Thing.new, 'Gadget') pcall(yard.Fetch, yard, 'Kettle') pcall(yard.Best.Spin, yard.Best)", &[]),
+        // A list has no members.
+        ("print(yard:ListParts().Label)", &["1:24 on_a_list yard:ListParts().Label"]),
+        ("yard:ListParts():Discard()", &["1:18 on_a_list yard:ListParts():Discard"]),
+        ("local all = yard:ListParts() all.Wins = 1 print(all.Wins, all.Label)", &["1:63 on_a_list all.Label", "1:34 unknown_type all.Wins"]),
+        ("local all: {Gadget} = {} print(all.Label)", &["1:36 unknown_type all.Label"]),
+        // Another environment can have another `yard`, but a function stays outdated.
+        ("getfenv() ding() yard:Explode()", &["1:11 deprecated ding", "1:23 unknown_type yard:Explode"]),
+        // Both are told, and once.
+        ("yard.Shed.Tuched:Conect(print)", &["1:18 made_up yard.Shed.Tuched:Conect", "1:11 maybe_child yard.Shed.Tuched"]),
+        ("yard.Best.Turnd:Conect(print)", &["1:17 made_up yard.Best.Turnd:Conect", "1:11 maybe_child yard.Best.Turnd"]),
+        ("ding<<Gadgit>>(1)", &["1:7 made_up Gadgit", "1:1 deprecated ding"]),
+    ]);
+}
+
+/// A name that is only somewhere else can be missing here because the reference has a gap.
+#[test]
+fn a_gap_in_the_reference_is_always_allowed_for() {
+    let shop = Shop::new();
+    let says = |script: &str| shop.check(script).says;
+    let gap = "The reference can be incomplete";
+    assert!(says("yard:Explode()").contains(gap));
+    assert!(says("local a: Spin").contains(gap));
+    assert!(!says("yard.Discard()").contains(gap));
+}
+
+/// A name to use instead comes only from what Roblox says to use.
+#[test]
+fn the_right_name_is_one_that_replaces() {
+    let shop = Shop::new();
+    let right = |script: &str| {
+        let checked = shop.check(script);
+        let mut found = checked.findings.iter();
+        let found = found.find(|found| found.line == 2).unwrap();
+        assert_eq!(found.verdict, Verdict::Outdated, "{script}: {found:?}");
+        assert!(found.roblox_says.is_some(), "{script}");
+        found.right_name.clone()
+    };
+    let old = |member: &str| {
+        right(&format!(
+            "local function f(a: OldGadget)\nprint(a.{member}) end"
+        ))
+    };
+    // Not the class itself, nor a property for a class.
+    assert_eq!(right("\nThing.new('OldGadget')").as_deref(), Some("Gadget"));
+    let class = shop.check("Thing.new('OldGadget')").findings.remove(0);
+    assert_eq!(class.written, "Thing.new('OldGadget')");
+    assert_eq!(old("Rate"), None, "only named");
+    assert_eq!(old("Pull"), None, "a method for a property");
+    assert_eq!(old("Push"), None, "outdated itself");
+    assert_eq!(old("Turn"), None, "one of two");
+    assert_eq!(old("Lift"), None, "a name of something else");
+    assert_eq!(old("Name").as_deref(), Some("Thing.Label"));
+    assert_eq!(right("\nding()").as_deref(), Some("bench.ring"));
 }
 
 /// The name is there, so nothing says that it isn't.
@@ -840,6 +1076,24 @@ fn a_script_that_cannot_be_read_is_never_clean() {
     }
 }
 
+/// The line above can go on where the script can't be read any more, so it isn't certain either.
+#[test]
+fn a_line_that_goes_on_in_a_broken_one_is_not_judged() {
+    let shop = Shop::new();
+    for script in [
+        "yard:Explode()\nyard.Weather\n(1 = 2)",
+        "yard:Explode()\nyard.Weather\n  {1 = = 2}",
+        "yard:Explode()\nlocal a = yard.Weather\n.Label:shout() = = 2",
+    ] {
+        let checked = shop.check(script);
+        assert_eq!(checked.unread.len(), 1, "{script}");
+        let written: Vec<&str> = (checked.findings.iter())
+            .map(|found| &*found.written)
+            .collect();
+        assert_eq!(written, ["yard:Explode"], "{script}");
+    }
+}
+
 /// The answer's size, its order, and the rest of it.
 #[test]
 fn a_long_answer_comes_in_parts_with_mistakes_first() {
@@ -910,6 +1164,13 @@ fn without_engine_data_members_of_objects_are_unsure() {
         ),
         ("bench.rnig()", &["1:7 made_up bench.rnig"]),
         ("ding()", &[]),
+        (
+            "Thing.new('Gadget'):Explode() Thing.new('Gadget'):Go()",
+            &[
+                "1:21 inheritance_unknown Thing.new('Gadget'):Explode",
+                "1:51 inheritance_unknown Thing.new('Gadget'):Go",
+            ],
+        ),
     ]);
     let checked = shop.check("ding()");
     assert!(!checked.snapshot.missing.is_empty());
@@ -1016,6 +1277,26 @@ fn hostile_scripts_are_answered_in_time() {
         ("lines", full("\n")),
         ("faults", full("x x\n")),
         ("attributes", full("@[")),
+        // The parser panics on these.
+        ("a fault of the parser", "local a = 1 @!".into()),
+        ("another", "local n = 1 n<<t~".into()),
+        // Review of pull request 88: these took all the memory or 40 s.
+        (
+            "lists of lists",
+            "local a = 1\n".to_string() + &"local a: {typeof(a)} = a\n".repeat(40_000),
+        ),
+        (
+            "one long name, often",
+            (format!("local a = yard a.{}.b()", "x".repeat(500_000))) + &" a.c.d()".repeat(60_000),
+        ),
+        (
+            "a long way to a member",
+            format!("local a = yard{}", ".Shed".repeat(200_000)),
+        ),
+        (
+            "globals",
+            (0..50_000).map(|n| format!("Spon{n} = 1 ")).collect(),
+        ),
     ];
     // A debug build is many times slower than the one people use.
     let most = Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 5 });
@@ -1028,6 +1309,10 @@ fn hostile_scripts_are_answered_in_time() {
         assert!(took < most, "{what}: {took:?}");
         let text = serde_json::to_string_pretty(&checked).unwrap();
         assert!(tokens::count(&text) <= MOST_TOKENS, "{what}");
+        // What would break the parser is never given to it, or caught.
+        if ["a sum", "a fault of the parser", "another"].contains(&what) {
+            assert_eq!(checked.unread.len(), 1, "{what}");
+        }
     }
     let refused = shop
         .reader

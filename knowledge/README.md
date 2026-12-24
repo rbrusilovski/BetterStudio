@@ -85,9 +85,10 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 |---|---|---|
 | `mistake` | `made_up` | Roblox's reference for this build has the name nowhere. That is no proof that Studio lacks it: a new or beta API can be missing there. |
 | | `misplaced` | The reference has the name, as anything at all, but not there. `says` tells where. |
-| | `wrong_sign` | A method called with `.` and without what it is called on, or a function called with `:`. |
+| | `wrong_sign` | A method called with `.`, where what it is called on is missing or is an object of another class, or a function called with `:`. |
 | | `not_a_method` | `:` calls it, and it is a property, an event or the like. |
 | | `not_a_service` | A class that isn't a service, asked for as one. |
+| | `on_a_list` | A member asked of a list that Roblox gives, not of something in that list. |
 | `outdated` | `deprecated` | It has Roblox's `Deprecated` tag. A message alone doesn't count. Roblox's own message, when there is one, is in `roblox_says`. |
 | `unsure` | `unknown_type` | The text doesn't say what this is a member of. |
 | | `maybe_child` | No member has this name, but a child of the object can have it. |
@@ -100,15 +101,27 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 
 - **`unsure` isn't a fault.** It says that nobody can tell from the text. Don't change a script for that alone.
 - **No mistake found doesn't mean that the script is right.** Every answer says how many uses were judged and how many weren't (`judged`, `not_judged`), and `not_checked` lists what this never looks at: what is there at run time, arguments, who may use a name and where, `require`, and the script's logic.
-- **A script it can't read in full is never called clean.** `unread` has the line, and only what stands before it was checked. Luau's own parser isn't used, so a very new piece of syntax can end up here. So does code nested more than 64 deep.
+- **A script it can't read in full is never called clean.** `unread` has the line, and only what stands before it was checked. Luau's own parser isn't used, so a very new piece of syntax can end up here. So do code nested more than 64 deep and more than about 70 texts joined with `..` in a row. If the line above the broken one can go on in it, it isn't judged either.
 - **The same finding on other lines is there once**, with `times` and `also_on` (20 lines at most). Mistakes come first. An answer has at most 6,000 tokens, and `more` has the `from` that gets the rest.
-- **`right_name` is only there when the reference itself gives it.** `close_names` are only spelled alike.
+- **`right_name` is only there when the reference itself gives it.** For something outdated, that is the one name Roblox's message says to use, if it is the same kind of thing and not outdated too. `close_names` are only spelled alike.
 - **Without engine data** nothing is called outdated, and members of an object that its own page doesn't have are `unsure`.
-- **What it misses:** old spellings that Studio still takes and the reference leaves out, such as methods in lower case, are called `made_up`. A misspelled member of the script's own tables is nobody's API, so nothing is said about it.
+- **What the script does itself counts for more than a type.** Keys of a `SharedTable`, lists the script writes into or gives to a function nobody knows, and variables that are set again after an `IsA` make the rest `unsure`. Through `pcall`, `xpcall` and `task.spawn`, `defer` and `delay`, a call is judged as if the script made it itself. A script with `getfenv` or `setfenv` can have another `game`, so there only global functions are judged.
+- **What it gets wrong:** old spellings that Studio still takes and the reference leaves out are called `made_up`: methods in lower case such as `:connect`, and old names of properties and enum items. A misspelled member of the script's own tables is nobody's API, so nothing is said about it.
 
-On the 1,818 Luau samples in the accepted sources, 64% of the uses can be judged. The 79 mistakes it finds there were all read. Each is right by the pinned reference, which doesn't have these there: beta APIs, one renamed enum item, one property, and types that the sample uses without declaring them.
+On the 2,082 Luau samples in the accepted sources, those in the reference's own descriptions included, 65% of the uses can be judged. The 86 mistakes it finds there were all read. Each is right by the pinned reference, which doesn't have these there: beta APIs, one renamed enum item, a few properties and events, and types that the sample uses without declaring them.
 
-Reading the text is a library's work ([full_moon](https://github.com/Kampfkarren/full-moon), MPL-2.0). Broken text can make it give up with a panic. It runs on a thread of its own, where that is caught and the script is called unread, and nesting is limited so that the stack can't run out. So a script can't stop the daemon.
+**A script can't stop the daemon or keep it busy.** One can be made to need all the time, memory or stack there is, in the parser and in the judging. So the daemon and the command line never look at a script themselves. They start their own program again, only for that ([`src/check/apart.rs`](src/check/apart.rs)), and end it at a limit or a cancel. In new code, call `check::check_apart` too. When it doesn't finish, there is no answer, never a part of one:
+
+| Limit | What the operation says |
+|---|---|
+| 4 s | `timeout`, `time_limit` |
+| 1 GB of memory. An ordinary script takes less than a tenth of it | `invalid_request`, `too_much_memory` |
+| Too much memory together with the other tools that run | `internal`, `tools_use_too_much_memory`, `retriable` |
+| 64 MB of stack, or anything else that breaks it | `internal`, `checker_failed` |
+
+A script of 1 MB that is made to be slow took at most 2.1 s and 660 MB in 47 kinds tried on Linux, an ordinary one 0.2 s.
+
+Reading the text is a library's work ([full_moon](https://github.com/Kampfkarren/full-moon), MPL-2.0). Broken text can make it give up with a panic. That is caught in the same program, and the script is called unread.
 
 ## Before you commit or publish
 

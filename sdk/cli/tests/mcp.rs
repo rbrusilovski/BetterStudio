@@ -1267,14 +1267,22 @@ fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
     daemon.stop();
 }
 
-/// Scripts made to hang or crash a parser are answered or refused, a client can cancel one and go
-/// on, and the daemon lives (roadmap 2F, check 11). `knowledge/tests/check.rs` has more of them.
+/// Scripts made to hang or crash the checker are answered or refused within 5 s, a cancel stops one
+/// while it is checked, and the daemon lives (roadmap 2F, check 11). `knowledge/tests/check.rs` has
+/// more of them.
 #[test]
 fn hostile_scripts_leave_the_daemon_answering_and_can_be_cancelled() {
     let mut env = Env::new();
     let place = Place::at(env.base().join("knowledge")).unwrap();
     World::new().fetch(&place).unwrap();
     env.set("BETTERSTUDIO_KNOWLEDGE_DIR", place.root());
+    // Where the daemon puts a script for the program that checks it.
+    let temp = env.base().join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        env.set(name, &temp);
+    }
+    let being_checked = || std::fs::read_dir(&temp).unwrap().count();
     let project = project(AccessLevel::ReadOnly);
     let folder = project.path();
     let megabyte = 1 << 20;
@@ -1293,7 +1301,20 @@ fn hostile_scripts_leave_the_daemon_answering_and_can_be_cancelled() {
     let mut mcp = RawMcp::start(&env, folder);
     let check = |input| json!({ "name": "knowledge", "arguments": { "operation": "knowledge.check", "input": input } });
     let mut id = 0;
+    // Review of pull request 88: the first two ended the daemon, the third took 40 s.
+    let lists = |open: &str, close: &str, times| {
+        let one = format!("local a: {open}typeof(a){close} = a\n");
+        format!("local a = 1\n{}", one.repeat(times))
+    };
+    let long_way = format!("local x = ...\nx{}", ".b[1]".repeat(200_000));
     for (input, status) in [
+        (json!({ "text": lists("{", "}", 20_000) }), "succeeded"),
+        (
+            json!({ "text": lists(&"{".repeat(60), &"}".repeat(60), 600) }),
+            "succeeded",
+        ),
+        (json!({ "text": long_way }), "succeeded"),
+        (json!({ "text": "local a = 1 @!" }), "succeeded"),
         (json!({ "text": deep("(", ")") }), "succeeded"),
         (json!({ "text": deep("{", "}") }), "succeeded"),
         (json!({ "text": deep("`{", "}`") }), "succeeded"),
@@ -1306,19 +1327,37 @@ fn hostile_scripts_leave_the_daemon_answering_and_can_be_cancelled() {
         let start = Instant::now();
         mcp.request(id, "tools/call", check(input));
         let answer = mcp.next();
-        // A debug build is many times slower than the one people use.
-        let most = Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 5 });
-        assert!(start.elapsed() < most, "{id}: {:?}", start.elapsed());
+        // More than the 5 s it is held to, for a computer that runs many tests at once.
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(8), "{id}: {took:?}");
         assert_eq!(answer["id"], id, "{answer}");
         let given = &answer["result"]["structuredContent"];
-        assert_eq!(given["status"], status, "{id}: {given}");
+        // A debug build is many times slower than the one people use, and says so when it isn't done.
+        let late = given["errors"][0]["details"]["reason"] == "time_limit";
+        if !(cfg!(debug_assertions) && late) {
+            assert_eq!(given["status"], status, "{id}: {given}");
+        }
+        println!("{id}: {took:?}, {}", given["status"]);
     }
+    assert_eq!(being_checked(), 0);
     let slow = "widget:Assemble() ".repeat(megabyte / 18);
     mcp.request(100, "tools/call", check(json!({ "text": slow })));
+    let asked = Instant::now();
+    while being_checked() == 0 {
+        assert!(asked.elapsed() < Duration::from_secs(8), "it never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let cancelled = Instant::now();
     mcp.notify(
         "notifications/cancelled",
         json!({ "requestId": 100, "reason": "not needed any more" }),
     );
+    while being_checked() > 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("stopped after {:?}", cancelled.elapsed());
+    // By itself it would go on until its limit in a debug build.
+    assert!(cancelled.elapsed() < Duration::from_secs(2));
     let text = "local widget: Widgit = make()";
     mcp.request(101, "tools/call", check(json!({ "text": text })));
     let answer = mcp.next();

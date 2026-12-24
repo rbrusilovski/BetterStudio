@@ -3,10 +3,13 @@
 //!
 //! - `script` reads the text, `judge` says what each name is, by asking the lookup.
 //! - [`Reference::check`] puts the answer together, in at most [`MOST_TOKENS`].
+//! - [`check_apart`] does all of that in a program of its own, with limits. **Use this one for a
+//!   script that anybody else wrote:** the others can take all the time, memory and stack there is.
 //!
 //! **What a script says is data.** Its own words are only in `written`. Sentences in an answer hold
 //! names from the reference, never the script's.
 
+mod apart;
 mod judge;
 mod script;
 
@@ -26,6 +29,7 @@ use crate::lookup::{
 };
 use crate::place::Place;
 use crate::store::{damaged, unreadable};
+pub use apart::{Failed, MOST_SECONDS, check as check_apart, check_if_asked};
 use judge::{About, Found};
 use script::{Script, Span};
 
@@ -89,7 +93,9 @@ fn too_long() -> Refused {
 }
 
 /// What a finding means for the script.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// It goes against Roblox's reference for this build.
@@ -101,7 +107,9 @@ pub enum Verdict {
 }
 
 /// Why, in one word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     /// Mistake: the reference has this name nowhere.
@@ -114,6 +122,8 @@ pub enum Reason {
     NotAMethod,
     /// Mistake: a class that isn't a service, asked for as one.
     NotAService,
+    /// Mistake: a member of a list that Roblox gives, not of something in that list.
+    OnAList,
     /// Outdated: it has Roblox's `Deprecated` tag.
     Deprecated,
     /// Unsure: the text doesn't say what this is a member of.
@@ -144,7 +154,8 @@ impl Reason {
             | Self::Misplaced
             | Self::WrongSign
             | Self::NotAMethod
-            | Self::NotAService => Verdict::Mistake,
+            | Self::NotAService
+            | Self::OnAList => Verdict::Mistake,
             Self::Deprecated => Verdict::Outdated,
             Self::UnknownType
             | Self::MaybeChild
@@ -163,7 +174,7 @@ impl Reason {
 }
 
 /// What a check says about one script.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Checked {
     /// The snapshot it is from.
     pub snapshot: SnapshotUsed,
@@ -175,7 +186,7 @@ pub struct Checked {
     pub not_judged: u32,
     /// Where the script couldn't be read. Then only what is before the first of these was looked
     /// at.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<Unread>,
     /// Mistakes first, then what is outdated, then what can't be judged.
     pub findings: Vec<Finding>,
@@ -189,7 +200,7 @@ pub struct Checked {
 }
 
 /// A place in the script that couldn't be read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Unread {
     /// Its line, from 1.
     pub line: u32,
@@ -198,7 +209,7 @@ pub struct Unread {
 }
 
 /// The rest of the findings: check the same script again with this `from`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct More {
     /// The first finding that isn't shown.
     pub from: u32,
@@ -207,7 +218,7 @@ pub struct More {
 }
 
 /// One thing about the script. The same one on other lines isn't repeated.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Finding {
     /// What it means for the script.
     pub verdict: Verdict,
@@ -225,7 +236,7 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_name: Option<String>,
     /// Names that are only spelled alike.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub close_names: Vec<String>,
     /// Roblox's message about what is deprecated.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -237,7 +248,7 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub times: Option<u32>,
     /// The other lines it is on, 20 at most.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_on: Vec<u32>,
 }
 
@@ -297,12 +308,12 @@ impl Reference {
         let mut all = judged.found;
         all.sort_by_key(|found| (found.at, found.reason));
         let mut groups: Vec<Group> = Vec::new();
-        let mut known: HashMap<(Reason, About, &str), usize> = HashMap::new();
+        let mut known = HashMap::new();
         for found in all {
             let line = lines.line(found.at);
             let itself = match found.about {
-                About::Itself => &text[found.written.clone()],
-                _ => "",
+                About::Itself => ends(&text[found.written.clone()]),
+                _ => ("", "", 0),
             };
             let key = (found.reason, found.about.clone(), itself);
             let group = *known.entry(key).or_insert_with(|| {
@@ -439,7 +450,13 @@ impl Reference {
             1 => says.push_str(" 1 other couldn't be judged from the text."),
             many => says.push_str(&format!(" {many} others couldn't be judged from the text.")),
         }
-        if (groups.iter()).any(|group| group.first.reason == Reason::MadeUp) {
+        let is_missing = |group: &Group| match (group.first.reason, &group.first.about) {
+            (Reason::MadeUp, _) => true,
+            // Only something else has the name, so this can be a gap in the reference too.
+            (Reason::Misplaced, About::Missing { on, .. }) => on.is_none(),
+            _ => false,
+        };
+        if groups.iter().any(is_missing) {
             says.push_str(
                 " The reference can be incomplete, so a name that isn't in it is no proof that \
                  Studio lacks it.",
@@ -480,17 +497,22 @@ impl Reference {
                         "The name is put together while the script runs, so the text doesn't have \
                          it."
                     }
+                    Reason::OnAList => {
+                        told.link = Some(whole.into());
+                        "By Roblox's reference this is a member of a list, and a list has none. Take \
+                         what is in the list first, by its number or in a loop."
+                    }
                     _ => "The text doesn't say what this is a member of.",
                 }
                 .into();
             }
-            About::Type(class) => {
+            About::Type { of, .. } => {
                 told.says = format!(
                     "`{}` itself has no such member, and this snapshot can't tell what it \
                      inherits.",
-                    names.get(*class).name
+                    names.get(*of).name
                 );
-                told.link = Some(self.link(*class)?);
+                told.link = Some(self.link(*of)?);
             }
             About::Entry(at) => self.tell_entry(found.reason, *at, &mut told)?,
             About::Missing { on, asked } => {
@@ -513,10 +535,10 @@ impl Reference {
         told.says = match reason {
             Reason::Deprecated => {
                 told.roblox_says = self.message(at)?;
-                told.right_name = told
-                    .roblox_says
-                    .as_deref()
-                    .and_then(|message| self.only_name_in(message, at));
+                if let Some(message) = &told.roblox_says {
+                    let instead = self.replacement_in(message, at)?;
+                    told.right_name = instead.map(|at| names.ask(at));
+                }
                 told.roblox_says = told
                     .roblox_says
                     .take()
@@ -674,22 +696,61 @@ impl Reference {
         Ok((!message.is_empty()).then(|| message.to_string()))
     }
 
-    /// The one other name that Roblox's message has in code, such as `Class.Widget:Turn()`.
-    fn only_name_in(&self, message: &str, instead_of: At) -> Option<String> {
+    /// The one name in Roblox's message that can take the place of this entry: of the same kind, not
+    /// outdated itself, in a sentence that says to use it, and no more than one. The message can also
+    /// name the entry's own class, or something it only works with.
+    fn replacement_in(&self, message: &str, instead_of: At) -> Result<Option<At>> {
+        let names: &Names = &self.names;
+        let owner = names.get(instead_of).owner;
+        let kind = |at: At| match names.get(at).kind.as_str() {
+            "method" => "function",
+            kind => kind,
+        };
         let mut found: Vec<At> = Vec::new();
-        for code in message.split('`').skip(1).step_by(2) {
+        let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (before, code, after) in in_code(&message) {
             let name = code.split('|').next().unwrap_or(code);
-            for hit in self.names.resolve(name).hits {
-                if hit.at != instead_of && !found.contains(&hit.at) {
-                    found.push(hit.at);
+            if !says_to_use(before, after) {
+                continue;
+            }
+            // In the text about a member, `TurnSpeed` alone is on the same type, or a parameter.
+            let hits = match name.contains(['.', ':']) || owner == instead_of {
+                true => names.resolve(name).hits,
+                false => names.member(owner, '.', name.trim_end_matches("()")),
+            };
+            for at in hits.into_iter().map(|hit| hit.at) {
+                let fits = at != instead_of && kind(at) == kind(instead_of);
+                if fits && !found.contains(&at) && !judge::is_deprecated(&self.snapshot, names, at)?
+                {
+                    found.push(at);
                 }
             }
         }
-        match found[..] {
-            [one] => Some(self.names.ask(one)),
+        Ok(match found[..] {
+            [one] => Some(one),
             _ => None,
-        }
+        })
     }
+}
+
+/// Each piece of code in `text`, with what stands before and after it.
+fn in_code(text: &str) -> Vec<(&str, &str, &str)> {
+    let ticks: Vec<usize> = text.match_indices('`').map(|(at, _)| at).collect();
+    let pairs = ticks.as_chunks::<2>().0.iter();
+    pairs
+        .map(|&[open, close]| (&text[..open], &text[open + 1..close], &text[close + 1..]))
+        .collect()
+}
+
+/// Whether Roblox's sentence with a name between `before` and `after` says to use what is named.
+fn says_to_use(before: &str, after: &str) -> bool {
+    const BEFORE: [&str; 7] = ["use", "using", "by", "favor", "variant", "name", "see"];
+    let before = before.rsplit(". ").next().unwrap_or(before).to_lowercase();
+    let after = after.split(". ").next().unwrap_or(after);
+    let mut words = before.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| BEFORE.contains(&word))
+        || after.contains("instead")
+        || after.contains("be used")
 }
 
 /// What the lines of a finding cost for being further in than on their own.
@@ -728,6 +789,15 @@ fn short(text: &str, most: usize) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.into(),
     }
+}
+
+/// What tells a long text from another without looking at all of it: its beginning, its end and how
+/// long it is. In a hostile script each of very many findings can be most of the script.
+fn ends(text: &str) -> (&str, &str, usize) {
+    let some = text.len().min(4 * MOST_WRITTEN);
+    let first = text.floor_char_boundary(some);
+    let last = text.ceil_char_boundary(text.len() - some);
+    (&text[..first], &text[last..], text.len())
 }
 
 /// What the script has at `span`, on one line.

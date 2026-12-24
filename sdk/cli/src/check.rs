@@ -1,25 +1,75 @@
 //! `betterstudio knowledge check` (roadmap 2F): which uses of Roblox's API in a script are
-//! mistakes. It gives the same answer as the daemon's `knowledge.check`, from the same code, but
-//! needs no daemon and no project.
+//! mistakes. It gives the same answer as the daemon's `knowledge.check`, from the same code and
+//! under the same limits, but needs no daemon and no project.
 //!
 //! What the script has is shown after `written:`, with every control and invisible character as
 //! `\u{…}`.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
+use std::thread;
 
-use betterstudio_knowledge::check::{self, Checked, Finding, Verdict};
-use betterstudio_knowledge::lookup::Reader;
+use betterstudio_knowledge::check::{self, Checked, Failed, Finding, Verdict};
+use betterstudio_knowledge::lookup::Refused;
+use betterstudio_knowledge::place::Place;
+use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
+use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
+use betterstudio_toolkit::process::Stop;
+use serde_json::json;
 
 use crate::args::CheckArgs;
-use crate::lookup::{answer, lines, snapshot, sources};
+use crate::lookup::{lines, show_or_fail, snapshot, sources};
 use crate::output::Output;
 
 /// `knowledge check`. Exits 0 whenever the script could be checked, whatever was found.
 pub fn run(out: Output, args: &CheckArgs) -> u8 {
     let from = args.from.unwrap_or(0) as usize;
-    let read = |place: &_| Reader::default().check(place, &check::read(&args.file)?, from);
-    answer(out, read, text)
+    let place = Place::of_this_user().map_err(Refused::Snapshot);
+    let script = place.and_then(|place| Ok((place, check::read(&args.file)?)));
+    let checked = script.map_err(Failed::Refused).and_then(|(place, script)| {
+        check::check_apart(&place, &script, from, &stopped_by_ctrl_c())
+    });
+    show_or_fail(out, checked.map_err(why), text)
+}
+
+/// Ctrl-C reaches only this program, so it has to pass it on: the one that checks would work on.
+fn stopped_by_ctrl_c() -> Arc<Stop> {
+    let stop = Arc::new(Stop::default());
+    let asked = Arc::clone(&stop);
+    thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        if let Ok(runtime) = runtime
+            && runtime.block_on(tokio::signal::ctrl_c()).is_ok()
+        {
+            asked.ask("cancel_requested");
+        }
+    });
+    stop
+}
+
+fn why(failed: Failed) -> FrontDoorError {
+    match failed {
+        Failed::Refused(refused) => crate::lookup::why(refused),
+        Failed::Stopped { .. } => FrontDoorError::local("the check was stopped"),
+        Failed::Unfinished {
+            code,
+            reason,
+            message,
+            all_gone,
+            ..
+        } => FrontDoorError {
+            code,
+            message,
+            exit: match code {
+                ErrorCode::InvalidRequest => exit::INVALID,
+                _ => exit::FAILED,
+            },
+            details: Some(json!({ "reason": reason, "all_gone": all_gone })),
+        },
+    }
 }
 
 fn text(checked: &Checked) -> String {

@@ -132,9 +132,9 @@ pub const TOOLS: &str = "tools";
 const SKILLS_CHANGE: &str = "skills_change";
 
 /// Whether `call` runs one of BetterStudio's tools, which can be cancelled and shows its progress
-/// (decision 0017): any in the family [`TOOLS`], or the one that changes the place.
+/// (decision 0017): any in the family [`TOOLS`], or one of the two that are in another.
 pub fn runs_a_tool(family: &str, call: &FamilyCall) -> bool {
-    family == TOOLS || call.operation == "asset.import"
+    family == TOOLS || ["asset.import", "knowledge.check"].contains(&call.operation.as_str())
 }
 
 /// The tool that describes one operation.

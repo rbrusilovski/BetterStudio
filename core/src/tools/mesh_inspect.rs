@@ -16,6 +16,7 @@ use std::sync::Arc;
 use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError};
 use betterstudio_toolkit::blender::{self, MESH_INSPECT};
+use betterstudio_toolkit::process;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::json;
@@ -67,7 +68,7 @@ impl Default for MeshInspect {
     fn default() -> Self {
         Self {
             blenders: Blenders::default(),
-            reader: reader::this_program,
+            reader: process::this_program,
             limits: MeshLimits::default(),
             kept: Kept::default(),
         }
