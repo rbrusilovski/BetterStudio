@@ -1,0 +1,96 @@
+//! No program keeps files that belong to another one started at the same moment. On macOS a new pipe
+//! is open to other programs until it is marked. Linux makes it closed to them at once, so here the
+//! first test makes such a file itself, and the second can only fail on macOS.
+//!
+//! Alone in its own program, because each child lists what it got: any other test that starts one
+//! without taking its turn would show up here too.
+#![cfg(unix)]
+
+use std::fs::File;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use betterstudio_toolkit::process::{Ended, Limits, one_at_a_time, run};
+use rustix::io::{FdFlags, fcntl_setfd};
+
+/// Held by each test: the first one's file would show up in the second.
+static ALONE: Mutex<()> = Mutex::new(());
+
+/// How many files `ls` said it has open.
+fn listed(said: &[u8]) -> usize {
+    let files = String::from_utf8_lossy(said).split_whitespace().count();
+    assert!(files > 0, "it lists at least its own");
+    files
+}
+
+/// How many files a tool's program has open.
+fn open_in_a_tool() -> usize {
+    let mut command = Command::new("/bin/ls");
+    command.arg("/dev/fd/");
+    let limits = Limits {
+        ends: Instant::now() + Duration::from_secs(60),
+        stdout_bytes: 64 * 1024,
+        memory_bytes: None,
+    };
+    let ran = run(command, limits).expect("run ls");
+    assert!(
+        matches!(ran.ended, Ended::Exited(status) if status.success()),
+        "{ran:?}"
+    );
+    listed(&ran.stdout)
+}
+
+/// The same for a program started as the adapters start theirs.
+fn open_in_a_server() -> usize {
+    let mut command = Command::new("/bin/ls");
+    command
+        .arg("/dev/fd/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let child = one_at_a_time(|| command.spawn()).expect("start ls");
+    listed(&child.wait_with_output().expect("run ls").stdout)
+}
+
+/// What happens by chance on macOS, made to happen: a file that isn't closed to other programs yet
+/// when a tool starts.
+#[test]
+fn a_tool_gets_nothing_that_another_start_is_just_opening() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let alone = open_in_a_tool();
+    let (opened, wait) = mpsc::channel();
+    let other = thread::spawn(move || {
+        one_at_a_time(|| {
+            let pipe = File::open("/dev/null").unwrap();
+            fcntl_setfd(&pipe, FdFlags::empty()).unwrap();
+            opened.send(()).unwrap();
+            thread::sleep(Duration::from_millis(500));
+            fcntl_setfd(&pipe, FdFlags::CLOEXEC).unwrap();
+            pipe
+        })
+    });
+    wait.recv().unwrap();
+    let got = open_in_a_tool();
+    drop(other.join().unwrap());
+    assert_eq!(got, alone, "it got the other one's file");
+}
+
+/// The real thing, on macOS: without turns some 4 in 100 programs got another one's pipe.
+#[test]
+fn programs_started_side_by_side_get_nothing_of_each_other() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let ways: [(fn() -> usize, usize); 2] = [(open_in_a_server, 60), (open_in_a_tool, 10)];
+    let ways = ways.map(|(open, times)| (open, times, open()));
+    let got: usize = thread::scope(|scope| {
+        let threads: Vec<_> = (0..16)
+            .map(|at| {
+                let (open, times, alone) = ways[usize::from(at % 4 == 0)];
+                scope.spawn(move || (0..times).filter(|_| open() != alone).count())
+            })
+            .collect();
+        threads.into_iter().map(|all| all.join().unwrap()).sum()
+    });
+    assert_eq!(got, 0, "of 760 programs that got another one's files");
+}

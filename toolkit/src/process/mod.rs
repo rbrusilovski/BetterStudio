@@ -45,6 +45,21 @@ use windows as system;
 pub use memory::share_only;
 pub use memory::{Over, shared_bytes};
 
+/// Runs `opens`, which starts a program or opens a pipe or socket, while nothing else that comes
+/// through here does.
+///
+/// macOS can't make a pipe, or take a connection, that is closed to other programs from the start: it
+/// is made first and closed to them right after. A program that another thread starts in between
+/// keeps a copy for as long as it runs, and then the end of the program the pipe belongs to isn't
+/// noticed. So whatever BetterStudio starts next to something else comes through here. Files don't
+/// have to: they are closed to other programs from the start.
+///
+/// `opens` holds everyone else up, so it must not wait for the program it starts, nor come here again.
+/// On Windows it just runs: the standard library sees to it there.
+pub fn one_at_a_time<T>(opens: impl FnOnce() -> T) -> T {
+    opens()
+}
+
 /// How long [`run`] may take past its time limit, at most: killing the group, seeing it gone and
 /// reading what the program had already said.
 pub const STOP_TIME: Duration = Duration::from_secs(4);
