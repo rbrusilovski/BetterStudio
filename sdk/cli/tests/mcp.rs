@@ -714,7 +714,7 @@ fn mcp_tools_repeat_the_rules_in_their_descriptions() {
             "describe_operation",
             &[
                 "not for studio.probe",
-                "idempotency_key gives the first result",
+                "Until the daemon restarts, a change sent again with the same idempotency_key gives the first result",
             ],
         ),
     ] {
@@ -1172,6 +1172,14 @@ fn mcp_tools_unknown_operation_or_tool_is_a_protocol_error_naming_the_valid_ones
         let err = mcp
             .try_call(
                 "project",
+                json!({ "operation": "project.info", "extra": 1 }),
+            )
+            .await
+            .expect_err("unknown arguments are refused");
+        assert!(err.to_string().contains("extra"), "{err}");
+        let err = mcp
+            .try_call(
+                "describe_operation",
                 json!({ "operation": "project.info", "extra": 1 }),
             )
             .await

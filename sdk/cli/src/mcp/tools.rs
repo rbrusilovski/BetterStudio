@@ -328,10 +328,10 @@ pub fn tools(list: &[OperationDescriptor]) -> Vec<Tool> {
     let describe_ops = exposed(list, Some(DESCRIBE));
     if !describe_ops.is_empty() {
         let description = format!(
-            "One operation's exact input, output, cost and limits. Read it before you first run \
-             that operation. Leave studio_id out once the person has chosen a Studio, but not \
-             for studio.probe. A change sent again with the same idempotency_key gives the first \
-             result. {}",
+            "One operation's exact input, output, cost and limits. Read it before its first \
+             run. Leave studio_id out once the person has chosen a Studio, but \
+             not for studio.probe. Until the daemon restarts, a change sent again with the same \
+             idempotency_key gives the first result. {}",
             facts(&describe_ops, &BTreeSet::new())
         );
         // Not an enum of every operation: each family lists its own, and a wrong name is answered
