@@ -21,7 +21,7 @@ use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationResult, ResourceId, ResourceKind, ResourceRef, Status,
 };
 use betterstudio_toolkit::blend::made::{Made, To, change};
-use betterstudio_toolkit::blender::{self, choice_file, installed, read_choice, write_choice};
+use betterstudio_toolkit::blender::{self, choice_file, write_choice};
 use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
 use support::{project_dir, project_dir_in, real_blender};

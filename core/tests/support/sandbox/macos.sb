@@ -7,12 +7,14 @@
 ; Be started, and start nothing else: without process-fork there is no second process.
 (allow process-exec (literal (param "PROGRAM")))
 
-; "deny default" leaves these two kinds of question open, so they are refused by name. The first asks about
-; other programs, their arguments and environment included, and Blender may only ask about itself. The second
-; asks about the Mac's parts, its serial number included.
+; "deny default" leaves two kinds of question open, so they are refused by name.
+; Other programs: which there are, their arguments and their environment. Blender may ask about itself, and
+; breaks down if it can't.
 (deny process-info*)
 (allow process-info* (target self))
-(deny iokit-get-properties)
+; The Mac's parts: what tells this Mac from all others. The rest stays open, because Blender breaks down if it
+; can't ask about any part.
+(deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "IOPlatformUUID"))
 
 ; Read its own app and macOS's libraries. Read and write its run's folder.
 (allow file-read* file-map-executable
@@ -24,9 +26,9 @@
 ; Every program opens "/" when it starts. This shows the names in it, and nothing below it.
 (allow file-read* (literal "/"))
 
-; Follow the paths to the two folders above. /var and /tmp are links, and without them Blender doesn't find
-; its script. Without the folders above RUN it runs, but tries to use /tmp instead, which it can't. This shows
-; that those folders are there, not what is in them.
+; Follow the paths to the two folders above. This shows that the folders on the way are there, not what is in
+; them. /var is a link, and without it Blender doesn't find its script. /tmp is one too, for a Mac whose
+; temporary folder is there. Without the folders above RUN, Blender runs but tries to use /tmp instead.
 (allow file-read-metadata
     (literal "/var")
     (literal "/tmp")
@@ -37,20 +39,18 @@
 (allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write-data (literal "/dev/null"))
 
-; Facts about the computer, such as its number of processors. Not kern.proc*, which lists other programs and
-; their arguments. Python asks for all of kern.hostname to kern.version at once, so Blender's own scripts fail
+; Facts about the computer, such as its number of processors. Python asks for all of kern.hostname to kern.version at once, so Blender's own scripts fail
 ; without the computer's name, which can hold the person's.
 (allow sysctl-read
     (sysctl-name-prefix "hw.")
     (sysctl-name-prefix "kern.os")
     (sysctl-name "kern.hostname")
-    (sysctl-name "kern.version")
-    (sysctl-name "kern.bootargs")
-    (sysctl-name "security.mac.lockdown_mode_state"))
+    (sysctl-name "kern.version"))
 
-; Open the graphics processor. Blender does so without a window too, and breaks down if it can't.
+; Open the graphics processor. Blender does so without a window too, and 5.2.5 breaks down if it can't.
 (allow iokit-open-user-client
-    (iokit-user-client-class "IOSurfaceRootUserClient")
-    (iokit-user-client-class "AGXDeviceUserClient")
     ; A Mac that is itself a virtual machine, as GitHub's.
-    (iokit-user-client-class "AppleParavirtDeviceUserClient"))
+    (iokit-user-client-class "AppleParavirtDeviceUserClient")
+    ; Any other Mac. A guess: GitHub's doesn't need these two, and no other was tried yet.
+    (iokit-user-client-class "AGXDeviceUserClient")
+    (iokit-user-client-class "IOSurfaceRootUserClient"))
