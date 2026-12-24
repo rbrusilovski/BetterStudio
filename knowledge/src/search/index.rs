@@ -20,6 +20,9 @@ const LONG_SECTION: usize = 2_000;
 const LONGEST_HEADING: usize = 300;
 /// Headings after this many of one page are read as text. The most today is 75.
 const MOST_HEADINGS: usize = 500;
+/// And so are those after which the copies of its headings and its title would be longer than the
+/// page itself and this many bytes. The most today is a third of a page.
+const COPIED_HEADINGS: usize = 10_000;
 /// How much of a question a passage must share, with each word counted by how rare it is.
 const ENOUGH: f64 = 0.6;
 /// For every so many words of a question, one that a passage lacks isn't held against it: a long
@@ -59,6 +62,11 @@ const MOST_WORDS: usize = 40;
 const COMMON: u32 = 20;
 /// Two words of a question are also looked for as one when the sources write them so this often.
 const WRITTEN_AS_ONE: u32 = 3;
+/// Two words with a capital are a name, such as `Open Cloud`, when this many of Roblox's pages
+/// write them so.
+const WRITTEN_AS_A_NAME: usize = 2;
+/// How many of the first passages are Roblox's, when that many fit.
+const LEAST_OF_ROBLOX: usize = 2;
 
 /// Words that say nothing about what a question is about.
 const IGNORED: &str = "a about across actually after again all already also always am an and another any anyone \
@@ -338,8 +346,11 @@ pub(crate) struct Section {
     pub text: String,
 }
 
-/// A page in parts that can be read alone: by heading, and in several where that is long.
-pub(crate) fn sections(text: &str) -> Vec<Section> {
+/// A page in parts that can be read alone: by heading, and in several where that is long. `title`
+/// is what each part has above its headings.
+pub(crate) fn sections(title: &str, text: &str) -> Vec<Section> {
+    let most_copied = text.len() + COPIED_HEADINGS;
+    let mut copied = 0;
     let mut sections: Vec<Section> = Vec::new();
     let mut under: Vec<(usize, String)> = Vec::new();
     let mut part = String::new();
@@ -358,17 +369,19 @@ pub(crate) fn sections(text: &str) -> Vec<Section> {
         if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
             in_code = !in_code;
         }
-        let found = if in_code || headings == MOST_HEADINGS {
+        let found = if in_code || headings == MOST_HEADINGS || copied > most_copied {
             None
         } else {
             heading(line)
         };
         headings += usize::from(found.is_some());
-        if let Some((level, title)) = found {
+        if let Some((level, heading)) = found {
             end(&mut part, &under, from);
             from = at;
             under.retain(|(above, _)| *above < level);
-            under.push((level, title.chars().take(LONGEST_HEADING).collect()));
+            under.push((level, heading.chars().take(LONGEST_HEADING).collect()));
+            let above = under.iter().map(|(_, text)| text.len());
+            copied += title.len() + above.sum::<usize>();
         } else {
             part.push_str(line);
             let most = if line.trim().is_empty() {
@@ -618,6 +631,15 @@ impl Index {
                 kept.insert(*at);
             }
         }
+        // Roblox's best, or a few pages full of common words could take all the places.
+        let robloxs = ranked
+            .iter()
+            .filter(|(_, at)| self.passages[*at].words == "roblox");
+        for (_, at) in robloxs.take(LEAST_OF_ROBLOX) {
+            if kept.len() < page {
+                kept.insert(*at);
+            }
+        }
         let last = ranked
             .get(page.saturating_sub(1))
             .map_or(0.0, |last| last.0);
@@ -666,7 +688,7 @@ impl Index {
                 found.cut = true;
                 break;
             }
-            let mut forms = self.forms(piece);
+            let mut as_one = Vec::new();
             // With the word before it, and with the one after it.
             for second in [at, at + 1] {
                 let (Some(first), Some(last)) = (
@@ -678,18 +700,14 @@ impl Index {
                 let Some(both) = joined(first, last, hyphens.contains(&second)) else {
                     continue;
                 };
-                if self.times(&both) < WRITTEN_AS_ONE {
-                    continue;
+                if self.vocabulary.get(&both).copied().unwrap_or(0) >= WRITTEN_AS_ONE {
+                    as_one.push(both);
                 }
-                // `plug in` is most likely `plugin`, which the sources write more often than
-                // `plug`. `built-in` is still `built` too.
-                let other = if second == at { first } else { last };
-                if is_ignored(other) && self.times(&both) > self.times(&asked) {
-                    forms.clear();
-                }
-                forms.push(both);
             }
-            let mut shares = self.shares(&forms)?;
+            let mut shares = self.shares(&self.forms(piece))?;
+            for both in as_one {
+                shares = self.either(shares, self.shares(&[both])?);
+            }
             if shares.by_passage.is_empty() {
                 let known = self.vocabulary.iter();
                 let known = known.filter(|(_, count)| **count >= COMMON);
@@ -706,11 +724,6 @@ impl Index {
             rows.push(shares);
         }
         Ok(rows)
-    }
-
-    /// How often the sources have `word`.
-    fn times(&self, word: &str) -> u32 {
-        self.vocabulary.get(word).copied().unwrap_or(0)
     }
 
     /// How else the sources may write a word: `DataStore` as `data store`, `built` as `build`,
@@ -751,14 +764,69 @@ impl Index {
                 share.in_title = true;
             }
         }
-        let one_in = (self.passages.len() + 1) as f64 / (by_passage.len() as f64 + 0.5);
         Ok(Shares {
             forms: forms.to_vec(),
-            weight: one_in.ln(),
+            weight: self.rarity(by_passage.len()),
             is_type: false,
             is_member: false,
             by_passage,
         })
+    }
+
+    /// How much a word counts that this many passages have.
+    fn rarity(&self, passages: usize) -> f64 {
+        ((self.passages.len() + 1) as f64 / (passages as f64 + 0.5)).ln()
+    }
+
+    /// The passages with a word, or with it and its neighbour written as one: `plug` or `plugin`.
+    /// A word that was asked always counts, and neither counts more only for being the rarer one.
+    fn either(&self, asked: Shares, as_one: Shares) -> Shares {
+        let mut both = Shares {
+            forms: asked.forms,
+            by_passage: HashMap::new(),
+            ..as_one
+        };
+        both.forms.extend(as_one.forms);
+        let weights = [asked.weight, as_one.weight];
+        for (of, weight) in [asked.by_passage, as_one.by_passage].iter().zip(weights) {
+            for (at, share) in of {
+                let none = Share {
+                    rank: 0.0,
+                    in_title: false,
+                };
+                let sum = both.by_passage.entry(*at).or_insert(none);
+                sum.rank += share.rank / weight.max(1.0);
+                sum.in_title |= share.in_title;
+            }
+        }
+        both.weight = self.rarity(both.by_passage.len());
+        for share in both.by_passage.values_mut() {
+            share.rank *= both.weight.max(1.0);
+        }
+        both
+    }
+
+    /// Whether Roblox's pages write `first` and `second` as a name inside a sentence, such as
+    /// `with Open Cloud`. What the community writes doesn't count: it could take an API's name away.
+    pub fn is_a_name(&self, first: &str, second: &str) -> Result<bool> {
+        let read = || -> rusqlite::Result<bool> {
+            let phrase = format!("\"{first} {second}\"");
+            let mut read = self.db.prepare("SELECT rowid FROM f WHERE f MATCH ?1")?;
+            let mut rows = read.query([phrase])?;
+            let mut pages = HashSet::new();
+            while let Some(row) = rows.next()? {
+                let at = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
+                let passage = &self.passages[at];
+                if passage.words == "roblox" && names_it(&passage.text, first, second) {
+                    pages.insert(passage.spot.page());
+                }
+                if pages.len() == WRITTEN_AS_A_NAME {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        read().map_err(unreadable)
     }
 
     /// The passages where words that are neighbours in the question stand close together, with how
@@ -836,6 +904,21 @@ impl Score {
     }
 }
 
+/// Whether `text` has these two words with their capitals inside a sentence, where only a name has
+/// them. One of something and several are the same name: `Game Pass` and `Game Passes`.
+fn names_it(text: &str, first: &str, second: &str) -> bool {
+    let pieces: Vec<&str> = text.split_whitespace().collect();
+    pieces.windows(3).any(|three| {
+        let inside = three[0].ends_with(|c: char| c.is_lowercase() || c == ',');
+        let start = three[2].split(|c: char| !c.is_alphanumeric()).next();
+        let start = start.unwrap_or_default();
+        let several = start.strip_prefix(second).or(second.strip_prefix(start));
+        inside
+            && three[1].trim_start_matches(|c: char| !c.is_alphanumeric()) == first
+            && several.is_some_and(|rest| ["", "s", "es"].contains(&rest))
+    })
+}
+
 /// How much of a question something has: 1 for all of it.
 fn share_of(rows: &[Shares], has: &[bool]) -> f64 {
     share_of_these(rows.iter().zip(has), 0)
@@ -894,7 +977,7 @@ fn read_pages(snapshot: &Snapshot, passages: &mut Vec<Passage>) -> rusqlite::Res
         let (id, words, title, text): (String, String, String, String) =
             (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
         let front: Option<String> = row.get(4)?;
-        let mut parts = sections(&text);
+        let mut parts = sections(&title, &text);
         // What the page says it is about belongs to its beginning.
         if let Some(about) = front.as_deref().and_then(description) {
             if parts.first().is_none_or(|first| !first.headings.is_empty()) {
@@ -941,7 +1024,8 @@ fn read_entries(
         let texts = texts.into_iter().flatten();
         let text: Vec<String> = texts.filter(|text| !text.trim().is_empty()).collect();
         let text = text.join("\n");
-        let mut parts = sections(&text);
+        let name = names.ask(at);
+        let mut parts = sections(&name, &text);
         if parts.is_empty() {
             // A name alone can be what was asked for.
             parts.push(Section {
@@ -950,7 +1034,6 @@ fn read_entries(
                 text,
             });
         }
-        let name = names.ask(at);
         for section in parts {
             passages.push(Passage {
                 spot: Spot::Entry {
@@ -975,7 +1058,7 @@ mod tests {
     #[test]
     fn a_page_is_cut_at_headings_but_not_in_code() {
         let page = "Start\n\n# One\n\nFirst.\n\n```sh\n# not a heading\n```\n\n## Two\n\nSecond.\n\n# Three\n\n#nor this\n";
-        let parts = sections(page);
+        let parts = sections("", page);
         let headings: Vec<String> = parts.iter().map(|p| p.headings.join(" > ")).collect();
         assert_eq!(headings, ["", "One", "One > Two", "Three"]);
         assert!(parts[1].text.contains("# not a heading"));
@@ -989,7 +1072,7 @@ mod tests {
     fn a_long_section_is_cut_and_nothing_of_it_is_lost() {
         let line = "Ж long line of a page with a table in it\n";
         let page = format!("# Long\n{}\n{}", line.repeat(300), line.repeat(3));
-        let parts = sections(&page);
+        let parts = sections("", &page);
         assert!(parts.len() > 3);
         assert!(parts.iter().all(|part| part.text.len() < LONG_SECTION * 2));
         let text: String = parts.iter().map(|part| part.text.as_str()).collect();
@@ -1007,7 +1090,7 @@ mod tests {
             "Long ".repeat(1_000),
             "## a\n\nb\n\n".repeat(5_000)
         );
-        let parts = sections(&page);
+        let parts = sections("", &page);
         assert!(parts.len() < MOST_HEADINGS + 50, "{}", parts.len());
         let longest = parts
             .iter()
@@ -1017,6 +1100,27 @@ mod tests {
         // The end of it is there too.
         let last = parts.last().unwrap();
         assert!(page.chars().skip(last.from).collect::<String>() == last.text);
+    }
+
+    /// Each section repeats the headings above it, so long ones would make a small page large.
+    #[test]
+    fn copied_headings_have_a_limit() {
+        let headings = |line: &str, title: &str| -> (usize, usize) {
+            let page = line.repeat(400);
+            let parts = sections(title, &page);
+            let copied = parts.iter().flat_map(|part| &part.headings);
+            let copied: usize = copied.map(String::len).sum();
+            assert!(page.ends_with(&parts.last().unwrap().text));
+            (parts.len(), copied)
+        };
+        let deep = format!("# {}\n## b\n\nc\n", "Long ".repeat(60));
+        let (_, copied) = headings(&deep, "");
+        assert!(copied < deep.len() * 400 + 2 * COPIED_HEADINGS, "{copied}");
+        // A title is copied too.
+        let (parts, _) = headings("## b\n\nc\n", &"Long ".repeat(60));
+        assert!(parts < 60, "{parts}");
+        let (parts, _) = headings("## b\n\nc\n", "Short");
+        assert_eq!(parts, 400);
     }
 
     #[test]

@@ -61,9 +61,13 @@ const USUAL_QUOTE: usize = 800;
 /// The most of a title that is shown, in characters and in tokens.
 const MOST_TITLE: usize = 300;
 const MOST_TITLE_TOKENS: usize = 150;
-/// The most tokens of a question: an answer repeats the words that it can't find. English of the
-/// longest length has about half as many.
-const COSTLIEST_QUESTION: usize = 500;
+/// The most tokens of one list of a question's own words that an answer repeats, such as those
+/// that a passage lacks. Forty words of English have about 100.
+const MOST_REPEATED: usize = 150;
+/// The most misspelled words that an answer says how it read.
+const MOST_READ_AS: usize = 10;
+/// The most tokens of one such word: in some languages a whole sentence is one.
+const LONGEST_REPEATED: usize = 20;
 /// Below this, a passage is left for the next answer rather than cut shorter.
 const LEAST_QUOTE: usize = 150;
 
@@ -321,12 +325,6 @@ impl Reader {
                 "that question is longer than {LONGEST_QUESTION} characters: ask it shorter"
             )));
         }
-        if cost(&question.question) > COSTLIEST_QUESTION {
-            return Err(Refused::Query(
-                "that question has too many long or unusual words: ask it shorter, in English"
-                    .into(),
-            ));
-        }
         let reference = self.open(place).map_err(Refused::Snapshot)?;
         reference
             .search(question, findings)
@@ -446,7 +444,7 @@ impl Reference {
         let question_sides = sides::asked_about(&question.question);
         let from = question.from.unwrap_or(0) as usize;
         let question_says_nothing = index::says_nothing(&question.question);
-        let mut asked = self.names_in(&question.question, question_says_nothing);
+        let mut asked = self.names_in(index, &question.question, question_says_nothing)?;
         let not_looked_up = asked.split_off(asked.len().min(MOST_NAMES));
         let mut names = Vec::new();
         let mut entries = Vec::new();
@@ -469,7 +467,7 @@ impl Reference {
             left_out.push(format!(
                 "Only the first {MOST_NAMES} names were looked up, so whether the others exist \
                  isn't said here. Give them to `knowledge.lookup`: {}.",
-                in_code(&not_looked_up)
+                in_code(&repeated(&not_looked_up))
             ));
         }
         let (functions, types) = self.functions_and_types(&question.question);
@@ -489,7 +487,7 @@ impl Reference {
         let other_side = |passage: &Passage| {
             let about = match passage.spot {
                 Spot::Finding(at) => sides::named(&findings.findings[at].applies_to),
-                _ => sides::named(&whole(passage)),
+                _ => sides::about(&passage.title.join("\n"), &passage.text),
             };
             sides::other(&question_sides, &about).is_some()
         };
@@ -553,6 +551,7 @@ impl Reference {
             our_findings: Vec::new(),
             passages: Vec::new(),
             read_as: read_as
+                .take(MOST_READ_AS)
                 .map(|(asked, read_as)| ReadAs { asked, read_as })
                 .collect(),
             sources: Vec::new(),
@@ -711,7 +710,8 @@ impl Reference {
         }
         let speaks_of = sides::named(&self::whole(passage));
         let mut careful = careful_with(&stored);
-        if let Some((asked, only)) = sides::other(&plan.question_sides, &speaks_of) {
+        let about = sides::about(&passage.title.join("\n"), &passage.text);
+        if let Some((asked, only)) = sides::other(&plan.question_sides, &about) {
             careful.push(format!(
                 "The question is about {}, and this only names {}.",
                 asked.in_words(),
@@ -731,7 +731,7 @@ impl Reference {
             source: String::new(),
             speaks_of,
             careful,
-            lacks: hit.missing.clone(),
+            lacks: repeated(&hit.missing),
             quote,
             read_on: None,
             look_up: None,
@@ -771,7 +771,7 @@ impl Reference {
     /// The API names in a question.
     /// Everyday words such as `Studio` and `Once` only count when nothing else is in it, or
     /// when they are written as code.
-    fn names_in(&self, question: &str, says_nothing: bool) -> Vec<String> {
+    fn names_in(&self, index: &Index, question: &str, says_nothing: bool) -> Result<Vec<String>> {
         let mut names = api_names(question, false);
         for word in question.split(|c: char| !c.is_ascii_alphanumeric()) {
             names.extend(self.names.type_in_other_capitals(word));
@@ -779,7 +779,7 @@ impl Reference {
         // `Touched` alone can also be the first word of a sentence, or anybody's name. Items of
         // enums have too many ordinary names, such as `I` and `Windows`.
         let in_backticks = question.split('`').skip(1).step_by(2);
-        let capitalized = self.capitalized(question).into_iter();
+        let capitalized = self.capitalized(index, question)?.into_iter();
         let capitalized = capitalized.filter(|word| says_nothing || !index::is_ignored(word));
         for word in capitalized.chain(in_backticks) {
             if self.names.has_more_than_items(word) {
@@ -788,46 +788,51 @@ impl Reference {
         }
         let mut seen = HashSet::new();
         names.retain(|name| seen.insert(name.clone()));
-        names
+        Ok(names)
     }
 
     /// The single words with a capital in a question. One that begins a sentence doesn't count,
-    /// unless it is the whole question. Two in a row are the name of something else, such as
-    /// `Open Cloud`, unless the second is a member of the first.
-    fn capitalized<'a>(&self, question: &'a str) -> Vec<&'a str> {
+    /// unless it is the whole question. Two in a row can be the name of something else, such as
+    /// `Open Cloud`: when Roblox's pages write them so, and the second isn't a member of the first.
+    fn capitalized<'a>(&self, index: &Index, question: &'a str) -> Result<Vec<&'a str>> {
         let trimmed = |piece: &'a str| piece.trim_matches(|c: char| !c.is_ascii_alphanumeric());
         let pieces: Vec<&str> = question.split_whitespace().collect();
         if let [alone] = pieces.as_slice()
             && !trimmed(alone).is_empty()
         {
-            return vec![trimmed(alone)];
+            return Ok(vec![trimmed(alone)]);
         }
         let begins = |at: usize| at == 0 || pieces[at - 1].ends_with(['.', '?', '!', ':']);
-        let are_one_name = |at: usize| {
-            let (first, second) = (pieces[at], pieces[at + 1]);
-            let together = first == trimmed(first) && second.starts_with(trimmed(second));
-            let (first, second) = (trimmed(first), trimmed(second));
-            // Any first word has a capital, so one that begins only counts as a type.
-            let is_part = !index::is_ignored(first) && (!begins(at) || self.names.is_type(first));
-            let is_member = || {
-                let member = self.names.resolve(&format!("{first}.{second}"));
-                member.status == Status::Found
+        let are_one_name = |first: usize| -> Result<bool> {
+            let Some(second) = pieces.get(first + 1) else {
+                return Ok(false);
             };
-            let alike = has_one_capital(first) && has_one_capital(second);
-            together && alike && is_part && !index::is_ignored(second) && !is_member()
+            // In quotes, in brackets or with `'s`, but nothing between the two.
+            let first = pieces[first].trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+            let second = second.split(|c: char| !c.is_ascii_alphanumeric()).next();
+            let second = second.unwrap_or_default();
+            if !has_one_capital(first) || !has_one_capital(second) {
+                return Ok(false);
+            }
+            let member = self.names.exactly(&format!("{first}.{second}"));
+            Ok(member.is_empty() && index.is_a_name(first, second)?)
         };
         let mut words = Vec::new();
         for (at, piece) in pieces.iter().enumerate() {
             let word = trimmed(piece);
             let is_word = word.chars().all(|c| c.is_ascii_alphanumeric());
             let capital = word.starts_with(|c: char| c.is_ascii_uppercase());
-            let in_another =
-                || (at > 0 && are_one_name(at - 1)) || (at + 1 < pieces.len() && are_one_name(at));
-            if is_word && capital && !begins(at) && !in_another() {
+            if is_word
+                && capital
+                && !begins(at)
+                && self.names.has_more_than_items(word)
+                && !are_one_name(at)?
+                && !(at > 0 && are_one_name(at - 1)?)
+            {
                 words.push(word);
             }
         }
-        words
+        Ok(words)
     }
 
     /// The names of one function or tool in a question, and the types in its `Type.Member`s.
@@ -993,6 +998,26 @@ pub(crate) fn shortened(title: &str) -> String {
     format!("{short}{cut}")
 }
 
+/// As many of `words`, each cut where it is very long, as an answer has room for. An `…` alone says
+/// that there were more.
+fn repeated(words: &[String]) -> Vec<String> {
+    let mut room = MOST_REPEATED;
+    let mut kept = Vec::new();
+    for word in words {
+        let mut start = fitting(word, LONGEST_REPEATED).to_string();
+        if start.len() < word.len() {
+            start.push('…');
+        }
+        let Some(left) = room.checked_sub(cost(&start)) else {
+            kept.push("…".to_string());
+            break;
+        };
+        room = left;
+        kept.push(start);
+    }
+    kept
+}
+
 fn in_code(names: &[String]) -> String {
     let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     names.join(", ")
@@ -1000,7 +1025,7 @@ fn in_code(names: &[String]) -> String {
 
 /// What `page` says under `heading`, or before its first one where that is empty.
 fn under(page: &str, heading: &str) -> String {
-    let parts = index::sections(page).into_iter();
+    let parts = index::sections("", page).into_iter();
     let under = parts.filter(|part| part.headings.last().map_or("", String::as_str) == heading);
     let text: String = under.map(|part| part.text).collect();
     text.trim().to_string()
@@ -1066,8 +1091,9 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
         && plan.from == 0
     {
         says.push(format!(
-            "Only \"{word}\" was looked for: the question's other words are too common to find \
-             anything by."
+            "Only \"{}\" was looked for: the question's other words are too common to find \
+             anything by.",
+            repeated(std::slice::from_ref(word)).join("")
         ));
     }
     if !answer.disagreements.is_empty() {
@@ -1084,7 +1110,8 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
         ));
     }
     if !unknown.is_empty() {
-        let unknown: Vec<String> = unknown.iter().map(|word| format!("\"{word}\"")).collect();
+        let unknown = repeated(unknown).into_iter();
+        let unknown: Vec<String> = unknown.map(|word| format!("\"{word}\"")).collect();
         says.push(format!("In none of the sources: {}.", unknown.join(", ")));
     }
     says.join(" ")

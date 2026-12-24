@@ -553,11 +553,14 @@ impl Names {
         }
     }
 
-    /// What has exactly the name `asked`, such as `Widget.Speed`. This is much quicker than
-    /// [`Names::resolve`], which also looks for what is meant when nothing has it.
+    /// What has exactly the name `asked`, such as `Widget.Speed`, or `Speed` where only one type
+    /// has it. This is much quicker than [`Names::resolve`], which also looks for what is meant
+    /// when nothing has it.
     pub fn exactly(&self, asked: &str) -> Vec<Hit> {
-        let there = self.there(asked, &Self::readings(asked));
-        there.map(|there| there.hits).unwrap_or_default()
+        match self.there(asked, &Self::readings(asked)) {
+            Some(there) => there.hits,
+            None => self.on_one_type(asked),
+        }
     }
 
     /// The ways to read `text`: as a name, and with a word such as `Class.` in front of one.
@@ -1039,14 +1042,7 @@ impl Names {
                 ..Resolved::new(Status::NotInReference)
             },
             1 => Resolved {
-                hits: named
-                    .into_iter()
-                    .map(|at| Hit {
-                        at,
-                        inherited_by: None,
-                        hides: self.hidden_by(at),
-                    })
-                    .collect(),
+                hits: self.on_one_type(reading.text),
                 ..Resolved::new(Status::Found)
             },
             _ => Resolved {
@@ -1054,6 +1050,21 @@ impl Names {
                 ..Resolved::new(Status::Several)
             },
         }
+    }
+
+    /// The members called `short` without their type, when only one type has any.
+    fn on_one_type(&self, short: &str) -> Vec<Hit> {
+        let named = self.short.get(short).into_iter().flatten();
+        let places: HashSet<At> = named.clone().map(|at| self.all[*at].owner).collect();
+        if places.len() != 1 {
+            return Vec::new();
+        }
+        let hit = |at: &At| Hit {
+            at: *at,
+            inherited_by: None,
+            hides: self.hidden_by(*at),
+        };
+        named.map(hit).collect()
     }
 
     /// Types spelled nearly like `owner`, with `member` where they have it.

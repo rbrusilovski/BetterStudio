@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use betterstudio_protocol::digest::sha256_hex;
 
-use crate::archive::Files;
+use crate::archive::{Files, shown};
 use crate::error::{Error, ErrorKind, Result};
 use crate::lookup::names::LONGEST_NAME;
 use crate::search::shortened;
@@ -176,6 +176,8 @@ const LONGEST_PATH: usize = 250;
 /// The most text of one repository, in bytes. Every question's index is made from all of it. The
 /// most today is 18 million.
 const MOST_TEXT: usize = 60_000_000;
+/// The same for the other repositories, of which the largest has less than a million.
+const MOST_OF_OTHERS: usize = 5_000_000;
 /// The most names of the engine reference. Today it has about 10,000.
 const MOST_NAMES: usize = 50_000;
 /// How often the reference has one name, its type included. Today that is up to 6, for the forms
@@ -197,7 +199,11 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
         let message = format!("{} has far more {what} than it ever had", repo.name);
         Error::new(ErrorKind::Unreadable, message)
     };
-    if files.values().map(Vec::len).sum::<usize>() > MOST_TEXT {
+    let most = match repo.kind {
+        SourceKind::CreatorDocs => MOST_TEXT,
+        _ => MOST_OF_OTHERS,
+    };
+    if files.values().map(Vec::len).sum::<usize>() > most {
         return Err(too_much("text"));
     }
     let mut names = 0;
@@ -207,8 +213,10 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
             Error::new(
                 ErrorKind::Unreadable,
                 format!(
-                    "{}'s {path} isn't in the form BetterStudio knows: {what}",
-                    repo.name
+                    "{}'s {} isn't in the form BetterStudio knows: {}",
+                    repo.name,
+                    shown(path),
+                    what
                 ),
             )
         };
@@ -668,9 +676,13 @@ mod tests {
 
     /// What importing these files of the creator docs says is wrong with them.
     fn refused(files: Vec<(String, Vec<u8>)>) -> String {
+        refused_by(SourceKind::CreatorDocs, files)
+    }
+
+    fn refused_by(kind: SourceKind, files: Vec<(String, Vec<u8>)>) -> String {
         let sources = Sources::pinned();
-        let mut repos = sources.repositories.iter();
-        let docs = repos.find(|of| of.kind == SourceKind::CreatorDocs).unwrap();
+        let docs = sources.repositories.iter().find(|of| of.kind == kind);
+        let docs = docs.unwrap();
         let mut all: Files = files.into_iter().collect();
         all.insert(STUDIO_VERSION.into(), b"0.1.2.3".to_vec());
         let imported = import(docs, &all, &KnownLines::default());
@@ -701,8 +713,10 @@ mod tests {
             "\u{1f600}.md",
             "$(touch gone).md",
             "a\u{a0}b.md",
+            "a\u{1b}[2J\nb.md",
         ] {
             let said = refused(page_at(path));
+            assert!(!said.contains(char::is_control), "{said:?}");
             assert!(said.contains("its path is too long, or has more"), "{said}");
         }
     }
@@ -717,6 +731,9 @@ mod tests {
         let same = std::iter::repeat_n("Speed".to_string(), 101);
         let said = refused(vec![class("Widget", same)]);
         assert!(said.contains("one of its names too often"), "{said}");
+        let pages = |bytes: usize| vec![("skills/a.md".into(), vec![b'a'; bytes])];
+        let said = refused_by(SourceKind::CommunitySkills, pages(MOST_OF_OTHERS + 1));
+        assert!(said.contains("far more text"), "{said}");
         let long = std::iter::once("a".repeat(LONGEST_NAME));
         let said = refused(vec![class("Widget", long)]);
         assert!(said.contains("a name in it is too long"), "{said}");

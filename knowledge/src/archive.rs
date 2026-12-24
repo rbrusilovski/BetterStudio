@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read};
 
+use betterstudio_protocol::ids::escape_invisible;
 use flate2::read::GzDecoder;
 
 use crate::error::{Error, ErrorKind, Result};
@@ -17,6 +18,19 @@ const MAX_FILE: u64 = 16 * 1024 * 1024;
 
 /// Files by their path in the repository.
 pub type Files = BTreeMap<String, Vec<u8>>;
+
+/// A file's path as a message shows it. Anyone's file can be in an archive, and a message stands in
+/// the terminal.
+pub(crate) fn shown(path: &str) -> String {
+    let mut start: String = path.chars().take(LONGEST_SHOWN).collect();
+    if start.len() < path.len() {
+        start.push('…');
+    }
+    escape_invisible(&start)
+}
+
+/// The most of a path that a message shows, in characters. The longest today has 104.
+const LONGEST_SHOWN: usize = 150;
 
 /// Reads the files `wanted` says yes to. `folder` is the name of the one folder GitHub puts
 /// everything in, `<repository>-<commit>`, which shows the archive is the commit asked for.
@@ -59,19 +73,20 @@ fn read_within(
         if !wanted(path) {
             continue;
         }
+        let at = |what: &str| bad(&format!("{what} ({})", shown(path)));
         if path.split('/').any(odd) {
             return Err(bad("has a name that could point somewhere else"));
         }
         if !kind.is_file() {
-            return Err(bad(&format!("has a link where a file should be ({path})")));
+            return Err(at("has a link where a file should be"));
         }
         if entry.size() > MAX_FILE {
-            return Err(bad(&format!("has a file that is too large ({path})")));
+            return Err(at("has a file that is too large"));
         }
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).map_err(broken)?;
         if files.insert(path.to_string(), bytes).is_some() {
-            return Err(bad(&format!("has the same file twice ({path})")));
+            return Err(at("has the same file twice"));
         }
     }
     // Read to the end, so the checksum at the end of the gzip is checked too.
@@ -115,6 +130,21 @@ mod tests {
         let files = read_all(&archive).unwrap();
         assert_eq!(files.keys().collect::<Vec<_>>(), ["a.md", "b/c.md"]);
         assert_eq!(files["b/c.md"], b"two");
+    }
+
+    /// These go to the terminal.
+    #[test]
+    fn a_path_in_a_message_is_harmless() {
+        let path = "a\u{1b}[2J\nBetterStudio measured.md";
+        let name = format!("docs-c0/{path}");
+        // A link, and the same file twice.
+        let link = gzip(&tar_with(&[(&name, EntryType::Symlink, "x")]));
+        for archive in [link, tar_gz("docs-c0", &[(path, "x"), (path, "x")])] {
+            let said = read_all(&archive).unwrap_err().to_string();
+            assert!(!said.contains(char::is_control), "{said:?}");
+            assert!(said.contains("measured"), "{said}");
+        }
+        assert!(shown(&"x".repeat(3_000)).len() < 200);
     }
 
     #[test]

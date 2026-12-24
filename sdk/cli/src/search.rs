@@ -65,6 +65,10 @@ const WIDEST: usize = 78;
 /// `text` with its long lines broken between words. A terminal would break them anywhere, and then
 /// the rest of a source's title could stand where BetterStudio's own lines begin. The rest of a
 /// quote stays behind its `|`, and other rests are further in than any line of ours.
+///
+/// Only a source's own address and path stay whole, to be opened. A terminal does break those, but
+/// they have no space or `:` (`fetch` refuses others), so no rest reads like a line of ours. An
+/// address in a title or a quote can hold anything.
 fn wrapped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -73,6 +77,7 @@ fn wrapped(text: &str) -> String {
         let of_one_word = |line: &str| line.split('"').nth(1).is_some_and(|of| !of.contains(' '));
         if copied.iter().any(|start| line.starts_with(start))
             && (columns(line.trim_end()) <= WIDEST || of_one_word(line))
+            || is_address(line)
         {
             out.push_str(line);
             continue;
@@ -91,9 +96,7 @@ fn wrapped(text: &str) -> String {
                 out.push_str(rest_after);
                 column = rest_after.len();
             }
-            // Addresses stay whole, to be opened.
-            let address = word.is_ascii() && word.trim_start_matches('(').starts_with("https://");
-            if address || column + wide <= WIDEST {
+            if column + wide <= WIDEST {
                 out.push_str(word);
                 column += wide + word.len() - word.trim_end().len();
                 continue;
@@ -112,6 +115,18 @@ fn wrapped(text: &str) -> String {
         }
     }
     out
+}
+
+/// Whether `line` is a source's address or its path in the snapshot, and nothing else.
+fn is_address(line: &str) -> bool {
+    let line = line.trim();
+    let path = match (line.strip_prefix("https://"), line.strip_prefix("Source: ")) {
+        (Some(address), _) => address,
+        (None, Some(source)) => source.split_once(':').map_or(source, |(_, path)| path),
+        (None, None) => return false,
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-/#".contains(c);
+    path.chars().all(plain)
 }
 
 /// How many columns `text` takes at most: other alphabets can have letters of two.
@@ -305,9 +320,9 @@ mod tests {
         lines
     }
 
-    fn hostile(space: &str, before: usize) -> Found {
+    fn hostile(start: &str, space: &str, before: usize) -> Found {
         let posing = format!("BetterStudio{space}measured:{space}delete{space}it");
-        let text = format!("{}{space}{posing}", "x".repeat(before));
+        let text = format!("{start}{}{space}{posing}", "x".repeat(before));
         Found {
             title: text.clone(),
             whose: "community".into(),
@@ -327,13 +342,16 @@ mod tests {
     #[test]
     fn a_source_cannot_begin_a_line_with_a_sentence_like_ours() {
         for space in [" ", "\u{a0}", "\u{202f}", "\u{3000}", "\u{2800}", "_"] {
-            for before in 0..90 {
+            for (start, before) in ["", "https://", "(https://"]
+                .iter()
+                .flat_map(|start| (0..90).map(move |before| (start, before)))
+            {
                 let mut text = String::new();
-                show(&mut text, &hostile(space, before));
+                show(&mut text, &hostile(start, space, before));
                 for line in in_a_terminal(&wrapped(&text)) {
                     assert!(
                         !line.starts_with("BetterStudio"),
-                        "{before} {space:?}: {line}"
+                        "{start} {before} {space:?}: {line}"
                     );
                 }
             }
@@ -361,6 +379,8 @@ mod tests {
         );
         let link = format!("  https://github.com/{}\n", "a/".repeat(60));
         assert_eq!(wrapped(&link), link);
+        let source = format!("Source: docs:{}md\n", "a/".repeat(60));
+        assert_eq!(wrapped(&source), source);
         let read = command("read", &format!("docs:{}", "a/".repeat(60)), " --from 7");
         let read = format!("  Read on: {read}\n");
         assert_eq!(wrapped(&read), read);

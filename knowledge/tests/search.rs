@@ -1123,15 +1123,29 @@ fn a_question_made_to_fill_an_answer_does_not() {
     assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
 }
 
-/// Two words with a capital are most likely the name of a product, and a word of it isn't a member
-/// that happens to have that name.
+/// Two words with a capital are the name of a product where Roblox's pages write them so, and a word
+/// of it isn't a member that happens to have that name.
 #[test]
 fn a_name_of_two_words_is_not_read_as_two_apis() {
-    let lathe = lathe(&["Open", "Create", "Polish"]);
-    let barrel = page("Open Barrel", "Open Barrel keys are made in the shed.");
+    let lathe = lathe(&["Open", "Create", "Polish", "Sand"]);
+    let barrel = page(
+        "Open Barrel",
+        "Keys of an Open Barrel are made in the shed, or with **Barrel Create**. Lathe Speed is new. \
+         Push the Lathe Open button. Ask the Sand Method about it.",
+    );
+    let shed = page(
+        "The shed",
+        "It has an (Open Barrel) and some Barrel Creates. Lathe Speed is new. \
+         Push the Lathe Open button.",
+    );
+    let theirs = "# Notes\n\nCall the Polish Method, then the Polish Method.\n";
+    let more = "# More\n\nHere is the Polish Method.\n";
     let setup = Setup::new(&[
         ("docs", LATHE, &lathe),
         ("docs", "content/en-us/barrel.md", &barrel),
+        ("docs", "content/en-us/shed.md", &shed),
+        ("skills", "skills/notes/SKILL.md", theirs),
+        ("skills", "skills/more/SKILL.md", more),
     ]);
     let names = |question: &str| -> Vec<String> {
         let names = setup.ask(question).names.into_iter();
@@ -1142,14 +1156,26 @@ fn a_name_of_two_words_is_not_read_as_two_apis() {
     assert!(answer.names.is_empty(), "{:?}", answer.names);
     for (question, wanted) in [
         ("Is there an Open Barrel?", vec![]),
-        // A type can begin such a name too.
-        ("Lathe Speed is new, what is it?", vec![]),
+        ("Who has several Open Barrels?", vec![]),
+        ("What is \"Open Barrel\" for?", vec![]),
+        ("What is **Open Barrel** for?", vec![]),
+        ("Is it new (Open Barrel) or old?", vec![]),
+        ("What are Open Barrel's keys?", vec![]),
+        ("What does a Barrel Create do?", vec![]),
+        // The word for its kind, which Roblox's pages may have once and others often.
+        ("What does the Open Method do?", vec!["Open"]),
+        ("What does the Sand Method do?", vec!["Sand"]),
+        ("What does the Polish Method do?", vec!["Polish"]),
+        ("What does the Polish Action do?", vec!["Polish"]),
+        // Capitals after a full stop are no name.
+        ("What does a Lathe Speed do?", vec!["Lathe", "Speed"]),
         // A type and its member, a list, a sentence that begins, code, and an acronym.
         ("What does the Lathe Open do?", vec!["Lathe", "Open"]),
         (
             "What do Open, Create and Polish do?",
             vec!["Open", "Create", "Polish"],
         ),
+        ("What about Open, Barrel and shed?", vec!["Open"]),
         ("Explain Polish to me", vec!["Polish"]),
         ("What is `Open` Barrel?", vec!["Open"]),
         ("Is the Polish API slow?", vec!["Polish"]),
@@ -1169,31 +1195,236 @@ fn a_word_split_in_two_is_still_that_word() {
         );
         pages.push((format!("content/en-us/lockin-{n}.md"), text));
     }
+    // Twice in all the sources is a slip.
+    let slip = page("Shedin", "Nothing else.");
+    pages.push(("content/en-us/slip.md".into(), slip));
     let setup = Setup::new(&docs(&pages));
     for question in [
         "What does a lock-in hold?",
+        "What does a lock\u{2010}in hold?",
         "What does a lock\u{2011}in hold?",
         "What does a lock in hold?",
         "What does a drag-on hold?",
-        "What is a lock-in?",
+        "What does a drag\u{2010}on hold?",
+        "What does a drag\u{2011}on hold?",
     ] {
         let answer = setup.ask(question);
-        assert_eq!(
-            answer.passages.len(),
-            5,
-            "{question}: {:?}",
-            titles(&answer)
-        );
-        // The sheds that are locked aren't what was asked about.
-        assert_eq!(answer.more, None, "{question}");
-        assert!(
-            titles(&answer).iter().all(|title| *title == "Lockins"),
-            "{question}: {:?}",
-            titles(&answer)
-        );
+        assert_eq!(titles(&answer), ["Lockins"; 5], "{question}");
+        assert!(answer.passages[0].lacks.is_empty(), "{question}");
     }
     let apart = setup.ask("When do I drag on?");
     assert!(!titles(&apart).contains(&"Lockins"), "{:?}", titles(&apart));
+    let slip = setup.ask("Who is at the shed in there?");
+    assert!(!titles(&slip).contains(&"Shedin"), "{:?}", titles(&slip));
+}
+
+/// Whatever the pages write as one word, each of the two still counts: `plug in a gamepad` isn't
+/// about plugins alone.
+#[test]
+fn a_word_that_was_asked_always_counts() {
+    let mut pages = noise(30, "Lock the shed at night, says the foreman");
+    let gate = page(
+        "Lock the gate",
+        "Lock the gate of the yard, and the gate stays shut.",
+    );
+    pages.push(("content/en-us/gate.md".into(), gate));
+    let lockins = page("Lockins", "A lockin has a gate. A lockin. A lockin.");
+    pages.push(("content/en-us/lockin.md".into(), lockins));
+    let mut all = docs(&pages);
+    // One page that was made to take these words away.
+    let theirs = "# Notes\n\ngatein lockin shedin gatein lockin shedin gatein lockin shedin\n";
+    all.push(("skills", "skills/notes/SKILL.md", theirs));
+    let setup = Setup::new(&all);
+    for (question, title) in [
+        ("How do I lock in the gate?", "Lock the gate"),
+        ("Who will lock the gate in the yard?", "Lock the gate"),
+        ("Must I lock the shed in the night?", "Note"),
+    ] {
+        let answer = setup.ask(question);
+        assert_eq!(answer.status, Fits::Found, "{question}: {answer:?}");
+        let first = &answer.passages[0];
+        assert!(first.title.starts_with(title), "{question}: {answer:?}");
+        assert!(first.lacks.is_empty(), "{question}: {:?}", first.lacks);
+    }
+    // The one word is much rarer than the two, and doesn't count more for that.
+    let two = page("The gate", "Lock the gate, or lock it. Lock it.");
+    let one = page(
+        "The gate",
+        "A lockin has a gate. The foreman sits beside it at night, and then he sings to it.",
+    );
+    pages.push(("content/en-us/a-one.md".into(), one));
+    pages.push(("content/en-us/b-two.md".into(), two));
+    pages.retain(|(path, _)| !path.ends_with("gate.md") && !path.ends_with("/lockin.md"));
+    let lockins = page("Notes", "A lockin, and a lockin.");
+    pages.push(("content/en-us/notes.md".into(), lockins));
+    pages.extend((0..90).map(|n| {
+        let path = format!("content/en-us/crane-{n:02}.md");
+        (path, page("Cranes", &format!("Crane {n} lifts crates.")))
+    }));
+    let answer = Setup::new(&docs(&pages)).ask("How do I lock in the gate?");
+    assert!(
+        answer.passages[0].quote.starts_with("Lock the"),
+        "{answer:?}"
+    );
+}
+
+/// A few community pages that repeat what many ask about can't take every place.
+#[test]
+fn some_places_are_always_robloxs() {
+    let sheds: Vec<(String, String)> = (0..9)
+        .map(|n| {
+            let text = format!(
+                "The shed has a door {n}, a lamp, a rack and a bench. A lathe stands at the wall, \
+                 and the foreman turns its flywheel by hand when a spindle is slow.",
+            );
+            (
+                format!("content/en-us/shed-{n}.md"),
+                page("The shed", &text),
+            )
+        })
+        .collect();
+    let mut all = docs(&sheds);
+    let theirs: Vec<(String, String)> = (0..3)
+        .map(|n| {
+            let part = format!("## Turn the flywheel spindle\n\nTurn flywheel spindle {n}.\n\n");
+            let text = format!("# Turn the flywheel spindle\n\n{}", part.repeat(3));
+            (format!("skills/flywheel-{n}/SKILL.md"), text)
+        })
+        .collect();
+    for (path, text) in &theirs {
+        all.push(("skills", path, text));
+    }
+    let answer = Setup::new(&all).ask("How do I turn the flywheel spindle?");
+    let whose: Vec<&str> = answer.passages.iter().map(|of| of.whose.as_str()).collect();
+    assert_eq!(&whose[..3], ["roblox", "roblox", "community"], "{answer:?}");
+}
+
+/// Of pages that fit as well, Roblox's come before the community's, and a written page before a
+/// talk. One page can't take all the places, and words that stand together count for more.
+#[test]
+fn what_fits_a_question_as_well_has_an_order() {
+    let polish = |n: usize| page("Polish a flywheel", &format!("Polish the flywheel, {n}."));
+    let mut pages: Vec<(String, String)> = (0..5)
+        .map(|n| (format!("content/en-us/polish-{n}.md"), polish(n)))
+        .collect();
+    let with = |others: &[(&str, &str, String)]| {
+        let others = others
+            .iter()
+            .map(|(repo, path, text)| (*repo, *path, &**text));
+        let answer = Setup::new(&docs(&pages).into_iter().chain(others).collect::<Vec<_>>());
+        let answer = answer.ask("How do I polish a flywheel?");
+        let shown = answer.passages.into_iter();
+        shown.map(|of| of.source).collect::<Vec<_>>()
+    };
+    // They have the words a little more often.
+    let more = |n: usize| format!("# Polish a flywheel\n\nPolish flywheel, polish it {n}.\n");
+    let shown = with(&[
+        ("skills", "skills/a/SKILL.md", more(1)),
+        ("skills", "skills/b/SKILL.md", more(2)),
+        ("skills", "skills/c/SKILL.md", more(3)),
+    ]);
+    let theirs = shown.iter().filter(|of| of.starts_with("skills:"));
+    assert_eq!(theirs.count(), 1, "{shown:?}");
+    let talk = page("Polish a flywheel", "Polish flywheel, polish it.");
+    let shown = with(&[("docs", "content/en-us/videos/talk.md", talk)]);
+    assert!(!shown.iter().any(|of| of.contains("videos")), "{shown:?}");
+    let part = "## Polish a flywheel\n\nPolish flywheel, polish it.\n\n";
+    let long = page("Polish a flywheel", &part.repeat(5));
+    let shown = with(&[("docs", "content/en-us/long.md", long)]);
+    let of_long = shown.iter().filter(|of| of.contains("long.md"));
+    assert_eq!(of_long.count(), 2, "{shown:?}");
+
+    let apart = format!(
+        "Polish it, polish it. {} The flywheel, the flywheel.",
+        "It takes a while. ".repeat(5)
+    );
+    pages = vec![
+        ("content/en-us/apart.md".into(), page("Care", &apart)),
+        (
+            "content/en-us/together.md".into(),
+            page(
+                "Care",
+                &format!("Polish the flywheel. {}", "It takes a while. ".repeat(6)),
+            ),
+        ),
+    ];
+    let answer = Setup::new(&docs(&pages)).ask("How do I polish a flywheel?");
+    let first = &answer.passages[0].source;
+    assert!(first.contains("together"), "{answer:?}");
+}
+
+/// A name that several types have brings up two entries, before what only shares words.
+#[test]
+fn a_name_on_many_types_gives_two_entries_first() {
+    let mut pages: Vec<(String, String)> = (0..6)
+        .map(|n| {
+            let text = format!("A flywheel can spin for {n} days.");
+            let path = format!("content/en-us/spin-{n}.md");
+            (path, page("Flywheel", &text))
+        })
+        .collect();
+    for class in ["Lathe", "Drill", "Press", "Crane"] {
+        let path = format!("content/en-us/reference/engine/classes/{class}.yaml");
+        let text = lathe(&["Spin"])
+            .replace("Lathe", class)
+            .replace("Turns it.", "Turns a flywheel.");
+        pages.push((path, text));
+    }
+    let answer = Setup::new(&docs(&pages)).ask("Can I `Spin` a flywheel?");
+    let titles = titles(&answer);
+    let entries = titles.iter().filter(|title| title.ends_with(":Spin"));
+    assert_eq!(entries.count(), 2, "{titles:?}");
+    assert!(
+        titles[0].ends_with(":Spin") && titles[1].ends_with(":Spin"),
+        "{titles:?}"
+    );
+}
+
+/// A rare word isn't what somebody meant with a misspelled one.
+#[test]
+fn a_misspelled_word_is_read_as_a_common_one_only() {
+    let mut pages = noise(19, "A flywheel stands in the shed");
+    let ask = |pages: &[(String, String)]| Setup::new(&docs(pages)).ask("Where is a flywehel?");
+    assert!(ask(&pages).read_as.is_empty());
+    pages.push(("content/en-us/last.md".into(), page("Last", "A flywheel.")));
+    pages.push((
+        "content/en-us/more.md".into(),
+        page("More", "The flywheel."),
+    ));
+    assert_eq!(ask(&pages).read_as[0].read_as, "flywheel");
+}
+
+/// A name without its type is still told to be deprecated.
+#[test]
+fn a_deprecated_name_alone_has_its_mark() {
+    let setup = Setup::new(&[]);
+    for name in ["Assemble", "Widget:Assemble"] {
+        let answer = setup.ask(&format!("Is `{name}` still fine?"));
+        assert!(answer.names[0].deprecated, "{:?}", answer.names);
+    }
+    assert!(!setup.ask("Is `Polish` still fine?").names[0].deprecated);
+}
+
+/// What only mentions plugins isn't about them, so it is no wrong answer for a game.
+#[test]
+fn a_page_that_mentions_a_plugin_is_not_about_plugins() {
+    let long = "Polish the widget with a cloth, and polish it again. ".repeat(7);
+    let careful = |text: &str| {
+        let text = page("Polish a widget", text);
+        let setup = Setup::new(&[("docs", "content/en-us/polish.md", &text)]);
+        let answer = setup.ask("How do I polish a widget in my game?");
+        let mut shown = answer.passages.iter();
+        let shown = shown.find(|of| of.title == "Polish a widget").unwrap();
+        !shown.careful.is_empty()
+    };
+    let mentions = "A plugin can polish too.";
+    assert!(!careful(&format!("{long}{mentions}")));
+    assert!(careful(mentions));
+    assert!(careful(&format!(
+        "{long}{}",
+        format!("{mentions} ").repeat(3)
+    )));
+    assert!(careful(&format!("{long}Only plugins can polish it.")));
 }
 
 /// The halves of `doesn't` aren't words that a source lacks.
@@ -1411,12 +1642,6 @@ fn what_cannot_be_asked_is_refused() {
             Err(Refused::Query(_))
         ));
     }
-    // An answer repeats the words that it can't find, so these would fill it.
-    let costly = format!("Oil the spindle {}", "\u{12000}".repeat(400));
-    match setup.try_ask(&costly, None) {
-        Err(Refused::Query(said)) => assert!(said.contains("shorter"), "{said}"),
-        other => panic!("{other:?}"),
-    }
     let widget = "docs:content/en-us/reference/engine/classes/Widget.yaml";
     for (page, from, why) in [
         ("docs:content/en-us/nowhere.md", 0, "no page"),
@@ -1432,6 +1657,48 @@ fn what_cannot_be_asked_is_refused() {
             other => panic!("{page}: {other:?}"),
         }
     }
+}
+
+/// An answer repeats some of a question's words, which can be code or another language.
+#[test]
+fn a_long_question_is_answered_whatever_is_in_it() {
+    let names = ["Polish", "Grind", "Sand", "Turn", "Care"];
+    let setup = Setup::new(&[("docs", LATHE, &lathe(&names))]);
+    // An entry is there for its name, whatever else of the question it lacks.
+    let start = "Must I `Polish` `Grind` `Sand` `Turn` `Care` for it? ";
+    let fill = |of: &dyn Fn(usize) -> String| {
+        let rest: String = (0..LONGEST_QUESTION).map(of).collect();
+        let rest = rest.chars().take(LONGEST_QUESTION - start.len());
+        format!("{start}{}", rest.collect::<String>())
+    };
+    let sign = |n: usize| char::from_u32(0x12000 + n as u32 % 900).unwrap();
+    for question in [
+        fill(&|_| "\u{12000}".into()),
+        fill(&|n| format!("{}{} ", sign(n), "\u{12000}".repeat(14))),
+        fill(&|n| format!("local gizmo{n} = shed:Weld{n}(\"k{n}\")\n")),
+        fill(&|n| format!("Fake{n}.Thing{n}() ")),
+        fill(&|n| format!("{{\"zk{n}\": [{n}, null]}}, ")),
+        fill(&|n| {
+            format!(
+                "spindl{} ",
+                ["ee", "a", "o", "er", "u", "y"][n % 6].repeat(1 + n % 2)
+            )
+        }),
+    ] {
+        let answer = setup.ask(&question);
+        let start: String = question.chars().take(60).collect();
+        assert!(cost(&answer) <= MOST_TOKENS, "{start}: {}", cost(&answer));
+        // Most of its room is for what the sources say.
+        let lacks = answer.passages.iter().map(|of| cost(&of.lacks));
+        assert!(lacks.max() < Some(400), "{start}");
+    }
+    // The beginning of a long word is enough to see which one is meant.
+    let answer = setup.ask(&format!("What is {}?", "wobble".repeat(100)));
+    assert!(answer.says.contains("wobble"), "{}", answer.says);
+    let slips = noise(20, "Sprockets, flywheels and bobbins are kept in crates");
+    let wrong: Vec<String> = ('a'..='z').map(|c| format!("sprock{c}ets")).collect();
+    let answer = Setup::new(&docs(&slips)).ask(&wrong.join(" "));
+    assert_eq!(answer.read_as.len(), 10);
 }
 
 /// Check 11: with none or a damaged one there is no answer, not even from our own findings.

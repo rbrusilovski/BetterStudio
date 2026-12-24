@@ -392,7 +392,6 @@ fn full_folder(dir: &Path, runs: u32) -> RunFolder {
     .unwrap()
 }
 
-/// Without the list, an invented link looks like a real one, so nothing passes.
 /// Found out before a call is paid for: with such a list, right answers would fail the run.
 #[test]
 fn a_list_without_one_of_the_repositories_starts_no_scored_run() {
@@ -420,6 +419,7 @@ fn a_list_without_one_of_the_repositories_starts_no_scored_run() {
     assert_eq!(start("whole", false), None);
 }
 
+/// Without the list, an invented link looks like a real one, so nothing passes.
 #[test]
 fn without_a_list_of_pages_there_is_no_pass() {
     let dir = tempfile::tempdir().unwrap();
