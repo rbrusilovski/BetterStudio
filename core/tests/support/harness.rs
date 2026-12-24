@@ -69,6 +69,8 @@ pub struct Options<'a> {
     /// The project folder of an earlier harness ([`Harness::stop`]), used as it is instead of a
     /// new one: the same project, files and evidence after a daemon restart.
     pub project: Option<TempDir>,
+    /// The operations.
+    pub registry: Registry,
 }
 
 impl Default for Options<'_> {
@@ -82,6 +84,7 @@ impl Default for Options<'_> {
             configure: |_| {},
             door: false,
             project: None,
+            registry: Registry::builtin(),
         }
     }
 }
@@ -189,7 +192,7 @@ impl Harness {
         let session = open_session(&sessions, project.path());
         let state = DaemonState::with_studio(sessions, host);
         let mut dispatcher =
-            Dispatcher::with_state(Registry::builtin(), state, DEFAULT_IDEMPOTENCY_CAP);
+            Dispatcher::with_state(options.registry, state, DEFAULT_IDEMPOTENCY_CAP);
         for (name, deadline) in options.deadlines {
             dispatcher = dispatcher.with_deadline(name, *deadline);
         }

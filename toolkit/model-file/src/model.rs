@@ -44,6 +44,8 @@ pub struct Object {
     /// Its mesh, in [`ModelFile::meshes`]. None for a mesh on bones, which its object doesn't
     /// place; that is listed in [`ModelFile::left_out`].
     pub mesh: Option<usize>,
+    /// Whether it has a mesh on bones.
+    pub on_bones: bool,
     /// Where it sits relative to its parent.
     pub local: Matrix,
     /// Where it sits in the scene.

@@ -35,6 +35,7 @@ use betterstudio_protocol::digest::sha256_hex;
 use model::LeftOutList;
 
 pub use error::{OversizedMesh, ReadError};
+pub use gltf::has_link;
 pub use model::{
     Alpha, Bounds, Image, ImageFormat, ItemKind, LeftOut, Material, Matrix, Mesh, ModelFile,
     Object, Piece, Why,
