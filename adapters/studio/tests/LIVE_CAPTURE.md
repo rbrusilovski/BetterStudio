@@ -47,7 +47,7 @@ Then look yourself:
 
 In Part 2, after 2b, run `aside.json` twice more. With a script tab in front it must be refused (`blank_picture` or `not_drawing`). With Studio minimised (macOS: with Stage Manager off too, so that it goes to the Dock) it must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
 
-Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.** Only step 8 is different.
+Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.** Only the menu of step 8 is different, also where step 7 uses it.
 
 1. Dock panels beside and below the 3D view until it is as narrow and as short as they allow. Run `here.json`. `view_too_small` or `blank_picture` is no FAIL here: a good picture can be refused in a small view, and the message must say to make it bigger. Do so a little at a time until it is `succeeded`. Note each `viewport`, and the picture's `width` and `height` at the end. It is a FAIL if that takes a view of more than about 600 by 600.
 2. Without changing the panels, put a script tab in front and run `aside.json`. It must be refused (`blank_picture`, `not_drawing` or `view_too_small`). Then, with the tab still in front, make the room for the 3D view smaller still and run it again: refused too.
@@ -56,7 +56,7 @@ Then a small view. The view's size is in `output.answer.viewport`, or in `detail
 5. Windows only: note the screen's scale (Settings > System > Display). Set it as high as it goes, 300% or more if it can, and restart Studio. Make the 3D view about 480 by 480 by its `viewport`, put a script tab in front and run `aside.json`: it must be refused. Then set the scale back.
 6. A notice on the view, on macOS and Windows.
    1. Give the 3D view its usual size again and leave it in front. Open the Command Bar (Window > Script menu, or Ctrl+9 on Windows and Cmd+9 on macOS), paste all of the lines below into it at once and run them with its Run button, or Ctrl+Enter (Cmd+Enter on macOS). Several lines need File > Beta Features > Multi-line Command Bar. Without that, put them behind each other on one line, with a space between, and press Enter. A dark box like a plugin's notice appears at the bottom right of the view. If it says that it may not write to `CoreGui`, change the last line to `gui.Parent = game:GetService("StarterGui")` and note that. If no box appears at all, this step is NOT RUN: say what you saw.
-   2. Run `here.json`: `succeeded`, and the picture shows the view. The box itself isn't in it: Studio leaves it out of a picture of a shown view.
+   2. Run `here.json`: `succeeded`, and the picture shows the view. Only the view decides. Note whether the box is in the picture too: on macOS a box in `CoreGui` wasn't, one in `StarterGui` would be, and on Windows nobody has looked.
    3. Put a script tab in front and run `here.json` and `aside.json`: both must be refused with `blank_picture`.
    4. Go back to the 3D view and make it small **while it is in front**, because a hidden view keeps reporting its old size. Aim for about 400 by 450. If `here.json` gives `view_too_small`, that is no FAIL: make the view a little bigger. Then put the script tab in front and run both files again: refused.
    5. If a real plugin's notice is there, such as Rojo's, do 2 and 3 with that too.
@@ -80,14 +80,14 @@ gui.Parent = game:GetService("CoreGui")
 
 Steps 7 and 8 only gather facts for a later change. Write down what you see: there is no PASS or FAIL.
 
-7. Whether something drawn on the view tells a hidden one from a shown one. On macOS the box of step 6 and Studio's view cube were in every picture of a hidden view and in none of a shown one, always in Edit mode or in a playtest with the view shown. If that always holds, BetterStudio could draw a small mark itself and look for it. Run the lines of step 6 again, and note for each case below whether the box and the cube are in the picture. A refused picture isn't saved: take it with `screen_capture` of Roblox's own Studio tools, without a camera.
+7. Whether something drawn on the view tells a hidden one from a shown one. On macOS the box of step 6 and Studio's view cube were in every picture of a hidden view and in none of a shown one, always in Edit mode or in a playtest with the view shown. If that always holds, BetterStudio could draw a small mark itself and look for it. Run the lines of step 6 again, and note for each case below whether the box and the cube are in the picture. A refused picture isn't saved, so let Claude Code take it with `screen_capture` of Roblox's own Studio tools, without a camera.
    1. The view shown, and then a script tab in front. On Windows both are new.
    2. In a playtest, the same two. Note too whether the box is on screen then.
    3. Studio minimised, on macOS to the Dock.
-   4. The view cube switched off in Studio, with a script tab in front.
-   5. The menu of step 8 over the view, with a script tab in front.
+   4. Studio's view cube (View Selector) switched off, with a script tab in front. Where its switch is hasn't been checked: look in the 3D view's own settings and Studio's menus, and note where it was. Without one this case is NOT RUN. Switch the cube on again before you go on.
+   5. With step 8's menu over the view, and a script tab in front. Do this one during step 8, with the box still there.
 
-   Note also whether putting the box there or taking it away adds an undo step. Then take the box away.
+   Note also whether putting the box there or taking it away adds an undo step. Take the box away after step 8.
 
 8. Whether Studio draws a place's own menu on a hidden view. With the 3D view in front, run the lines below in the Command Bar: a menu of coloured tiles covers the view. Run `here.json`: the picture shows the tiles. Put a script tab in front and run `here.json` again. Note whether it is `succeeded` or `blank_picture`, and keep the picture. On macOS it was `succeeded` with the tiles on it, which is a known limit. Close the place without saving afterwards.
 
