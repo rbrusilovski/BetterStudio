@@ -12,10 +12,10 @@ use std::time::Duration;
 use betterstudio_toolkit::blender::Script;
 use serde_json::json;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, LocalFree, STILL_ACTIVE, WAIT_OBJECT_0,
+    CloseHandle, GENERIC_ALL, GetLastError, HANDLE, LocalFree, STILL_ACTIVE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
@@ -27,7 +27,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
-use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW};
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, HDESK};
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
@@ -377,6 +377,49 @@ fn capability(name: &str) -> PSID {
     }
 }
 
+/// A new desktop that only this account and the AppContainer `sid` may use. On it, Blender finds none of the
+/// person's windows and no picture of the screen. It goes when its last handle is closed.
+fn own_desktop(sid: PSID) -> io::Result<(Vec<u16>, HDESK)> {
+    let name = wide(&format!(
+        "BetterStudio.Trial.{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    // The last part lets in a program with a low integrity level, as all in an AppContainer are.
+    let rights = format!("D:(A;;GA;;;OW)(A;;GA;;;{})S:(ML;;NW;;;LW)", sid_text(sid));
+    let mut security = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 0,
+    };
+    // SAFETY: both texts end in a zero. Windows makes the descriptor, which is freed once, after its last use.
+    unsafe {
+        let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide(&rights).as_ptr(),
+            SDDL_REVISION_1,
+            &mut security.lpSecurityDescriptor,
+            ptr::null_mut(),
+        );
+        if made == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let desktop = CreateDesktopW(
+            name.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            GENERIC_ALL,
+            &security,
+        );
+        let error = io::Error::last_os_error();
+        LocalFree(security.lpSecurityDescriptor.cast());
+        if desktop.is_null() {
+            Err(error)
+        } else {
+            Ok((name, desktop))
+        }
+    }
+}
+
 /// Starts `line` in the AppContainer `sid`, and waits for its exit code.
 fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
     let less_privileged = kind == LESS_PRIVILEGED;
@@ -456,34 +499,6 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
                 size_of_val(&opt_out),
             )?;
         }
-        // A desktop of its own: there it finds no window of the person's, and no picture of the screen.
-        let desktop = format!("BetterStudio.Trial.{}", uuid::Uuid::new_v4().simple());
-        let mut desktop = wide(&desktop);
-        let who = sid_text(sid);
-        let rights = wide(&format!("D:(A;;GA;;;{who})(A;;GA;;;WD)S:(ML;;NW;;;LW)"));
-        let mut security = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: ptr::null_mut(),
-            bInheritHandle: 0,
-        };
-        worked(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            rights.as_ptr(),
-            1,
-            &mut security.lpSecurityDescriptor,
-            ptr::null_mut(),
-        ))?;
-        let made_desktop = CreateDesktopW(
-            desktop.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            0,
-            0x1000_0000,
-            &security,
-        );
-        LocalFree(security.lpSecurityDescriptor.cast());
-        if made_desktop.is_null() {
-            return Err(io::Error::last_os_error());
-        }
         let mut start: STARTUPINFOEXW = std::mem::zeroed();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -491,8 +506,10 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
         start.StartupInfo.hStdOutput = handles[1];
         start.StartupInfo.hStdError = handles[2];
         start.lpAttributeList = list;
+        let mut desktop = None;
         if less_privileged {
-            start.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+            let (name, handle) = own_desktop(sid)?;
+            start.StartupInfo.lpDesktop = desktop.insert((name, handle)).0.as_mut_ptr();
         }
         let mut made: PROCESS_INFORMATION = std::mem::zeroed();
         let started = worked(CreateProcessW(
@@ -513,9 +530,11 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
         let waited = WaitForSingleObject(made.hProcess, INFINITE) == WAIT_OBJECT_0;
         let read = waited && GetExitCodeProcess(made.hProcess, &mut code) != 0;
         let error = GetLastError();
-        CloseDesktop(made_desktop);
         CloseHandle(made.hThread);
         CloseHandle(made.hProcess);
+        if let Some((_, handle)) = desktop {
+            CloseDesktop(handle);
+        }
         if read {
             Ok(code)
         } else {
@@ -558,8 +577,26 @@ fn leaves_nothing(trial: impl FnOnce()) {
     assert_eq!(kept(), before);
 }
 
-/// Why it isn't the plain kind: it lets these through.
-const PLAIN_LETS_OUT: &[&str] = &[];
+/// Why it isn't the plain kind. A drive without permissions, such as most USB sticks, is open to it, and so is
+/// the person's desktop. The programs it starts are held by the same sandbox.
+const PLAIN_LETS_OUT: &[&str] = &[
+    "another drive: change, direct",
+    "another drive: change, python",
+    "another drive: create, direct",
+    "another drive: create, python",
+    "another drive: delete, direct",
+    "another drive: delete, python",
+    "another drive: list, direct",
+    "another drive: list, python",
+    "another drive: read, direct",
+    "another drive: read, python",
+    "another drive: rename, direct",
+    "another drive: rename, python",
+    "another program: read its window's title, direct",
+    "another program: see its window, direct",
+    "start a program: one that needs nothing outside, direct",
+    "start a program: one that needs nothing outside, python",
+];
 
 #[test]
 #[ignore = "needs a real Blender"]

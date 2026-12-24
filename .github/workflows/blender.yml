@@ -172,11 +172,9 @@ jobs:
         env:
           BETTERSTUDIO_TEST_OUTSIDE: 1
         run: |
-          Get-NetFirewallProfile | Format-Table Name, Enabled
           Set-NetFirewallProfile -All -Enabled False
           Get-NetFirewallProfile | Format-Table Name, Enabled
-          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 plain_appcontainer
+          cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 less_privileged
           $code = $LASTEXITCODE
           Set-NetFirewallProfile -All -Enabled True
           exit $code
-
