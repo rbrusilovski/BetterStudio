@@ -33,6 +33,9 @@ const PROVIDER: &str = "ServiceProvider";
 /// The class of the whole game. Its page doesn't list the services it gives out, and those of the
 /// other classes that do name theirs.
 const WHOLE_GAME: &str = "DataModel";
+/// The classes that give out settings. What their pages name isn't the game's. Of any other class
+/// this isn't believed, or a new page could take services away from the game.
+const SETTINGS: [&str; 2] = ["UserSettings", "GlobalSettings"];
 /// How the page of a service says that it is one of Studio's settings, which aren't the game's.
 const STUDIO_SETTINGS: &str = "Studio's settings";
 /// Objects of a class with this method have children, which code can also reach by their names.
@@ -382,6 +385,7 @@ impl Names {
     pub fn provides(&self, class: At) -> bool {
         let named = |at: At, name: &str| self.all[at].kind == "class" && self.all[at].name == name;
         named(class, WHOLE_GAME)
+            || SETTINGS.iter().any(|name| named(class, name))
             || named(class, PROVIDER)
             || self
                 .ancestors(class)
@@ -390,13 +394,14 @@ impl Names {
     }
 
     /// Whether `service` counts as one of `giver`'s: its page names it, or it is the whole game's
-    /// and no other page, nor the service's own, says something else.
+    /// and neither its own page nor that of a class for settings says something else.
     pub fn gives(&self, giver: At, service: At) -> bool {
         let names = |at: &At| self.given.get(at).is_some_and(|of| of.contains(&service));
+        let for_settings = |at: &&At| SETTINGS.contains(&self.all[**at].name.as_str());
         names(&giver)
             || (self.all[giver].name == WHOLE_GAME
                 && !self.studio_settings.contains(&service)
-                && !self.given.keys().any(names))
+                && !self.given.keys().filter(for_settings).any(names))
     }
 
     pub fn get(&self, at: At) -> &Name {
@@ -516,6 +521,14 @@ impl Names {
             .filter(|at| self.all[*at].owner == *at)
             .filter(|at| kind.is_none_or(|kind| self.all[*at].kind == kind))
             .collect()
+    }
+
+    /// The types called `name` that a variable can hold a value of. An enum or a list of globals with
+    /// the name of a class doesn't come between.
+    fn types_of_values(&self, name: &str) -> Vec<At> {
+        let mut found = self.types(None, name);
+        found.retain(|at| ["class", "datatype"].contains(&self.all[*at].kind.as_str()));
+        found
     }
 
     /// What is called exactly `text`, its type included.
@@ -716,7 +729,7 @@ impl Names {
             && let Some(of) = self.variables.get(&variable)
         {
             let why = format!("`{owner}` is a global variable of {}.", in_words(of));
-            found.push((self.types(None, of), why));
+            found.push((self.types_of_values(of), why));
         }
         if self
             .types(kind, owner)
@@ -850,7 +863,7 @@ impl Names {
         let variable = variable.filter(|_| kind.is_none_or(|kind| kind == "global"));
         if let Some(variable) = variable {
             let of = self.variables.get(&variable);
-            let types = of.map_or(Vec::new(), |of| self.types(None, of));
+            let types = of.map_or(Vec::new(), |of| self.types_of_values(of));
             // Nobody can say what such a variable holds.
             if types.is_empty() {
                 let why = match of {

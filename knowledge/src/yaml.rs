@@ -10,7 +10,7 @@ use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::TScalarStyle;
 
 /// How deep a file may nest. The engine reference goes to 5.
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = 8;
 
 /// One YAML value. Map keys are sorted, so the same file always serializes to the same text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

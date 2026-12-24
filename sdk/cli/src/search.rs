@@ -69,7 +69,7 @@ fn refusal(refused: Refused) -> Refused {
 /// terminal does break a long one, but then it has no space, so no rest reads like a line of ours.
 /// An address in a title or a quote can hold anything.
 pub fn wrapped(text: &str) -> String {
-    broken(text, WIDEST, |line| {
+    broken(text, |line| {
         let marked = line.trim_start_matches(' ').starts_with("| ");
         match line.find("| ") {
             _ if is_address(line) || is_command(line) => None,

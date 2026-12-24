@@ -12,7 +12,8 @@ mod facts;
 pub(crate) mod names;
 pub(crate) mod near;
 
-use std::collections::{BTreeMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -50,6 +51,8 @@ const MOST_ALWAYS: usize = 2_500;
 const MOST_CAPABILITIES: usize = 5;
 /// What an answer may always cost.
 const LEAST_TOKENS: usize = 1_000;
+/// Always kept for a part that somebody reads on, so that every step gets further.
+const LEAST_READ: usize = 150;
 /// Kept free for what an answer is wrapped in: the operation's name and status, and warnings.
 const WRAPPING: usize = 250;
 /// How much of each long part an answer has when nobody asked for that part.
@@ -469,15 +472,18 @@ fn files(folder: &Path) -> Option<Files> {
 }
 
 impl Reader {
-    /// Has the answers after this cost `more` tokens less and a few beside, for who shows them in a
-    /// longer form. False, and no change, where too little would be left to show.
-    pub fn keep_free(&mut self, more: usize) -> bool {
-        let free = self.free + more + 50;
-        let can_be = free <= MOST_TOKENS - WRAPPING - LEAST_TOKENS;
-        if can_be {
-            self.free = free;
+    /// Has the answers after this cost less, for who shows them in a longer form that cost `tokens`.
+    /// False where they can't cost less.
+    pub fn make_room(&mut self, tokens: usize) -> bool {
+        let most = MOST_TOKENS - WRAPPING - self.free;
+        // What makes the other form longer is most likely in all of it.
+        let fits = (most * MOST_TOKENS / tokens.max(1)).saturating_sub(50);
+        let fits = fits.max(LEAST_TOKENS);
+        let less = fits < most;
+        if less {
+            self.free = MOST_TOKENS - WRAPPING - fits;
         }
-        can_be
+        less
     }
 
     /// Answers `query` from the snapshot in `place`.
@@ -506,6 +512,7 @@ impl Reader {
                     names: Arc::clone(&known.names),
                     index: Arc::clone(&known.index),
                     most,
+                    deprecated: RefCell::default(),
                 });
             }
             *checked = None;
@@ -543,6 +550,7 @@ impl Reader {
                 names,
                 index,
                 most,
+                deprecated: RefCell::default(),
             })
         })
     }
@@ -618,6 +626,8 @@ pub struct Reference {
     pub(crate) index: search::Shared,
     /// The most tokens that an answer may cost by itself.
     pub(crate) most: usize,
+    /// Whether the entries asked about so far are deprecated: a page can name one a thousand times.
+    deprecated: RefCell<HashMap<At, bool>>,
 }
 
 /// One answer while it is put together: everything there is, and how much of it is shown.
@@ -820,6 +830,8 @@ impl Reference {
         let names: Vec<&str> = query.names.iter().map(String::as_str).collect();
         let asked = names.len();
         let most = self.most;
+        // Everything else has to leave this free.
+        let kept = query.read.map_or(0, |_| LEAST_READ);
         let from = query.from.unwrap_or(0) as usize;
         let room = |tokens| match query.read {
             Some(part) => Room::only(part, from, tokens),
@@ -830,13 +842,13 @@ impl Reference {
         let mut drafts = Vec::new();
         for name in names {
             let draft = [self.draft(name)?];
-            let fits = cost(&self.lookup(&draft, 1, room(0))?) <= most;
+            let fits = cost(&self.lookup(&draft, 1, room(0))?) + kept <= most;
             drafts.extend(draft);
             if !fits {
                 break;
             }
         }
-        while cost(&self.lookup(&drafts, asked, room(0))?) > most {
+        while cost(&self.lookup(&drafts, asked, room(0))?) + kept > most {
             if drafts.len() > 1 {
                 drafts.pop();
             } else if !drafts[0].drop_a_field() && !drafts[0].drop_an_entry() {
@@ -911,7 +923,13 @@ impl Reference {
     pub(crate) fn is_deprecated(&self, name: &str) -> Result<bool> {
         let hits = self.names.exactly(name);
         for hit in &hits {
-            if !facts::deprecated(&self.snapshot, &self.names.get(hit.at).id)? {
+            let known = self.deprecated.borrow().get(&hit.at).copied();
+            let is = match known {
+                Some(is) => is,
+                None => facts::deprecated(&self.snapshot, &self.names.get(hit.at).id)?,
+            };
+            self.deprecated.borrow_mut().insert(hit.at, is);
+            if !is {
                 return Ok(false);
             }
         }
@@ -925,7 +943,7 @@ impl Reference {
             .iter()
             .map(|hit| facts::read(&self.snapshot, &self.names, hit))
             .collect::<Result<_>>()?;
-        let each = MOST_ALWAYS / facts.len().max(1);
+        let each = MOST_ALWAYS.min(self.most / 2) / facts.len().max(1);
         facts.iter_mut().for_each(|facts| facts.shorten(each));
         // The forms of one function have one name.
         let label = |list: &[At]| {

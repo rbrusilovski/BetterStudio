@@ -719,7 +719,9 @@ impl Reference {
                 told.roblox_says = self.message(at)?;
                 if let Some(message) = &told.roblox_says {
                     let instead = self.replacement_in(message, at)?;
-                    told.right_name = instead.map(|at| names.ask(at));
+                    told.right_name = instead
+                        .map(|at| names.ask(at))
+                        .filter(|name| is_right_name(name));
                 }
                 told.roblox_says = told
                     .roblox_says
@@ -761,7 +763,7 @@ impl Reference {
                  what it is called on, and the text doesn't tell."
             ),
             _ => {
-                told.right_name = Some(ask.clone());
+                told.right_name = Some(ask.clone()).filter(|name| is_right_name(name));
                 match names.sign(at) {
                     Some(':') => format!(
                         "`{ask}` is there, but it needs what it is called on: with `:`, or as its \
@@ -979,6 +981,18 @@ impl Reference {
             _ => None,
         })
     }
+}
+
+/// The longest part of a name that a script is told to use. Roblox's longest has 53 letters.
+const LONGEST_PART: usize = 60;
+
+/// Whether `name` is only a name, such as `Widget.Speed`: a source's could also be a sentence, which
+/// would read as BetterStudio's advice.
+fn is_right_name(name: &str) -> bool {
+    name.split(['.', ':']).all(|part| {
+        let fits = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        (1..=LONGEST_PART).contains(&part.len()) && part.chars().all(fits)
+    })
 }
 
 fn is_a_level(mark: &str) -> bool {

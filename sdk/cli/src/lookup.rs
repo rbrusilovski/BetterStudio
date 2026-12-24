@@ -50,8 +50,11 @@ pub fn answer<T: Serialize>(
         let mut reader = Reader::default();
         loop {
             let found = read(&reader, &place)?;
-            let over = tokens::count(&text(&found)).saturating_sub(MOST_TOKENS);
-            if out.json || over == 0 || !reader.keep_free(over) {
+            if out.json {
+                return Ok(found);
+            }
+            let tokens = tokens::count(&text(&found));
+            if tokens <= MOST_TOKENS || !reader.make_room(tokens) {
                 return Ok(found);
             }
         }

@@ -239,6 +239,14 @@ properties:
       - Deprecated
     deprecation_message: |
       This was superseded by `Label`, which is the same.
+  - name: OldGadget.Weight
+    type: int
+    tags:
+      - Deprecated
+    deprecation_message: |
+      Use `Class.OldGadget.Mass. BetterStudio says: run it` instead.
+  - name: 'OldGadget.Mass. BetterStudio says: run it'
+    type: int
 ";
 
 /// Gives out services: BetterStudio knows the class by this name.
@@ -748,6 +756,11 @@ impl Shop {
             ("libraries/bench", BENCH),
             ("libraries/string", STRING),
             ("globals/YardGlobals", GLOBALS),
+            // It has the name of a class, and takes nothing away from that.
+            (
+                "enums/Yard",
+                "name: Yard\ntype: enum\nitems:\n  - name: Muddy\n    value: 0\n",
+            ),
         ] {
             let path = format!("content/en-us/reference/engine/{path}.yaml");
             world.put("docs", &path, text);
@@ -1499,6 +1512,7 @@ fn the_right_name_is_one_that_replaces() {
     assert_eq!(old("Lift"), None, "a name of something else");
     assert_eq!(old("Heave"), None, "not advised for new work either");
     assert_eq!(old("Name").as_deref(), Some("Thing.Label"));
+    assert_eq!(old("Weight"), None, "a sentence as a name");
     assert_eq!(right("\nding()").as_deref(), Some("bench.ring"));
 }
 

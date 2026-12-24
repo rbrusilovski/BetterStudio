@@ -61,12 +61,16 @@ const NAMED: f64 = 2.0;
 const OTHER_SIDE: f64 = 0.5;
 /// The most words of one question that are looked for.
 const MOST_WORDS: usize = 40;
+/// How well a passage matches: higher is better.
+const BY_RANK: &str = "-bm25(f, 4.0, 1.0)";
+/// For who only needs to know which passages match: that is much quicker.
+const UNRANKED: &str = "0.0";
 /// A misspelled word is only read as one that is in the sources at least this often.
 const COMMON: u32 = 20;
-/// Of two words that it could be, one that is on no more pages than this, and on this many times
-/// fewer than the other, is most likely misspelled itself.
+/// A word that no more pages have than this can be misspelled itself. So can one that this many times
+/// more pages have in another spelling.
 const RARE: u32 = 3;
-const RARE_BESIDE: u32 = 20;
+const RARE_BESIDE: u32 = 10;
 /// Two words of a question are also looked for as one when Roblox writes them so this often.
 const WRITTEN_AS_ONE: u32 = 3;
 /// Two words with a capital are the name of something else, such as `Open Cloud`, when this many of
@@ -209,6 +213,8 @@ pub(crate) struct Hits {
     pub unknown: Vec<String>,
     /// Misspelled words, and what each was read as.
     pub read_as: Vec<(String, String)>,
+    /// These only fit when a word that the sources have was misspelled in the question.
+    pub is_guess: bool,
     /// The question has more words than are looked for.
     pub cut: bool,
 }
@@ -287,6 +293,11 @@ fn without_short_forms(question: &str) -> String {
 pub(crate) fn is_ignored(word: &str) -> bool {
     let word = word.to_lowercase();
     word.chars().count() < 2 || IGNORED.split_whitespace().any(|ignored| ignored == word)
+}
+
+/// Whether a word on `pages` is rare beside one on `others`.
+fn is_rare_beside(pages: u32, others: u32) -> bool {
+    pages.saturating_mul(RARE_BESIDE) <= others
 }
 
 /// Whether `question` has nothing but such words.
@@ -482,18 +493,15 @@ impl Index {
         if !found.hits.is_empty() {
             return Ok(found);
         }
-        // Pages with the same misspelled word mustn't hide what was meant. An answer that has
-        // something stays as it is, though: a rare word is most often spelled right.
-        let doubted = self.search_once(question, named, &other_side, page, true)?;
-        Ok(if doubted.hits.is_empty() {
-            found
-        } else {
-            doubted
-        })
+        // A few pages with the same misspelled word mustn't hide what was meant. A rare word is most
+        // often spelled right, though, so this is never more than a guess.
+        let mut doubted = self.search_once(question, named, &other_side, page, true)?;
+        doubted.is_guess = !doubted.read_as.is_empty() && !doubted.hits.is_empty();
+        Ok(if doubted.is_guess { doubted } else { found })
     }
 
-    /// With `doubt`, a word that the sources have is also looked for as the more common one that it
-    /// is most like. That only adds to what it brings.
+    /// With `doubt`, a rare word that looks like a slip is also looked for as the common one that was
+    /// meant. Then a passage must have every word.
     fn search_once(
         &self,
         question: &str,
@@ -605,7 +613,11 @@ impl Index {
         };
         let wanted = |at: usize, score: &Score| {
             let passage = &self.passages[at];
-            let enough = self.share(at, &rows, score, odd) >= ENOUGH;
+            let enough = if doubt {
+                score.has.iter().all(|has| *has)
+            } else {
+                self.share(at, &rows, score, odd) >= ENOUGH
+            };
             if passage.spot.is_ours() {
                 (enough && telling(score)) || passage.is_about(&named.functions)
             } else {
@@ -781,7 +793,12 @@ impl Index {
             }
             let is_unknown = shares.by_passage.is_empty();
             if is_unknown || doubt {
-                match self.correction(&asked) {
+                let meant = self.correction(&asked);
+                match meant.filter(|word| is_unknown || self.may_be_a_slip(&asked, word)) {
+                    Some(word) if doubt && is_ignored(word) => {
+                        found.read_as.push((asked, word.to_string()));
+                        continue;
+                    }
                     Some(word) => {
                         let corrected = self.shares(&[word.to_string()])?;
                         found.read_as.push((asked.clone(), word.to_string()));
@@ -801,22 +818,28 @@ impl Index {
         Ok(rows)
     }
 
+    /// Whether `asked` can be a misspelled `word` although some pages have it: it looks like one, and
+    /// only a few pages have it, also beside those that have the other.
+    fn may_be_a_slip(&self, asked: &str, word: &str) -> bool {
+        let pages = |word: &str| self.vocabulary.get(word).map_or(0, |known| known.pages);
+        let is_rare = pages(asked) <= RARE || is_rare_beside(pages(asked), pages(word));
+        is_rare && near::is_slip(asked, word)
+    }
+
     /// The common word that is most likely meant by a misspelled one: the closest, but not one that
-    /// is rare beside another close one, which is most likely misspelled too. A word that the
-    /// sources have is only read as a more common one.
+    /// itself looks like a slip of a far more common one.
     fn correction(&self, asked: &str) -> Option<&str> {
         let common = self.vocabulary.iter();
         let common = common.filter(|(word, known)| known.times >= COMMON && *word != asked);
         let common = common.map(|(word, known)| (word.as_str(), known.pages));
         let close = near::closest(asked, common);
-        let most = close.iter().map(|(_, pages)| *pages).max()?;
-        let mut close = close.into_iter();
-        let (word, pages) =
-            close.find(|(_, pages)| *pages > RARE || pages.saturating_mul(RARE_BESIDE) >= most)?;
-        let asked = self.vocabulary.get(asked);
-        asked
-            .is_none_or(|asked| pages > asked.pages)
-            .then_some(word)
+        let is_right = |(word, pages): &&(&str, u32)| {
+            let mut others = close.iter();
+            *pages > RARE
+                || !others
+                    .any(|(other, of)| is_rare_beside(*pages, *of) && near::is_slip(word, other))
+        };
+        close.iter().find(is_right).map(|(word, _)| *word)
     }
 
     /// How else the sources may write a word: `DataStore` as `data store`, `built` as `build`,
@@ -848,11 +871,11 @@ impl Index {
         let any: Vec<String> = forms.iter().map(|form| format!("\"{form}\"")).collect();
         let any = any.join(" OR ");
         let mut by_passage: HashMap<usize, Share> = HashMap::new();
-        for (at, rank) in self.matches(&any)? {
+        for (at, rank) in self.matches(&any, BY_RANK)? {
             let in_title = false;
             by_passage.insert(at, Share { rank, in_title });
         }
-        for (at, _) in self.matches(&format!("title : ({any})"))? {
+        for (at, _) in self.matches(&format!("title : ({any})"), UNRANKED)? {
             if let Some(share) = by_passage.get_mut(&at) {
                 share.in_title = true;
             }
@@ -977,19 +1000,19 @@ impl Index {
             if close.is_empty() {
                 continue;
             }
-            for (at, _) in self.matches(&close.join(" OR "))? {
+            for (at, _) in self.matches(&close.join(" OR "), UNRANKED)? {
                 *together.entry(at).or_default() += weight(pair) / all;
             }
         }
         Ok(together)
     }
 
-    /// The passages that match, with how well: higher is better.
-    fn matches(&self, query: &str) -> Result<Vec<(usize, f64)>> {
+    /// The passages that match, each with `value`.
+    fn matches(&self, query: &str, value: &str) -> Result<Vec<(usize, f64)>> {
         let read = || -> rusqlite::Result<Vec<(usize, f64)>> {
             let mut read = self
                 .db
-                .prepare("SELECT rowid, -bm25(f, 4.0, 1.0) FROM f WHERE f MATCH ?1")?;
+                .prepare(&format!("SELECT rowid, {value} FROM f WHERE f MATCH ?1"))?;
             let rows = read.query_map([query], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?;
             rows.map(|row| row.map(|(at, rank)| (usize::try_from(at).unwrap_or(0), rank)))
                 .collect()
@@ -1491,8 +1514,16 @@ mod tests {
         assert_eq!(index.correction("sprockettt"), Some("sprocket"));
         assert_eq!(index.correction("trombon"), Some("trombone"));
         assert_eq!(index.correction("umbrella"), None);
-        // A common word that is spelled right has nothing to be read as.
-        assert_eq!(index.correction("sprocket"), None);
+        // A word that pages have is only doubted when few do and it looks like a slip.
+        for (asked, word, may_be) in [
+            ("sprockte", "sprocket", true),
+            ("sprockett", "sprocket", true),
+            ("sprocked", "sprocket", true),
+            ("sprocket", "sprockett", false),
+            ("flywheel", "trombone", false),
+        ] {
+            assert_eq!(index.may_be_a_slip(asked, word), may_be, "{asked}");
+        }
         // Neither the community's words nor Roblox's alone make this one common.
         assert_eq!(index.correction("flywhel"), Some("flywheel"));
     }

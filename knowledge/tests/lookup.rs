@@ -315,6 +315,28 @@ tags:
 deprecation_message: ''
 ";
 
+/// A service that the page of a class for settings names.
+const KNOB: &str = "\
+name: Knob
+type: class
+summary: ''
+inherits: []
+tags:
+  - Service
+deprecation_message: ''
+";
+
+/// BetterStudio knows it by its name. What it names isn't the whole game's.
+const SETTINGS: &str = "\
+name: UserSettings
+type: class
+summary: |
+  Has the Class.Knob.
+inherits: []
+tags: []
+deprecation_message: ''
+";
+
 /// A service that no page names. The class with the name BetterStudio knows the whole game by
 /// gives it out.
 const LAMP: &str = "\
@@ -424,6 +446,8 @@ fn world() -> World {
         ("classes/Foreman", FOREMAN),
         ("classes/Kiln", KILN),
         ("classes/Lamp", LAMP),
+        ("classes/Knob", KNOB),
+        ("classes/UserSettings", SETTINGS),
         ("classes/Dial", DIAL),
         ("classes/DataModel", WHOLE_SHOP),
         ("classes/Yard", YARD),
@@ -440,6 +464,13 @@ fn world() -> World {
         ("globals/ShopGlobals", GLOBALS),
         ("enums/Colour", &colour),
         ("enums/Shade", &shade),
+        // It has the name of a class, and takes nothing away from that.
+        (
+            "enums/DataModel",
+            &colour
+                .replace("Colour", "DataModel")
+                .replace("Common", "Whole"),
+        ),
     ] {
         world.put("docs", &format!("{ENGINE}/{path}.yaml"), text);
     }
@@ -1667,6 +1698,9 @@ fn a_service_asked_for_on_what_hands_it_out_is_known_as_a_class() {
         ("yard.Lamp", "Lamp", "DataModel"),
         ("DataModel.Lamp", "Lamp", "DataModel"),
         ("Foreman.Kiln", "Kiln", "Foreman"),
+        ("UserSettings.Knob", "Knob", "UserSettings"),
+        // Or one new page could take every service away from the game.
+        ("yard.Kiln", "Kiln", "DataModel"),
     ] {
         let answer = shop.ask(asked);
         assert_eq!(answer.status, Status::Found, "{asked}: {}", answer.says);
@@ -1686,7 +1720,7 @@ fn a_service_asked_for_on_what_hands_it_out_is_known_as_a_class() {
     for (asked, service) in [
         ("Foreman.Lamp", "Lamp (class)"),
         ("Kiln.Lamp", "Lamp (class)"),
-        ("yard.Kiln", "Kiln (class)"),
+        ("yard.Knob", "Knob (class)"),
     ] {
         let answer = shop.ask(asked);
         assert_eq!(answer.status, Status::Misplaced, "{asked}: {}", answer.says);
@@ -1704,10 +1738,10 @@ fn a_service_asked_for_on_what_hands_it_out_is_known_as_a_class() {
             answer.says
         );
     }
-    let kiln = shop.ask("yard.Kiln").says;
+    let knob = shop.ask("yard.Knob").says;
     assert!(
-        kiln.contains("the reference puts under `Foreman`"),
-        "{kiln}"
+        knob.contains("the reference puts under `UserSettings`"),
+        "{knob}"
     );
     // Other names there can be a child's.
     let child = shop.ask("yard.Widget");

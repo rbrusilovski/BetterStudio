@@ -10,6 +10,10 @@ fn most_different(letters: usize) -> usize {
     }
 }
 
+/// The shortest word that can be a slip of another, and from where on any slip counts, in letters.
+const SHORTEST_SLIP: usize = 5;
+const LONG: usize = 8;
+
 /// The candidates spelled nearly like `asked`, closest first, then by name.
 pub(crate) fn closest<'a, T>(
     asked: &str,
@@ -29,6 +33,22 @@ pub(crate) fn closest<'a, T>(
     near.into_iter()
         .map(|(_, name, what)| (name, what))
         .collect()
+}
+
+/// Whether `asked` looks like `word` with one slip: a letter left out or two swapped, and in a long
+/// word any other. In a short one, another letter most often makes another word: `court`, `count`.
+pub(crate) fn is_slip(asked: &str, word: &str) -> bool {
+    let letters = |text: &str| -> Vec<char> { text.to_lowercase().chars().collect() };
+    let (asked, word) = (letters(asked), letters(word));
+    let sorted = |of: &[char]| {
+        let mut of = of.to_vec();
+        of.sort_unstable();
+        of
+    };
+    asked.first() == word.first()
+        && asked.len() >= SHORTEST_SLIP
+        && steps(&asked, &word, 1) == Some(1)
+        && (asked.len() >= LONG || word.len() > asked.len() || sorted(&asked) == sorted(&word))
 }
 
 /// How many letters to add, take out, change or swap with their neighbour to get from `a` to `b`,
@@ -101,6 +121,30 @@ mod tests {
                 let found = within(a, b, most);
                 assert_eq!(found, (exactly <= most).then_some(exactly), "{a} {b}");
             }
+        }
+    }
+
+    #[test]
+    fn tells_a_slip_from_another_word() {
+        for (asked, word) in [
+            ("widgte", "widget"),
+            ("wdget", "widget"),
+            ("WIDGTE", "widget"),
+            ("sprockett", "sprocket"),
+            ("sprocked", "sprocket"),
+        ] {
+            assert!(is_slip(asked, word), "{asked}");
+        }
+        for (asked, word) in [
+            ("widget", "widget"),
+            // Short words that are right are often this close.
+            ("widged", "widget"),
+            ("widgets", "widget"),
+            ("wdge", "wedge"),
+            ("idget", "widget"),
+            ("wigdte", "widget"),
+        ] {
+            assert!(!is_slip(asked, word), "{asked}");
         }
     }
 

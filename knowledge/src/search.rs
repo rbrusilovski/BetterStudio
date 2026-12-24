@@ -395,6 +395,8 @@ struct Plan<'a> {
     question_sides: Vec<Side>,
     /// How many names were looked up.
     names: usize,
+    /// Everything found only fits when a word was misspelled.
+    is_guess: bool,
     /// The sources of `names`.
     sources: Vec<Source>,
     /// What isn't in the answer however short its quotes are, and how to get it.
@@ -551,6 +553,7 @@ impl Reference {
             question: &question.question,
             question_sides,
             names: names.len(),
+            is_guess: found.is_guess,
             sources,
             left_out,
         };
@@ -628,6 +631,7 @@ impl Reference {
             let there = plan.hits.len().saturating_sub(plan.from);
             answer.status = match (from_us, there) {
                 (0, 0) => Fits::NothingFound,
+                _ if found.is_guess => Fits::Weak,
                 (0, _) if found.weak => Fits::Weak,
                 _ if only_aside => Fits::Weak,
                 _ => Fits::Found,
@@ -1105,6 +1109,11 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
             Fits::Found => format!(
                 "These share words with the question, which doesn't mean that they answer it. If \
                  none does, {ASK_AGAIN}, before you say that the sources don't."
+            ),
+            Fits::Weak if plan.is_guess => format!(
+                "Nothing fits the question as it is written. These passages only fit if it has a \
+                 misspelled word. If it has none, {ASK_AGAIN}, before you say that the sources \
+                 don't."
             ),
             Fits::Weak => format!(
                 "Nothing fits well. These passages share words with the question, but are \

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use betterstudio_protocol::digest::sha256_hex;
+use betterstudio_skill_package::tokens;
 
 use crate::archive::{Files, shown};
 use crate::error::{Error, ErrorKind, Result};
@@ -188,6 +189,8 @@ const MOST_DATA: usize = 15_000;
 /// The longest of their values, in bytes, and the longest list. The longest today have 282 and 354.
 const LONGEST_VALUE: usize = 1_000;
 const LONGEST_LIST: usize = 1_000;
+/// The most tokens that a name may cost: an answer has it many times. The most today is 32.
+const COSTLIEST_NAME: usize = 50;
 /// The longest Studio build, in characters. Today's has 15. It is in every answer.
 const LONGEST_BUILD: usize = 40;
 
@@ -692,7 +695,7 @@ fn symbol(
     mut fields: BTreeMap<String, Node>,
 ) -> std::result::Result<Symbol, String> {
     let name = take_text(&mut fields, "name").ok_or("something in it has no name")?;
-    if name.len() > LONGEST_NAME {
+    if name.len() > LONGEST_NAME || tokens::count(&name) > COSTLIEST_NAME {
         return Err("a name in it is too long".into());
     }
     let plain = |c: char| c.is_ascii_graphic() || c == ' ';
@@ -917,6 +920,9 @@ mod tests {
         }
         let long = format!("Widget.{}", "a".repeat(LONGEST_NAME));
         assert!(member(&long).contains("a name in it is too long"));
+        // Each capital is a token of its own.
+        let costly = format!("Widget.{}", "A".repeat(COSTLIEST_NAME));
+        assert!(member(&costly).contains("a name in it is too long"));
     }
 
     #[test]

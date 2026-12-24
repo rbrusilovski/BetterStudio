@@ -1145,6 +1145,9 @@ fn a_misspelled_word_on_pages_does_not_hide_what_was_meant() {
     let read_as = |more: &[(&str, &str, &str)]| {
         let answer = ask(more, question);
         assert!(titles(&answer)[0].starts_with("Rack"), "{more:?}");
+        assert_eq!(answer.status, Fits::Weak, "{more:?}");
+        let is_guess = answer.says.contains("only fit if it has a misspelled word");
+        assert_eq!(is_guess, !more.is_empty(), "{}", answer.says);
         let read_as = answer.read_as.first();
         read_as.map(|word| word.read_as.clone())
     };
@@ -1159,6 +1162,11 @@ fn a_misspelled_word_on_pages_does_not_hide_what_was_meant() {
     let answer = ask(&wrong, "What is a spindel?");
     assert!(answer.read_as.is_empty(), "{answer:?}");
     assert_eq!(titles(&answer)[0], "Notes > Notes");
+    // A rare word that is spelled right isn't read as a common one that is close.
+    let brats = [("docs", "content/en-us/a.md", "# Notes\n\nTwo brats.\n")];
+    let answer = ask(&brats, "Are the brats dry?");
+    assert_eq!(answer.status, Fits::NothingFound, "{answer:?}");
+    assert!(answer.read_as.is_empty(), "{answer:?}");
 }
 
 /// A title stands in an answer several times, and once more for each part of its page.
