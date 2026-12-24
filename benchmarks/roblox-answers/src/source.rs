@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 
 /// One accepted repository: its name, the folder its pages are in, and whether it has a website
-/// whose addresses leave that folder out. Decision 0016's rows, and this repository's `docs/` for
-/// BetterStudio's own findings.
-const PLACES: [(&str, &str, bool); 8] = [
+/// whose addresses leave that folder out. Decision 0016's rows, and the folders of this repository
+/// with the records of BetterStudio's own findings.
+const PLACES: [(&str, &str, bool); 9] = [
     ("roblox/creator-docs", "content/en-us/", true),
     ("luau-lang/site", "src/content/docs/", true),
     ("roblox/roblox-studio-agent-plugin", "skills/", false),
@@ -15,6 +15,7 @@ const PLACES: [(&str, &str, bool); 8] = [
     ("roble3/cc-blender-skill", "plugin/skills/", false),
     ("roble3/cc-blender-skill", "knowledge/", false),
     ("rbrusilovski/betterstudio", "docs/", false),
+    ("rbrusilovski/betterstudio", "roadmap/plans/", false),
 ];
 
 /// Creator docs pages 0016's evidence says to skip, and release notes (row 6).
@@ -89,9 +90,7 @@ pub fn page(link: &str) -> Option<String> {
             match ending {
                 Some(".yaml") if !in_reference => None,
                 Some(ending) => accepted(repository, &path[..path.len() - ending.len()]),
-                None if !has_website && CODE.iter().any(|e| path.ends_with(e)) => {
-                    accepted(repository, path)
-                }
+                None if CODE.iter().any(|e| path.ends_with(e)) => accepted(repository, path),
                 None => None,
             }
         }
@@ -130,7 +129,11 @@ fn accepted(repository: &str, path: &str) -> Option<String> {
                 .any(|out| slashed.starts_with(out))
                 || (slashed.starts_with("reference/") && !slashed.starts_with("reference/engine/"))
         }
-        "luau-lang/site" | "rbrusilovski/betterstudio" => false,
+        "luau-lang/site" => false,
+        // Of the plans, only what was measured.
+        "rbrusilovski/betterstudio" => {
+            path.starts_with("roadmap/") && !slashed.contains("/evidence/")
+        }
         // The skill repositories: only files inside a named folder, and no tests.
         _ => !path.contains('/') || ["/tests/", "/evals/"].iter().any(|t| slashed.contains(t)),
     };
@@ -214,6 +217,8 @@ mod tests {
             "https://github.com/RobLe3/cc-blender-skill/blob/main/plugin/skills/a/b.py",
             "https://github.com/RobLe3/cc-blender-skill/blob/main/knowledge/a.md",
             "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0009-script-sync.md",
+            "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/plans/a/evidence/b/c.md",
+            "https://github.com/Roblox/creator-docs/blob/main/content/en-us/assets/a.py",
         ] {
             assert!(page(link).is_some(), "{link}");
         }
@@ -252,6 +257,10 @@ mod tests {
             "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/a/evals/b.md",
             "https://github.com/rbrusilovski/BetterStudio/blob/main/LICENSE",
             "https://github.com/rbrusilovski/BetterStudio/blob/main/README.md",
+            "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/ROADMAP.md",
+            "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/plans/a/PLAN.md",
+            "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/evidence/a.md",
+            "https://create.roblox.com/docs/assets/a.py",
             "https://evil.example/https://create.roblox.com/docs/studio/mcp",
         ] {
             assert_eq!(page(link), None, "{link}");

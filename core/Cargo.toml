@@ -69,6 +69,8 @@ rusqlite.workspace = true
 # Runs the import templates against the adapter's `mock_studio.luau`.
 mlua.workspace = true
 tempfile.workspace = true
+# The same crate with its test clock, which a test can stop and move (`tokio::time::pause`).
+tokio = { workspace = true, features = ["test-util"] }
 
 # Test-only, built only with the test-support feature: the fake Studio MCP server, built from the
 # adapter's test source (no copy), so the daemon's tests can start it through
