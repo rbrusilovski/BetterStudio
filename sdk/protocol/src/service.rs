@@ -133,10 +133,24 @@ pub struct OperationDescriptor {
     pub input_schema: Value,
     /// The JSON Schema of its `output`, generated from its output type.
     pub output_schema: Value,
-    /// Given exactly when the operation is a tool: one that `betterstudio tool` and the MCP
-    /// server's `tools` run.
+    /// Given when the operation runs as a tool does: it can be cancelled, and keeps to these
+    /// limits. That is every tool, and the two operations that run one for a skill
+    /// ([`OperationDescriptor::is_a_tool`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolFacts>,
+}
+
+/// Runs a read-only tool for a skill.
+pub const SKILLS_RUN: &str = "skills.run";
+/// Runs a tool that changes something for a skill.
+pub const SKILLS_RUN_CHANGE: &str = "skills.run_change";
+
+impl OperationDescriptor {
+    /// Whether this is a tool: one that `betterstudio tool` runs and that a skill can declare.
+    /// [`SKILLS_RUN`] and [`SKILLS_RUN_CHANGE`] aren't, though they run as one does.
+    pub fn is_a_tool(&self) -> bool {
+        self.tool.is_some() && ![SKILLS_RUN, SKILLS_RUN_CHANGE].contains(&self.name.as_str())
+    }
 }
 
 /// The most bytes a tool's result envelope may take as JSON. A bigger answer is saved in the

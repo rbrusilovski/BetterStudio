@@ -28,6 +28,7 @@ pub mod sync;
 
 use std::process::ExitCode;
 
+use betterstudio_protocol::{SKILLS_RUN, SKILLS_RUN_CHANGE};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 use clap::Parser;
 use clap::error::ErrorKind;
@@ -105,6 +106,10 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Skills(SkillsCommand::Inspect(args)) => skills::inspect(out, args).await,
         Command::Skills(SkillsCommand::Use(args)) => skills::start_use(out, args).await,
         Command::Skills(SkillsCommand::Read(args)) => skills::read(out, args).await,
+        Command::Skills(SkillsCommand::Run(args)) => op::run_for_skill(out, SKILLS_RUN, args).await,
+        Command::Skills(SkillsCommand::RunChange(args)) => {
+            op::run_for_skill(out, SKILLS_RUN_CHANGE, args).await
+        }
         Command::Skills(SkillsCommand::Report(args)) => skills::report_use(out, args).await,
         Command::Skills(SkillsCommand::Index(args)) => skills::index(out, &args),
         Command::Skills(SkillsCommand::Install(args)) => skills::install(out, args).await,

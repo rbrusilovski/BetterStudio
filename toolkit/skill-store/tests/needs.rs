@@ -122,29 +122,52 @@ fn a_tool_that_needs_more_than_the_skill_says_never_runs() {
     assert!(opened.gaps[0].contains("without declaring `blender`"));
 }
 
-/// How a skill runs a tool that changes something isn't decided, so none does. The agent still can.
+/// Rik's rule of 2026-12-24: a skill may run a tool that changes the project or the place, and never
+/// one for an upload or for what can't be undone.
 #[test]
-fn a_tool_that_changes_something_is_run_by_no_skill() {
-    let must = make("must", "1.0.0").tool("model.build", &[1], false);
-    let may = make("may", "1.0.0").tool("model.build", &[1], true);
-    let mut world = world(&[&must, &may]);
-    world.operation("model.build", 1, &[], &[]);
-    let built = world.computer.operations.last_mut().unwrap();
-    built.side_effects = betterstudio_protocol::SideEffects::ChangesProject;
-    for name in ["must", "may"] {
-        world.install(name).unwrap();
+fn some_tools_are_run_by_no_skill() {
+    use betterstudio_protocol::SideEffects::{
+        ChangesDaemon, ChangesProject, External, Irreversible, ReadOnly,
+    };
+    for (name, effects, runs) in [
+        ("model.build", ReadOnly, true),
+        ("model.build", ChangesProject, true),
+        ("model.build", ChangesDaemon, false),
+        ("model.build", External, false),
+        ("model.build", Irreversible, false),
+        // It uploads nothing itself, but that is what it is for.
+        ("asset.import_by_hand", ReadOnly, false),
+    ] {
+        let must = make("must", "1.0.0").tool(name, &[1], false);
+        let may = make("may", "1.0.0").tool(name, &[1], true);
+        let mut world = world(&[&must, &may]);
+        world.operation(name, 1, &[], &[]);
+        world.computer.operations.last_mut().unwrap().side_effects = effects;
+        for skill in ["must", "may"] {
+            world.install(skill).unwrap();
+        }
+        let opened = world.open("may").unwrap();
+        if runs {
+            let changes = effects != ReadOnly;
+            assert_eq!(opened.tools[name].changes, changes);
+            assert_eq!(world.open("must").unwrap().tools[name].changes, changes);
+            continue;
+        }
+        let err = world.open("must").unwrap_err();
+        assert_eq!(reason(&err), "never_for_a_skill", "{effects:?}");
+        assert!(opened.tools.is_empty());
+        assert!(
+            opened.gaps[0].contains("no skill can run it"),
+            "{:?}",
+            opened.gaps
+        );
     }
-    assert_eq!(
-        reason(&world.open("must").unwrap_err()),
-        "changes_something"
-    );
-    let opened = world.open("may").unwrap();
-    assert!(opened.tools.is_empty());
-    assert!(
-        opened.gaps[0].contains("no skill can run such a tool yet"),
-        "{:?}",
-        opened.gaps
-    );
+    // Nor does a skill run itself or another one.
+    let own = make("own", "1.0.0").tool("skills.run", &[1], false);
+    let mut world = world(&[&own]);
+    world.operation("skills.run", 1, &[], &[]);
+    let err = world.install("own").unwrap_err();
+    assert!(err.message.contains("isn't a tool that"), "{err:?}");
 }
 
 #[test]

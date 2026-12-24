@@ -85,6 +85,8 @@ pub(crate) struct Names {
     /// What each operator takes: left and right. Empty without engine data.
     operands: HashMap<At, (String, String)>,
     engine_data: bool,
+    /// Names that several types have.
+    several_types: HashSet<String>,
     /// Every character that a name has.
     letters: HashSet<char>,
 }
@@ -242,6 +244,13 @@ impl Names {
                 owner,
                 short,
             });
+        }
+        let mut types = HashSet::new();
+        for (at, name) in names.all.iter().enumerate() {
+            let called = name.name.trim();
+            if name.owner == at && !types.insert(called) {
+                names.several_types.insert(called.to_string());
+            }
         }
         names.read_engine_data(snapshot)?;
         names.read_given(snapshot)?;
@@ -435,7 +444,7 @@ impl Names {
                 Some((left, right)) => format!("{left} {} {right}", name.name),
                 None => format!("{}.{}", owner.name, name.name),
             },
-            _ if self.types(None, name.name.trim()).len() > 1 => {
+            _ if self.several_types.contains(name.name.trim()) => {
                 let word = prefix(&name.kind).unwrap_or_default();
                 format!("{word}.{}", name.name)
             }
@@ -550,24 +559,9 @@ impl Names {
             }
             _ => text,
         };
-        let mut readings = vec![Reading { kind: None, text }];
-        if let Some((word, rest)) = text.split_once('.')
-            && let Some((_, kind)) = KINDS.iter().find(|(name, _)| *name == word)
-            && !rest.is_empty()
-        {
-            readings.push(Reading {
-                kind: Some(kind),
-                text: rest,
-            });
-        }
-        let hits = self.hits(&readings);
-        if !hits.is_empty() {
-            let why = self.same_as_a_variable(text, &hits);
-            return self.found(text, hits, why);
-        }
-        let through = readings.iter().find_map(|reading| self.through(*reading));
-        if let Some(resolved) = through {
-            return resolved;
+        let readings = Self::readings(text);
+        if let Some(there) = self.there(text, &readings) {
+            return there;
         }
         if let Some((left, operator, right)) = operation(text) {
             return self.operators(left, operator, right);
@@ -591,6 +585,40 @@ impl Names {
             Some((owner, sign, member)) => self.missing_member(reading.kind, owner, sign, member),
             None => self.missing_name(reading),
         }
+    }
+
+    /// What has exactly the name `asked`, such as `Widget.Speed`, or `Speed` where only one type
+    /// has it. This is much quicker than [`Names::resolve`], which also looks for what is meant
+    /// when nothing has it.
+    pub fn exactly(&self, asked: &str) -> Vec<Hit> {
+        match self.there(asked, &Self::readings(asked)) {
+            Some(there) => there.hits,
+            None => self.on_one_type(asked),
+        }
+    }
+
+    /// The ways to read `text`: as a name, and with a word such as `Class.` in front of one.
+    fn readings(text: &str) -> Vec<Reading<'_>> {
+        let mut readings = vec![Reading { kind: None, text }];
+        if let Some((word, rest)) = text.split_once('.')
+            && let Some((_, kind)) = KINDS.iter().find(|(name, _)| *name == word)
+            && !rest.is_empty()
+        {
+            readings.push(Reading {
+                kind: Some(kind),
+                text: rest,
+            });
+        }
+        readings
+    }
+
+    fn there(&self, text: &str, readings: &[Reading<'_>]) -> Option<Resolved> {
+        let hits = self.hits(readings);
+        if !hits.is_empty() {
+            let why = self.same_as_a_variable(text, &hits);
+            return Some(self.found(text, hits, why));
+        }
+        readings.iter().find_map(|reading| self.through(*reading))
     }
 
     /// Text with a character that plain names never have. A few of Roblox's properties have spaces
@@ -1048,14 +1076,7 @@ impl Names {
                 ..Resolved::new(Status::NotInReference)
             },
             1 => Resolved {
-                hits: named
-                    .into_iter()
-                    .map(|at| Hit {
-                        at,
-                        inherited_by: None,
-                        hides: self.hidden_by(at),
-                    })
-                    .collect(),
+                hits: self.on_one_type(reading.text),
                 ..Resolved::new(Status::Found)
             },
             _ => Resolved {
@@ -1063,6 +1084,21 @@ impl Names {
                 ..Resolved::new(Status::Several)
             },
         }
+    }
+
+    /// The members called `short` without their type, when only one type has any.
+    fn on_one_type(&self, short: &str) -> Vec<Hit> {
+        let named = self.short.get(short).into_iter().flatten();
+        let places: HashSet<At> = named.clone().map(|at| self.all[*at].owner).collect();
+        if places.len() != 1 {
+            return Vec::new();
+        }
+        let hit = |at: &At| Hit {
+            at: *at,
+            inherited_by: None,
+            hides: self.hidden_by(*at),
+        };
+        named.map(hit).collect()
     }
 
     /// Types spelled nearly like `owner`, with `member` where they have it.

@@ -50,4 +50,4 @@ pub use shelf::Shelf;
 #[cfg(feature = "test-support")]
 pub use shelf::TEST_SKILLS_ENV;
 pub use store::{Done, Opened, Skill, State, Store, UNCONFIRMED, What};
-pub use uses::{OTHER_TOKENS, Page, SentPage, UseReport};
+pub use uses::{AllowedTool, CalledTool, OTHER_TOKENS, Page, SentPage, UseReport};

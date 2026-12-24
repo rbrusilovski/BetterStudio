@@ -41,7 +41,7 @@ mod unicode;
 
 pub use check::{
     ENTRY_TOKENS, HEADINGS, OTHER_TOKENS, OUTLINE_TOKENS, SUMMARY_TOKENS, USE_WHEN_TOKENS,
-    WORKFLOW_TOKENS,
+    WORKFLOW_TOKENS, why_no_skill_runs,
 };
 pub use finding::{
     FIND_BY_NUMBER_POWERSHELL, FIND_BY_NUMBER_SH, Finding, Reason, Refused, without_how_to_find,

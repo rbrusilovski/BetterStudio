@@ -55,6 +55,8 @@ test-support = ["betterstudio-core/test-support"]
 betterstudio-cli = { path = ".", features = ["test-support"] }
 # The made-up sources and download the `knowledge` tests build a snapshot from.
 betterstudio-knowledge = { path = "../../knowledge", features = ["test-support"] }
+# Runs the stand-in for Studio that the import's own tests use (`adapters/studio/tests/support`).
+mlua.workspace = true
 # Drives `betterstudio mcp` as a real MCP client would: started as a child, spoken to over stdio.
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 tempfile.workspace = true

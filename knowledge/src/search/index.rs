@@ -20,6 +20,9 @@ const LONG_SECTION: usize = 2_000;
 const LONGEST_HEADING: usize = 300;
 /// Headings after this many of one page are read as text. The most today is 75.
 const MOST_HEADINGS: usize = 500;
+/// And so are those after which the copies of its headings and its title would be longer than the
+/// page itself and this many bytes. The most today is a third of a page.
+const COPIED_HEADINGS: usize = 10_000;
 /// How much of a question a passage must share, with each word counted by how rare it is.
 const ENOUGH: f64 = 0.6;
 /// For every so many words of a question, one that a passage lacks isn't held against it: a long
@@ -57,8 +60,16 @@ const OTHER_SIDE: f64 = 0.5;
 const MOST_WORDS: usize = 40;
 /// A misspelled word is only read as one that is in the sources at least this often.
 const COMMON: u32 = 20;
-/// Two words of a question are also looked for as one when the sources write them so this often.
+/// Two words of a question are also looked for as one when Roblox writes them so this often.
 const WRITTEN_AS_ONE: u32 = 3;
+/// Two words with a capital are the name of something else, such as `Open Cloud`, when this many of
+/// Roblox's pages write them so.
+const WRITTEN_AS_A_NAME: usize = 2;
+/// With a type in it, such as `Team Create`, more must, and more than write them small. The entry
+/// of a class would be lost to pages that only once say `Red Player`.
+const WITH_A_TYPE: usize = 5;
+/// How many of the first passages are Roblox's, when that many share enough of the question.
+const LEAST_OF_ROBLOX: usize = 2;
 
 /// Words that say nothing about what a question is about.
 const IGNORED: &str = "a about across actually after again all already also always am an and another any anyone \
@@ -79,7 +90,7 @@ const IGNORED: &str = "a about across actually after again all already also alwa
 /// `way point` as `waypoint`. The others never join a neighbour, or `a part` would be `apart`.
 const HALF_A_NAME: [&str; 6] = ["game", "games", "start", "way", "work", "works"];
 /// These only join the word before them: `set up` is `setup`, but `up right` isn't `upright`.
-const SECOND_HALF: [&str; 6] = ["down", "off", "out", "over", "through", "up"];
+const SECOND_HALF: [&str; 7] = ["down", "in", "off", "out", "over", "through", "up"];
 
 /// Forms of one word that don't share a stem. This is English, not Roblox: what a word has to do
 /// with another is never guessed.
@@ -206,6 +217,8 @@ pub(crate) struct Index {
     titles: Vec<f64>,
     /// How often each word is in the sources.
     vocabulary: HashMap<String, u32>,
+    /// The same in Roblox's words alone, so that no other page decides what is written as one.
+    robloxs: HashMap<String, u32>,
 }
 
 /// The names in a question.
@@ -261,13 +274,14 @@ pub(crate) fn says_nothing(question: &str) -> bool {
     pieces(&without_short_forms(question)).all(is_ignored)
 }
 
-/// Two neighbours in a question as one word, when they can be one.
-fn joined(first: &str, second: &str) -> Option<String> {
+/// Two neighbours in a question as one word, when they can be one. With a hyphen between them they
+/// always can: `add-on` is `addon`, while `drag on` isn't `dragon`.
+fn joined(first: &str, second: &str, hyphen: bool) -> Option<String> {
     let first_can = !is_ignored(first) || HALF_A_NAME.contains(&first.to_lowercase().as_str());
     let small = second.to_lowercase();
     let half = HALF_A_NAME.iter().chain(&SECOND_HALF);
     let second_can = !is_ignored(second) || half.into_iter().any(|half| *half == small);
-    (first_can && second_can).then(|| format!("{first}{second}").to_lowercase())
+    (hyphen || (first_can && second_can)).then(|| format!("{first}{second}").to_lowercase())
 }
 
 /// `TweenService` as `Tween Service`, so that a question in plain words finds it.
@@ -337,8 +351,11 @@ pub(crate) struct Section {
     pub text: String,
 }
 
-/// A page in parts that can be read alone: by heading, and in several where that is long.
-pub(crate) fn sections(text: &str) -> Vec<Section> {
+/// A page in parts that can be read alone: by heading, and in several where that is long. `title`
+/// is what each part has above its headings.
+pub(crate) fn sections(title: &str, text: &str) -> Vec<Section> {
+    let most_copied = text.len() + COPIED_HEADINGS;
+    let mut copied = 0;
     let mut sections: Vec<Section> = Vec::new();
     let mut under: Vec<(usize, String)> = Vec::new();
     let mut part = String::new();
@@ -357,17 +374,19 @@ pub(crate) fn sections(text: &str) -> Vec<Section> {
         if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
             in_code = !in_code;
         }
-        let found = if in_code || headings == MOST_HEADINGS {
+        let found = if in_code || headings == MOST_HEADINGS || copied > most_copied {
             None
         } else {
             heading(line)
         };
         headings += usize::from(found.is_some());
-        if let Some((level, title)) = found {
+        if let Some((level, heading)) = found {
             end(&mut part, &under, from);
             from = at;
             under.retain(|(above, _)| *above < level);
-            under.push((level, title.chars().take(LONGEST_HEADING).collect()));
+            under.push((level, heading.chars().take(LONGEST_HEADING).collect()));
+            let above = under.iter().map(|(_, text)| text.len());
+            copied += title.len() + above.sum::<usize>();
         } else {
             part.push_str(line);
             let most = if line.trim().is_empty() {
@@ -393,9 +412,9 @@ impl Index {
         let mut passages = findings;
         read_pages(snapshot, &mut passages).map_err(unreadable)?;
         read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
-        let mut vocabulary = HashMap::new();
+        let (mut vocabulary, mut robloxs) = (HashMap::new(), HashMap::new());
         let db = Connection::open_in_memory().map_err(unreadable)?;
-        fill(&db, &passages, &mut vocabulary).map_err(unreadable)?;
+        fill(&db, &passages, &mut vocabulary, &mut robloxs).map_err(unreadable)?;
         let mut entries: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, passage) in passages.iter().enumerate() {
             if let Spot::Entry { name, .. } = &passage.spot {
@@ -408,6 +427,7 @@ impl Index {
             entries,
             titles: Vec::new(),
             vocabulary,
+            robloxs,
         };
         for passage in &index.passages[..ours] {
             let rows = index.rows(&passage.title.join(" "), &mut Hits::default())?;
@@ -503,8 +523,13 @@ impl Index {
         let best_first =
             |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
         for of_name in &mut entries {
-            of_name.sort_by(|a, b| best_first(&(rank(*a), *a), &(rank(*b), *b)));
-            of_name.truncate(PER_NAME);
+            let mut ranked: Vec<(f64, usize)> = of_name.iter().map(|at| (rank(*at), *at)).collect();
+            ranked.sort_by(best_first);
+            *of_name = ranked
+                .into_iter()
+                .take(PER_NAME)
+                .map(|(_, at)| at)
+                .collect();
         }
         let first_of_name: HashSet<usize> = entries.iter().flatten().copied().collect();
         let odd = rows.len() / ONE_ODD_WORD_IN;
@@ -597,8 +622,9 @@ impl Index {
     }
 
     /// `ranked` with the best entry of each name in the question first, so that no lack of room
-    /// takes it out. Roblox's pages can fill the other places of the first `page`, and what the community says may differ: its best passage
-    /// gets one of them, unless it fits less than half as well as what it takes the place of.
+    /// takes it out, and then Roblox's best. Roblox's pages can fill the other places of the first
+    /// `page`, and what the community says may differ: its best passage gets one of them, unless it
+    /// fits less than half as well as what it takes the place of.
     fn keep_places(
         &self,
         ranked: Vec<(f64, usize)>,
@@ -608,6 +634,17 @@ impl Index {
     ) -> Vec<(f64, usize)> {
         let mut kept: HashSet<usize> = HashSet::new();
         for at in best_of_names {
+            if kept.len() < page {
+                kept.insert(*at);
+            }
+        }
+        // Roblox's best, or a few pages full of common words could take all the places.
+        let robloxs = ranked
+            .iter()
+            .filter(|(_, at)| self.passages[*at].words == "roblox");
+        let robloxs = robloxs.take(LEAST_OF_ROBLOX);
+        let robloxs: Vec<usize> = robloxs.map(|(_, at)| *at).collect();
+        for at in &robloxs {
             if kept.len() < page {
                 kept.insert(*at);
             }
@@ -631,8 +668,17 @@ impl Index {
         }
         let (mut first, rest): (Vec<_>, Vec<_>) =
             ranked.into_iter().partition(|(_, at)| kept.contains(at));
-        // What is only about the other side never goes first.
-        first.sort_by_key(|(_, at)| !best_of_names.contains(at) || other_side(*at));
+        // An answer that is too long is cut from the end. What is only about the other side never
+        // goes first.
+        first.sort_by_key(|(_, at)| {
+            if best_of_names.contains(at) && !other_side(*at) {
+                0
+            } else if robloxs.contains(at) {
+                1
+            } else {
+                2
+            }
+        });
         first.extend(rest);
         first
     }
@@ -642,6 +688,15 @@ impl Index {
         let mut rows = Vec::new();
         let question = without_short_forms(question);
         let all: Vec<&str> = pieces(&question).collect();
+        // The words that a hyphen joins to the one before.
+        let mut hyphens = HashSet::new();
+        let mut before = 0;
+        for word in question.split(['-', '\u{2010}', '\u{2011}']) {
+            if before > 0 && word.starts_with(char::is_alphanumeric) {
+                hyphens.insert(before);
+            }
+            before += pieces(word).count();
+        }
         for (at, piece) in all.iter().enumerate() {
             let asked = piece.to_lowercase();
             if is_ignored(&asked) || found.words.contains(&asked) {
@@ -651,15 +706,26 @@ impl Index {
                 found.cut = true;
                 break;
             }
-            let mut forms = self.forms(piece);
-            let before = at.checked_sub(1).and_then(|at| joined(all[at], piece));
-            let after = all.get(at + 1).and_then(|after| joined(piece, after));
-            for both in [before, after].into_iter().flatten() {
-                if self.is_written(&both, WRITTEN_AS_ONE) {
-                    forms.push(both);
+            let mut as_one = Vec::new();
+            // With the word before it, and with the one after it.
+            for second in [at, at + 1] {
+                let (Some(first), Some(last)) = (
+                    second.checked_sub(1).map(|first| all[first]),
+                    all.get(second),
+                ) else {
+                    continue;
+                };
+                let Some(both) = joined(first, last, hyphens.contains(&second)) else {
+                    continue;
+                };
+                if self.robloxs.get(&both).copied().unwrap_or(0) >= WRITTEN_AS_ONE {
+                    as_one.push(both);
                 }
             }
-            let mut shares = self.shares(&forms)?;
+            let mut shares = self.shares(&self.forms(piece))?;
+            for both in as_one {
+                shares = self.either(shares, self.shares(&[both])?);
+            }
             if shares.by_passage.is_empty() {
                 let known = self.vocabulary.iter();
                 let known = known.filter(|(_, count)| **count >= COMMON);
@@ -676,12 +742,6 @@ impl Index {
             rows.push(shares);
         }
         Ok(rows)
-    }
-
-    fn is_written(&self, word: &str, times: u32) -> bool {
-        self.vocabulary
-            .get(word)
-            .is_some_and(|count| *count >= times)
     }
 
     /// How else the sources may write a word: `DataStore` as `data store`, `built` as `build`,
@@ -722,14 +782,81 @@ impl Index {
                 share.in_title = true;
             }
         }
-        let one_in = (self.passages.len() + 1) as f64 / (by_passage.len() as f64 + 0.5);
         Ok(Shares {
             forms: forms.to_vec(),
-            weight: one_in.ln(),
+            weight: self.rarity(by_passage.len()),
             is_type: false,
             is_member: false,
             by_passage,
         })
+    }
+
+    /// How much a word counts that this many passages have.
+    fn rarity(&self, passages: usize) -> f64 {
+        ((self.passages.len() + 1) as f64 / (passages as f64 + 0.5)).ln()
+    }
+
+    /// The passages with a word, or with it and its neighbour written as one: `plug` or `plugin`.
+    /// A word that was asked always counts, and neither counts more only for being the rarer one:
+    /// `RichText` is rare, and the guide to it says `rich text`.
+    fn either(&self, asked: Shares, as_one: Shares) -> Shares {
+        let mut both = Shares {
+            forms: asked.forms,
+            by_passage: HashMap::new(),
+            ..as_one
+        };
+        both.forms.extend(as_one.forms);
+        let weights = [asked.weight, as_one.weight];
+        for (of, weight) in [asked.by_passage, as_one.by_passage].iter().zip(weights) {
+            for (at, share) in of {
+                let none = Share {
+                    rank: 0.0,
+                    in_title: false,
+                };
+                let sum = both.by_passage.entry(*at).or_insert(none);
+                sum.rank += share.rank / weight.max(1.0);
+                sum.in_title |= share.in_title;
+            }
+        }
+        both.weight = self.rarity(both.by_passage.len());
+        for share in both.by_passage.values_mut() {
+            share.rank *= both.weight.max(1.0);
+        }
+        both
+    }
+
+    /// Whether Roblox's pages write `first` and `second` as a name inside a sentence, such as
+    /// `with Open Cloud`. What the community writes doesn't count: it could take an API's name
+    /// away. Nor is a name of something that begins with a word such as `the` or `new`.
+    pub fn is_a_name(&self, first: &str, second: &str, with_a_type: bool) -> Result<bool> {
+        if is_ignored(first) && !HALF_A_NAME.contains(&&*first.to_lowercase()) {
+            return Ok(false);
+        }
+        let small = [first.to_lowercase(), second.to_lowercase()];
+        let read = || -> rusqlite::Result<bool> {
+            let phrase = format!("\"{first} {second}\"");
+            let mut read = self.db.prepare("SELECT rowid FROM f WHERE f MATCH ?1")?;
+            let mut rows = read.query([phrase])?;
+            let (mut pages, mut in_small) = (HashSet::new(), HashSet::new());
+            while let Some(row) = rows.next()? {
+                let at = usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0);
+                let passage = &self.passages[at];
+                if passage.words != "roblox" {
+                    continue;
+                }
+                if names_it(&passage.text, first, second) {
+                    pages.insert(passage.spot.page());
+                } else if with_a_type && names_it(&passage.text, &small[0], &small[1]) {
+                    in_small.insert(passage.spot.page());
+                }
+            }
+            Ok(if with_a_type {
+                pages.len() >= WITH_A_TYPE && pages.len() > in_small.len()
+            } else {
+                pages.len() >= WRITTEN_AS_A_NAME
+            })
+        };
+        read().map_err(unreadable)
     }
 
     /// The passages where words that are neighbours in the question stand close together, with how
@@ -741,10 +868,10 @@ impl Index {
         for pair in rows.windows(2) {
             let mut close = Vec::new();
             for one in &pair[0].forms {
-                let others = pair[1].forms.iter().filter(|other| *other != one);
-                close.extend(
-                    others.map(|other| format!("NEAR(\"{one}\" \"{other}\", {WORDS_APART})")),
-                );
+                // Both words written as one stand together too: it is a form of each.
+                for other in &pair[1].forms {
+                    close.push(format!("NEAR(\"{one}\" \"{other}\", {WORDS_APART})"));
+                }
             }
             if close.is_empty() {
                 continue;
@@ -807,6 +934,21 @@ impl Score {
     }
 }
 
+/// Whether `text` has these two words with their capitals inside a sentence, where only a name has
+/// them. One of something and several are the same name: `Game Pass` and `Game Passes`.
+fn names_it(text: &str, first: &str, second: &str) -> bool {
+    let pieces: Vec<&str> = text.split_whitespace().collect();
+    pieces.windows(3).any(|three| {
+        let inside = three[0].ends_with(|c: char| c.is_lowercase() || c == ',');
+        let start = three[2].split(|c: char| !c.is_alphanumeric()).next();
+        let start = start.unwrap_or_default();
+        let several = start.strip_prefix(second).or(second.strip_prefix(start));
+        inside
+            && three[1].trim_start_matches(|c: char| !c.is_alphanumeric()) == first
+            && several.is_some_and(|rest| ["", "s", "es"].contains(&rest))
+    })
+}
+
 /// How much of a question something has: 1 for all of it.
 fn share_of(rows: &[Shares], has: &[bool]) -> f64 {
     share_of_these(rows.iter().zip(has), 0)
@@ -835,6 +977,7 @@ fn fill(
     db: &Connection,
     passages: &[Passage],
     vocabulary: &mut HashMap<String, u32>,
+    robloxs: &mut HashMap<String, u32>,
 ) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE VIRTUAL TABLE f USING fts5(title, body, content='', tokenize='porter unicode61');
@@ -846,6 +989,9 @@ fn fill(
         let title = format!("{title} {}", apart(&title));
         let body = said(&passage.text);
         for word in words(&title).chain(words(&body)) {
+            if passage.words == "roblox" {
+                *robloxs.entry(word.clone()).or_default() += 1;
+            }
             *vocabulary.entry(word).or_default() += 1;
         }
         add.execute((i64::try_from(at).unwrap_or(i64::MAX), title, body))?;
@@ -865,7 +1011,7 @@ fn read_pages(snapshot: &Snapshot, passages: &mut Vec<Passage>) -> rusqlite::Res
         let (id, words, title, text): (String, String, String, String) =
             (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
         let front: Option<String> = row.get(4)?;
-        let mut parts = sections(&text);
+        let mut parts = sections(&title, &text);
         // What the page says it is about belongs to its beginning.
         if let Some(about) = front.as_deref().and_then(description) {
             if parts.first().is_none_or(|first| !first.headings.is_empty()) {
@@ -912,7 +1058,8 @@ fn read_entries(
         let texts = texts.into_iter().flatten();
         let text: Vec<String> = texts.filter(|text| !text.trim().is_empty()).collect();
         let text = text.join("\n");
-        let mut parts = sections(&text);
+        let name = names.ask(at);
+        let mut parts = sections(&name, &text);
         if parts.is_empty() {
             // A name alone can be what was asked for.
             parts.push(Section {
@@ -921,7 +1068,6 @@ fn read_entries(
                 text,
             });
         }
-        let name = names.ask(at);
         for section in parts {
             passages.push(Passage {
                 spot: Spot::Entry {
@@ -943,10 +1089,79 @@ fn read_entries(
 mod tests {
     use super::*;
 
+    /// An index of these texts, all Roblox's, and `more` about cranes.
+    fn index(texts: &[&str], more: usize) -> Index {
+        let texts = texts.iter().map(|text| (*text).to_string());
+        let more = (0..more).map(|n| format!("Crane {n} lifts crates."));
+        let passages: Vec<Passage> = texts
+            .chain(more)
+            .map(|text| Passage {
+                spot: Spot::Finding(0),
+                words: "roblox".into(),
+                title: Vec::new(),
+                text,
+            })
+            .collect();
+        let (mut vocabulary, mut robloxs) = (HashMap::new(), HashMap::new());
+        let db = Connection::open_in_memory().unwrap();
+        fill(&db, &passages, &mut vocabulary, &mut robloxs).unwrap();
+        Index {
+            db,
+            passages,
+            entries: HashMap::new(),
+            titles: Vec::new(),
+            vocabulary,
+            robloxs,
+        }
+    }
+
+    /// A text with the two words as one fits, but not better for that being the rarer word. The word
+    /// counts by how many texts have it either way.
+    #[test]
+    fn words_written_as_one_do_not_count_more_for_being_rare() {
+        let texts = [
+            "A barrelhead dries.",
+            "A barrelhead leaks.",
+            "One barrelhead.",
+            "The barrel is here.",
+            "A barrel leaks.",
+        ];
+        let index = index(&texts, 60);
+        let of = |word: &str| index.shares(&[word.to_string()]).unwrap();
+        let (barrel, one) = (of("barrel"), of("barrelhead"));
+        assert!(barrel.weight > 1.0 && one.weight > 1.0);
+        for question in ["barrel head", "barrel-head"] {
+            let rows = index.rows(question, &mut Hits::default()).unwrap();
+            let weight = index.rarity(texts.len());
+            assert!((rows[0].weight - weight).abs() < 1e-9, "{question}");
+            for (at, of) in [(0, &one), (3, &barrel)] {
+                let rank = rows[0].by_passage[&at].rank;
+                let wanted = of.by_passage[&at].rank / of.weight * weight;
+                assert!((rank - wanted).abs() < 1e-9, "{question}: {rank}, {wanted}");
+            }
+        }
+    }
+
+    /// Nothing stands closer together than two words written as one.
+    #[test]
+    fn two_words_written_as_one_stand_together() {
+        let texts = [
+            "A barrelhead dries.",
+            "A barrel head.",
+            &format!("A barrel. {} A head.", "It leaks. ".repeat(20)),
+            "One barrelhead.",
+            "The barrelhead.",
+        ];
+        let index = index(&texts, 60);
+        let rows = index.rows("barrel head", &mut Hits::default()).unwrap();
+        let together = index.together(&rows).unwrap();
+        assert_eq!(together.keys().copied().collect::<Vec<_>>(), [0, 1, 3, 4]);
+    }
+
     #[test]
     fn a_page_is_cut_at_headings_but_not_in_code() {
         let page = "Start\n\n# One\n\nFirst.\n\n```sh\n# not a heading\n```\n\n## Two\n\nSecond.\n\n# Three\n\n#nor this\n";
-        let parts = sections(page);
+        let parts = sections("", page);
         let headings: Vec<String> = parts.iter().map(|p| p.headings.join(" > ")).collect();
         assert_eq!(headings, ["", "One", "One > Two", "Three"]);
         assert!(parts[1].text.contains("# not a heading"));
@@ -960,7 +1175,7 @@ mod tests {
     fn a_long_section_is_cut_and_nothing_of_it_is_lost() {
         let line = "Ж long line of a page with a table in it\n";
         let page = format!("# Long\n{}\n{}", line.repeat(300), line.repeat(3));
-        let parts = sections(&page);
+        let parts = sections("", &page);
         assert!(parts.len() > 3);
         assert!(parts.iter().all(|part| part.text.len() < LONG_SECTION * 2));
         let text: String = parts.iter().map(|part| part.text.as_str()).collect();
@@ -978,7 +1193,7 @@ mod tests {
             "Long ".repeat(1_000),
             "## a\n\nb\n\n".repeat(5_000)
         );
-        let parts = sections(&page);
+        let parts = sections("", &page);
         assert!(parts.len() < MOST_HEADINGS + 50, "{}", parts.len());
         let longest = parts
             .iter()
@@ -990,6 +1205,27 @@ mod tests {
         assert!(page.chars().skip(last.from).collect::<String>() == last.text);
     }
 
+    /// Each section repeats the headings above it, so long ones would make a small page large.
+    #[test]
+    fn copied_headings_have_a_limit() {
+        let headings = |line: &str, title: &str| -> (usize, usize) {
+            let page = line.repeat(400);
+            let parts = sections(title, &page);
+            let copied = parts.iter().flat_map(|part| &part.headings);
+            let copied: usize = copied.map(String::len).sum();
+            assert!(page.ends_with(&parts.last().unwrap().text));
+            (parts.len(), copied)
+        };
+        let deep = format!("# {}\n## b\n\nc\n", "Long ".repeat(60));
+        let (_, copied) = headings(&deep, "");
+        assert!(copied < deep.len() * 400 + 2 * COPIED_HEADINGS, "{copied}");
+        // A title is copied too.
+        let (parts, _) = headings("## b\n\nc\n", &"Long ".repeat(60));
+        assert!(parts < 60, "{parts}");
+        let (parts, _) = headings("## b\n\nc\n", "Short");
+        assert_eq!(parts, 400);
+    }
+
     #[test]
     fn a_name_is_also_read_in_its_words() {
         assert_eq!(apart("GizmoService"), "Gizmo Service");
@@ -998,17 +1234,19 @@ mod tests {
 
     #[test]
     fn only_halves_of_names_join_their_neighbour() {
-        assert_eq!(joined("way", "Point").as_deref(), Some("waypoint"));
-        assert_eq!(joined("set", "up").as_deref(), Some("setup"));
-        assert_eq!(joined("data", "Store").as_deref(), Some("datastore"));
+        assert_eq!(joined("way", "Point", false).as_deref(), Some("waypoint"));
+        assert_eq!(joined("set", "up", false).as_deref(), Some("setup"));
+        assert_eq!(joined("plug", "in", false).as_deref(), Some("plugin"));
+        assert_eq!(joined("data", "Store", false).as_deref(), Some("datastore"));
         for (first, second) in [
             ("a", "part"),
             ("up", "right"),
             ("t", "able"),
             ("drag", "on"),
         ] {
-            assert_eq!(joined(first, second), None, "{first} {second}");
+            assert_eq!(joined(first, second, false), None, "{first} {second}");
         }
+        assert_eq!(joined("add", "on", true).as_deref(), Some("addon"));
     }
 
     #[test]
