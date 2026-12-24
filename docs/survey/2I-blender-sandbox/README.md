@@ -2,15 +2,15 @@
 
 Stage 2I. The decision is [0020](../../decisions/0020-blender-sandbox.md); this page has the evidence. Most of it is from pull request 1, which tried both systems. "Switched on for macOS" is from pull request 3.
 
-**Short answer: both systems have a sandbox that stopped everything we tried outside Blender's own folder, and it needs no install and no administrator.** Files gave the same answers in it. Some things stay open in both, listed below. This is from GitHub's computers. The two that matter most, Rik's Mac and Tay's PC, haven't been tried.
+**Short answer: both systems have a sandbox that stopped everything we tried outside Blender's own folder, and it needs no install and no administrator.** Files gave the same answers in it. Some things stay open in both, listed below. This is from GitHub's computers. Rik's Mac has tried the trial's version too, and passed. Tay's PC hasn't been tried.
 
 | | macOS, GitHub (26.7.3, Apple silicon, a virtual machine) | Windows, GitHub (Server 2025) | Rik's Mac (27.2.1, M5) | Tay's PC (Windows 10 Home) |
 |---|---|---|---|---|
-| Without a sandbox, every attempt works | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| In the proposed sandbox, every attempt is stopped | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| Three fixtures give the same answers | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| At most 1 second longer | **PASS**, at most 0.6 | **PASS**, at most 0.5, but once 1.2 | NOT RUN | NOT RUN |
-| Leaves nothing | nothing to leave | **PASS** | NOT RUN | NOT RUN |
+| Without a sandbox, every attempt works | **PASS** | **PASS** | **PASS** | NOT RUN |
+| In the proposed sandbox, every attempt is stopped | **PASS** | **PASS** | **PASS**, 78 of 78 | NOT RUN |
+| Three fixtures give the same answers | **PASS** | **PASS** | **PASS** | NOT RUN |
+| At most 1 second longer | **PASS**, at most 0.6 | **PASS**, at most 0.5, but once 1.2 | **PASS**, never longer | NOT RUN |
+| Leaves nothing | not looked at | **PASS** | **FAIL**, by the test itself: see below | NOT RUN |
 | An ordinary account | NOT RUN (an administrator) | **PASS**, with 5.3.0 only | NOT RUN | NOT RUN |
 
 Each with Blender 5.2.5 and 5.3.0 unless it says otherwise. `mesh.inspect`'s 16 real-Blender tests also passed there on both. Linux was used only to write the script. No sandbox was tried on it here.
@@ -62,7 +62,9 @@ Blender asks for much more, such as services of macOS, and does without.
 
 **Still open to a broken Blender:** the graphics driver, which is part of macOS's core; the computer's name; the Mac's model and probably what disks it has; the names in `/`; and macOS's own libraries. In `/Applications`, `/Library`, `/private/etc` and the rest of `/System` and `/usr` nothing could be read.
 
-The class names of a real Mac's graphics processor in the profile are a guess until Rik's Mac has run it.
+**On Rik's Mac** (2026-12-24, pull request 1's test) no window asked for anything. Two things came out of it:
+- *The graphics processor.* Without `AGXDeviceUserClient`, 5.2.5 breaks down there. The other name we had guessed, `IOSurfaceRootUserClient`, isn't needed, so it is out of the profile.
+- *Empty settings files stayed behind,* one for each run, named `betterstudio.test.…`. The test made them, not BetterStudio, which writes no macOS settings: it plants another program's settings, and macOS keeps an empty file after they are deleted. The test now keeps them in a file of its own, and fails if macOS still has settings or a job of its after a run.
 
 ### Switched on for macOS
 
