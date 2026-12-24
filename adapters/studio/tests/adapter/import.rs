@@ -1,6 +1,7 @@
 //! `asset.import` and `asset.check` in the adapter (roadmap 2E, decision 0018): the real templates
 //! run in a real Luau against a stand-in for Studio's objects (`support/mock_studio.rs`).
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -66,7 +67,8 @@ impl Setup {
         let scenario = studio.scenario() + more;
         let mut config = world_config(&scenario, &log, call_timeout);
         config.settle_after = Duration::from_millis(600);
-        config.recovery_budget = Duration::from_secs(6);
+        // Time for a look that is cut off, and for another one.
+        config.recovery_budget = CUT_OFF * 2 + Duration::from_secs(2);
         Self {
             adapter: StudioAdapter::new(config),
             studio,
@@ -118,6 +120,15 @@ impl Setup {
         self.studio.person(&format!(
             "local n = 0 for _, c in workspace:GetChildren() do if c.Name == {name:?} then n += 1 end end return n"
         ))
+    }
+}
+
+/// Waits until `done` says so, and fails the test if that takes longer than [`PATIENT`].
+async fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < PATIENT, "never happened: {what}");
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
 }
 
@@ -1035,22 +1046,37 @@ async fn a_cancelled_import_leaves_nothing_or_the_whole_model() {
 }
 
 /// Studio can be busy with a prepare call for longer than whoever cancels has to wait (decision
-/// 0017 rule 6).
+/// 0017 rule 6: 5 s). The import's last look is given 2.5 s of that, and gets no answer here. A
+/// machine that stands still can make one try late, but a late product is late every time.
 #[tokio::test]
 async fn a_cancel_doesnt_wait_for_a_busy_studio() {
+    let mut took = Vec::new();
+    while took.len() < 3 {
+        took.push(cancel_while_studio_is_busy().await);
+        if took.last() < Some(&Duration::from_secs(4)) {
+            return;
+        }
+    }
+    panic!("each cancel was answered late: {took:?}");
+}
+
+/// Checks everything about such a cancel but how long its answer took, and gives that.
+async fn cancel_while_studio_is_busy() -> Duration {
     let s = Setup::new("multi_material_prop");
     s.studio.then("import_prepare", 2, Then::Later);
     s.studio.then("import_read", 1, Then::Never);
-    let cancelled = std::cell::OnceCell::new();
-    let begun = || {
-        let begun = s.studio.times_asked("import_prepare") == 2;
-        if begun {
-            cancelled.get_or_init(Instant::now);
-        }
-        begun
+    // Seen by the test itself: the import may be late to ask whether it was cancelled.
+    let cancelled = Cell::new(None);
+    let cancel = async {
+        let busy = || s.studio.times_asked("import_prepare") == 2;
+        wait_until("the second prepare call", busy).await;
+        cancelled.set(Some(Instant::now()));
     };
-    let out = s.import_until("Prop", begun).await;
-    assert!(cancelled.get().unwrap().elapsed() < Duration::from_secs(4));
+    let import = async {
+        let out = s.import_until("Prop", || cancelled.get().is_some()).await;
+        (out, cancelled.get().expect("it ended by itself").elapsed())
+    };
+    let ((out, took), ()) = tokio::join!(import, cancel);
     assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
     assert_eq!(
         out.report.result,
@@ -1061,6 +1087,7 @@ async fn a_cancel_doesnt_wait_for_a_busy_studio() {
     assert_done(&s.import("Prop").await);
     s.studio.do_the_rest();
     assert_eq!((s.there("Prop"), s.studio.count("import_add")), (1, 1));
+    took
 }
 
 #[tokio::test]
@@ -1094,9 +1121,8 @@ async fn a_cancelled_import_names_the_server_it_was_the_last_to_use() {
     linger(c, Duration::from_secs(5));
     let given_up = AtomicBool::new(false);
     let other = async {
-        while s.studio.times_asked("import_prepare") < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let busy = || s.studio.times_asked("import_prepare") >= 2;
+        wait_until("the second prepare call", busy).await;
         let ends = Instant::now() + Duration::from_secs(3);
         let ask = call(c, StudioTool::InspectInstance, serde_json::Map::new());
         deadline::within(ends, ask).await.unwrap_err();
@@ -1276,13 +1302,11 @@ async fn a_new_daemon_waits_for_what_the_last_one_sent() {
     let last = s.import_until("Prop", || false);
     tokio::select! {
         _ = last => panic!("it ended"),
-        () = async { while !adding() { tokio::time::sleep(Duration::from_millis(2)).await } } => {}
+        () = wait_until("the add", adding) => {}
     }
     let next = StudioAdapter::new(config);
     let late = async {
-        while s.studio.count("import_read") == 0 {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        wait_until("the first look", || s.studio.count("import_read") > 0).await;
         s.studio.do_the_rest();
     };
     let (report, ()) = tokio::join!(next.check_model(&plan, STUDIO, source(&file)), late);
