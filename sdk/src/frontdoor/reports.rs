@@ -68,8 +68,9 @@ pub struct DoctorCheck {
     pub details: Option<Value>,
 }
 
-/// Whether an operation can run now (spec §13.2), as `studio.probe` reports it for Studio's
-/// operations; operations that need no Studio are `ready` whenever the daemon answers.
+/// Whether an operation can run now (spec §13.2). `connect` repeats what `studio.probe` says of the
+/// chosen Studio; `doctor` corrects it for the remembered one (decision 0008 rule 9). Operations that
+/// need no Studio are `ready` whenever the daemon answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Readiness {

@@ -420,3 +420,68 @@ fn connect_to_a_studio_that_doesnt_answer_keeps_the_choice_and_says_so() {
     assert_eq!(env.fake.count("tools/call execute_luau"), 0);
     env.stop_and_check();
 }
+
+/// Not of a healthy Studio, and not because another one is silent.
+#[test]
+fn connect_says_that_a_studio_isnt_answering_only_of_the_chosen_one() {
+    for scenario in ["normal", "normal,two_studios,playtest=other_silent"] {
+        let env = Env::with_scenario(scenario);
+        let _guard = Started::new(&env);
+        let project = project(AccessLevel::ReadWrite);
+        let folder = arg(project.path());
+        let run = env.cli(&["connect", "--studio", STUDIO, "--project", &folder]);
+        assert_eq!(run.code, 0, "{scenario}: {run:?}");
+        assert!(!run.stdout.contains("isn't answering"), "{run:?}");
+        assert!(run.stdout.contains("any time"), "{run:?}");
+        env.stop_and_check();
+    }
+}
+
+/// It answered when the Studios were listed, and no longer once it was chosen.
+#[test]
+fn connect_reports_the_studio_as_it_was_after_it_was_chosen() {
+    let env = Env::with_scenario("normal,playtest=freezes");
+    let _guard = Started::new(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let folder = arg(project.path());
+    let run = env.cli(&[
+        "connect",
+        "--json",
+        "--studio",
+        STUDIO,
+        "--project",
+        &folder,
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.json()["studios"][0]["state"], "not_answering");
+    env.stop_and_check();
+}
+
+/// It froze after both lists, so the probe learns that only when its time is up, after 30 s. That
+/// answer still arrives, and the choice is kept.
+#[test]
+fn connect_waits_for_what_the_probe_says_of_a_studio_that_froze_after_it_was_listed() {
+    let env = Env::with_scenario("normal,never_answer=1:execute_luau");
+    let _guard = Started::new(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let folder = arg(project.path());
+    let args = [
+        "connect",
+        "--json",
+        "--studio",
+        STUDIO,
+        "--project",
+        &folder,
+    ];
+    let run = env.cli_within(LONG_TIMEOUT, &args);
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    assert_eq!(report["studios"][0]["state"], "not_answering", "{report}");
+    for operation in report["operations"].as_array().unwrap() {
+        let probe = operation["operation"] == "studio.probe";
+        let reason = if probe { Value::Null } else { "busy".into() };
+        assert_eq!(operation["reason"], reason, "{operation}");
+    }
+    assert_eq!(studio_json(project.path())["studio_id"], STUDIO);
+    env.stop_and_check();
+}

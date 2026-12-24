@@ -6,6 +6,7 @@
 //! every check is `ok`, 8 otherwise.
 
 use std::path::Path;
+use std::time::Duration;
 
 use betterstudio_core::project::{Project, ProjectError};
 use betterstudio_protocol::channel::PROTOCOL_VERSION;
@@ -216,7 +217,8 @@ async fn diagnose(folder: &Path) -> DoctorReport {
     let probe = match session.as_mut() {
         Some(client) => {
             let request = client.request("studio.probe", 1, json!({}));
-            match client.call(&request).await {
+            let answer = client.call_raw_within(&request, PROBE_WAIT).await;
+            match answer.map(|raw| raw.result) {
                 Ok(result) if result.status == Status::Succeeded => {
                     ProbeView::parse(result.output.as_ref()).ok_or_else(|| {
                         "the daemon's probe output didn't read; run `betterstudio daemon stop`, \
@@ -353,6 +355,10 @@ async fn diagnose(folder: &Path) -> DoctorReport {
         operations,
     }
 }
+
+/// How long to wait for a probe: its deadline plus 10 s (decision 0010 rule 18). One that a frozen
+/// Studio leaves waiting answers only at its deadline.
+pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(40);
 
 /// The probe's reason for a Studio that is open but doesn't answer.
 const BUSY: &str = "busy";
