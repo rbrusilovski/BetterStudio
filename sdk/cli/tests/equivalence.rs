@@ -806,7 +806,10 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         }
         // One script, by its file and as text (roadmap 2F, check 10).
         std::fs::write(folder.join("wrong.luau"), WRONG).unwrap();
-        for input in [json!({ "path": "wrong.luau" }), json!({ "text": WRONG })] {
+        for input in [
+            json!({ "path": "wrong.luau" }),
+            json!({ "text": WRONG, "kind": "module" }),
+        ] {
             let got = sides.compare(&check(input), false, "a script", c).await;
             assert_eq!(got["status"], "succeeded", "{got}");
             says_what_is_wrong(&got["output"]["snapshot"]);
@@ -817,8 +820,51 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             assert_eq!(run.code, 0, "{run:?}");
             assert_eq!(run.json(), got["output"]);
         }
+        // What kind of script it is comes from its name, or from whoever asks (check 5).
+        let sets = "local widget: Widget = ...\nwidget.Blueprint = 1\n";
+        std::fs::write(folder.join("sets.server.luau"), sets).unwrap();
+        for (input, more, kind, reason) in [
+            (
+                json!({ "path": "sets.server.luau" }),
+                &[][..],
+                "server",
+                "not_for_scripts",
+            ),
+            (
+                json!({ "path": "sets.server.luau", "kind": "plugin" }),
+                &["--kind", "plugin"],
+                "plugin",
+                "maybe_not_allowed",
+            ),
+            (
+                json!({ "text": sets, "kind": "client" }),
+                &["--kind", "client"],
+                "client",
+                "not_for_scripts",
+            ),
+        ] {
+            let got = sides.compare(&check(input), false, "its kind", c).await;
+            assert_eq!(got["output"]["kind"], kind, "{got}");
+            assert_eq!(got["output"]["findings"][0]["reason"], reason, "{got}");
+            let file = folder.join("sets.server.luau");
+            let args = ["knowledge", "check", "--json", file.to_str().unwrap()];
+            let run = env.cli(&[&args[..], more].concat());
+            assert_eq!(run.json(), got["output"]);
+        }
+        // A link is asked for by its own name.
+        #[cfg(unix)]
+        {
+            let link = folder.join("link.client.luau");
+            std::os::unix::fs::symlink(folder.join("sets.server.luau"), &link).unwrap();
+            let input = json!({ "path": "link.client.luau" });
+            let got = sides.compare(&check(input), false, "a link", c).await;
+            assert_eq!(got["output"]["kind"], "client", "{got}");
+            let run = env.cli(&["knowledge", "check", "--json", link.to_str().unwrap()]);
+            assert_eq!(run.json(), got["output"]);
+        }
         for (input, code) in [
             (json!({}), "invalid_request"),
+            (json!({ "text": WRONG, "kind": "robot" }), "invalid_request"),
             (
                 json!({ "path": "wrong.luau", "text": WRONG }),
                 "invalid_request",

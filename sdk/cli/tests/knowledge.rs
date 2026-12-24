@@ -271,6 +271,14 @@ print(widget.Glossy)
     ] {
         assert!(text.contains(said), "{said:?} isn't in:\n{text}");
     }
+    assert!(text.contains("Judged as: module"), "{text}");
+    std::fs::write(setup.repo().join("script.txt"), "print(1)").unwrap();
+    let output = setup.command(&["check", "script.txt"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("Judged as: not known, --kind can tell"),
+        "{text}"
+    );
     let (exit, text) = run(script.as_bytes(), &["--from", "1"]);
     assert!(exit == 0 && !text.contains("mistake ("), "{text}");
     // What it couldn't read is never a clean result.

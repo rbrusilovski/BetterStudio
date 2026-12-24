@@ -15,8 +15,9 @@ use std::rc::Rc;
 
 use rusqlite::OptionalExtension as _;
 
+use super::access;
 use super::script::{Def, Kind, Node, NodeId, Operator, Script, Span, Type, Use, VarId};
-use super::{Reason, Verdict};
+use super::{KnownKind, Reason, Verdict};
 use crate::error::Result;
 use crate::lookup::names::{At, LONGEST_NAME, Names};
 use crate::lookup::near;
@@ -171,6 +172,19 @@ pub(super) enum About {
     },
     /// Something in the reference.
     Entry(At),
+    /// Using or setting something in the reference, which this kind of script may not.
+    Use { of: At, sets: bool },
+    /// A name that only classes below this one have, and none of them for every script.
+    ClosedBelow {
+        class: At,
+        /// How to ask the lookup for it.
+        asked: String,
+        /// The one of them with the least against it.
+        of: At,
+        sets: bool,
+        /// Whether it can just as well be a child with that name.
+        maybe_child: bool,
+    },
     /// Something the reference can't settle about this member of a type.
     Type {
         /// The type.
@@ -227,12 +241,15 @@ pub(super) fn judge(
     names: &Names,
     text: &str,
     script: &Script,
+    kind: KnownKind,
 ) -> Result<Judged> {
     let mut judge = Judge {
         snapshot,
         names,
         text,
         script,
+        script_kind: kind,
+        against: HashMap::new(),
         types: Vec::with_capacity(script.nodes.len()),
         reports: false,
         end: match script.unread.first() {
@@ -309,6 +326,9 @@ struct Judge<'a> {
     names: &'a Names,
     text: &'a str,
     script: &'a Script,
+    script_kind: KnownKind,
+    /// What stands against using or setting the entries asked about so far.
+    against: HashMap<(At, bool), Option<Reason>>,
     /// What each expression is, as far as this has come.
     types: Vec<Ty>,
     /// Whether what is found now counts.
@@ -914,6 +934,9 @@ impl<'a> Judge<'a> {
             if let Kind::Member { on, .. } | Kind::Element { on, .. } = node.kind
                 && let Some(before) = self.found.get(&self.behind(on))
                 && before.reason.is_unsure()
+                // With these it is known what the names are.
+                && !before.reason.is_about_use()
+                && !reason.is_about_use()
             {
                 let covered = self.behind(on);
                 let before = self.found.remove(&covered).expect("it was there just now");
@@ -954,9 +977,31 @@ impl<'a> Judge<'a> {
         self.report(id, reason, About::Itself, at);
     }
 
-    /// Reports a use of something that is in the reference: it is right, or outdated.
-    fn in_reference(&mut self, id: NodeId, at_text: usize, hits: &[At]) -> Result<()> {
+    /// Reports a use of something that is in the reference: it is right, not allowed here, or
+    /// outdated.
+    fn in_reference(&mut self, id: NodeId, at_text: usize, hits: &[At], usage: Use) -> Result<()> {
         if !self.reports {
+            return Ok(());
+        }
+        let sets = usage == Use::Set;
+        // Where a name is several things, the one with the least against it counts.
+        let mut against: Option<(At, Reason)> = None;
+        for hit in hits {
+            let Some(reason) = self.against(*hit, sets)? else {
+                against = None;
+                break;
+            };
+            if against.is_none_or(|(_, worse)| worse.verdict() < reason.verdict()) {
+                against = Some((*hit, reason));
+            }
+        }
+        let not_allowed = |judge: &mut Self, (of, reason)| {
+            judge.report(id, reason, About::Use { of, sets }, at_text);
+        };
+        if let Some(found) = against
+            && found.1.verdict() == Verdict::Mistake
+        {
+            not_allowed(self, found);
             return Ok(());
         }
         let mut outdated = !hits.is_empty();
@@ -964,11 +1009,45 @@ impl<'a> Judge<'a> {
             outdated &= self.is_deprecated(*hit)?;
         }
         if outdated {
-            self.report(id, Reason::Deprecated, About::Entry(hits[0]), at_text);
+            let about = match against {
+                Some((of, Reason::MaybeNotAllowed)) => About::Use { of, sets },
+                _ => About::Entry(hits[0]),
+            };
+            self.report(id, Reason::Deprecated, about, at_text);
+        } else if let Some(found) = against {
+            not_allowed(self, found);
         } else {
             self.right();
         }
         Ok(())
+    }
+
+    /// What stands against using `at` in this kind of script, or against setting it.
+    fn against(&mut self, at: At, sets: bool) -> Result<Option<Reason>> {
+        if let Some(known) = self.against.get(&(at, sets)) {
+            return Ok(*known);
+        }
+        let against = access::against(self.snapshot, self.names, at, sets, self.script_kind)?;
+        let reason = against.map(|against| against.reason);
+        self.against.insert((at, sets), reason);
+        Ok(reason)
+    }
+
+    /// The one of `all` with the least against it, when none of them is for every script.
+    fn closed_on_all(&mut self, all: &[At], sets: bool) -> Result<Option<At>> {
+        if !self.reports {
+            return Ok(None);
+        }
+        let mut least: Option<(At, Verdict)> = None;
+        for at in all {
+            let Some(reason) = self.against(*at, sets)?.filter(|reason| reason.closes()) else {
+                return Ok(None);
+            };
+            if least.is_none_or(|(_, verdict)| verdict < reason.verdict()) {
+                least = Some((*at, reason.verdict()));
+            }
+        }
+        Ok(least.map(|(at, _)| at))
     }
 
     fn is_missing(
@@ -1044,7 +1123,7 @@ impl<'a> Judge<'a> {
             .collect();
         if let Some(&first) = hits.first() {
             let start = self.script.nodes[id].name.start;
-            self.in_reference(id, start, &hits)?;
+            self.in_reference(id, start, &hits, Use::Read)?;
             return Ok(Ty::Function(first));
         }
         self.not_set(id, name);
@@ -1163,12 +1242,12 @@ impl<'a> Judge<'a> {
                     self.is_missing(id, at_text, name, Some(library), asked);
                     return Ok(Ty::Unknown);
                 }
-                self.in_reference(id, at_text, &hits)?;
+                self.in_reference(id, at_text, &hits, usage)?;
                 Ok(Ty::Function(hits[0]))
             }
             Ty::Enums => {
                 if let Some(&of) = self.names.types(Some("enum"), name).first() {
-                    self.in_reference(id, at_text, &[of])?;
+                    self.in_reference(id, at_text, &[of], usage)?;
                     return Ok(Ty::Enum(of));
                 }
                 if sign == '.' && self.reports && self.is_mentioned_enum(name)? {
@@ -1186,7 +1265,7 @@ impl<'a> Judge<'a> {
                 let items = self.names.members(of).iter().copied();
                 let items: Vec<At> = items.filter(|at| self.names.short(*at) == name).collect();
                 if sign == '.' && !items.is_empty() {
-                    self.in_reference(id, at_text, &items)?;
+                    self.in_reference(id, at_text, &items, usage)?;
                     return Ok(Ty::Item);
                 }
                 let item = format!("{}.{name}", self.names.get(of).name);
@@ -1338,7 +1417,7 @@ impl<'a> Judge<'a> {
             && usage == Use::Read
             && let Some(service) = self.names.service_of(class, name)
         {
-            self.in_reference(id, at_text, &[service])?;
+            self.in_reference(id, at_text, &[service], usage)?;
             return Ok(Ty::Object {
                 class: service,
                 exact: true,
@@ -1357,31 +1436,41 @@ impl<'a> Judge<'a> {
             let owner = self.names.get(*at).owner;
             owner != *at && self.above(owner).contains(&class)
         };
-        if !exact && self.names.called(name).iter().any(below) {
-            let on = Some(class);
-            self.report(
-                id,
-                Reason::MaybeSubclass,
-                About::Missing { on, asked },
-                at_text,
-            );
-            return Ok(Ty::Unknown);
-        }
+        let mut all_below = match exact {
+            true => Vec::new(),
+            false => self.names.called(name),
+        };
+        all_below.retain(below);
         // An object can have a child with any name, and that is what the name gives then.
         // Everything from the class with this method on can be one.
         let has_children = |at: &At| self.names.has(*at, "FindFirstChild");
         let above = self.above(class);
         let mut line = std::iter::once(class).chain(above.iter().copied());
-        let child = line.rfind(has_children).or_else(|| {
+        let mut child = line.rfind(has_children).or_else(|| {
             // This class has none, but one below it can.
             let owners = self.names.called("FindFirstChild").into_iter();
             let mut owners = owners.map(|at| self.names.get(at).owner);
             owners.find(|at| !exact && self.above(*at).contains(&class))
         });
-        if sign == '.'
-            && usage == Use::Read
-            && let Some(child) = child
-        {
+        // But no child can be set or called.
+        child = child.filter(|_| sign == '.' && usage == Use::Read);
+        if !all_below.is_empty() {
+            let sets = usage == Use::Set;
+            let on = Some(class);
+            let about = match self.closed_on_all(&all_below, sets)? {
+                Some(of) => About::ClosedBelow {
+                    class,
+                    asked,
+                    of,
+                    sets,
+                    maybe_child: child.is_some(),
+                },
+                None => About::Missing { on, asked },
+            };
+            self.report(id, Reason::MaybeSubclass, about, at_text);
+            return Ok(Ty::Unknown);
+        }
+        if let Some(child) = child {
             let on = Some(class);
             self.report(
                 id,
@@ -1461,7 +1550,7 @@ impl<'a> Judge<'a> {
         if sign == '.' && usage == Use::Called && self.names.sign(first) == Some(':') {
             return Ok(Ty::Function(first));
         }
-        self.in_reference(id, at_text, &hits)?;
+        self.in_reference(id, at_text, &hits, usage)?;
         // `Changed` can be an event and a property. Then nobody can say which is meant.
         let mut all = Vec::new();
         for hit in hits {
@@ -1565,7 +1654,7 @@ impl<'a> Judge<'a> {
         {
             let start = node.name.start;
             match self.is_on_itself(function, args.first()) {
-                Some(true) => self.in_reference(callee, start, &[function])?,
+                Some(true) => self.in_reference(callee, start, &[function], Use::Called)?,
                 Some(false) => {
                     self.report(callee, Reason::WrongSign, About::Entry(function), start);
                 }
@@ -1695,7 +1784,11 @@ impl<'a> Judge<'a> {
             return Ok(some);
         }
         let start = self.class_at(callee, arg).start;
-        self.in_reference(id, start, &[class])?;
+        if gives == Gives::New && self.has_tag(class, "NotCreatable")? {
+            self.report(id, Reason::NotCreatable, About::Entry(class), start);
+        } else {
+            self.in_reference(id, start, &[class], Use::Read)?;
+        }
         self.shows_the_class(id, callee, arg);
         Ok(match gives {
             Gives::Other => some,
@@ -1813,7 +1906,11 @@ impl<'a> Judge<'a> {
     }
 
     fn is_deprecated(&mut self, at: At) -> Result<bool> {
-        Ok(is_outdated(self.field(at, "tags")?.as_ref()))
+        self.has_tag(at, "Deprecated")
+    }
+
+    fn has_tag(&mut self, at: At, tag: &str) -> Result<bool> {
+        Ok(is_among(tag, self.field(at, "tags")?.as_ref()))
     }
 }
 
@@ -1882,7 +1979,7 @@ fn mentioned(snapshot: &Snapshot) -> Result<Mentioned> {
 }
 
 /// A field of the engine data, where there is one.
-fn engine_data(
+pub(super) fn engine_data(
     snapshot: &Snapshot,
     names: &Names,
     at: At,
@@ -1901,12 +1998,16 @@ fn engine_data(
 
 /// Whether Roblox marks this entry as deprecated.
 pub(super) fn is_deprecated(snapshot: &Snapshot, names: &Names, at: At) -> Result<bool> {
-    Ok(is_outdated(
-        engine_data(snapshot, names, at, "tags")?.as_ref(),
-    ))
+    has_tag(snapshot, names, at, "Deprecated")
 }
 
-fn is_outdated(tags: Option<&serde_json::Value>) -> bool {
+/// Whether the reference has this tag on an entry.
+pub(super) fn has_tag(snapshot: &Snapshot, names: &Names, at: At, tag: &str) -> Result<bool> {
+    let tags = engine_data(snapshot, names, at, "tags")?;
+    Ok(is_among(tag, tags.as_ref()))
+}
+
+fn is_among(tag: &str, tags: Option<&serde_json::Value>) -> bool {
     let tags = tags.and_then(serde_json::Value::as_array);
-    tags.is_some_and(|tags| tags.iter().any(|tag| tag == "Deprecated"))
+    tags.is_some_and(|tags| tags.iter().any(|one| one == tag))
 }

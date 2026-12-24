@@ -3,10 +3,10 @@
 //!
 //! `cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored`
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use betterstudio_knowledge::archive;
-use betterstudio_knowledge::check::{Finding, Reason, Verdict};
+use betterstudio_knowledge::check::{Finding, KnownKind, Reason, Verdict};
 use betterstudio_knowledge::download::{Curl, Download as _};
 use betterstudio_knowledge::leaks::Index;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Query, Reader, Reference, Status};
@@ -1176,7 +1176,7 @@ fn check(reference: &Reference, script: &str) -> (Vec<Finding>, u32, u32) {
     let mut all = Vec::new();
     let mut from = 0;
     loop {
-        let checked = reference.check(script, from).unwrap();
+        let checked = reference.check(script, KnownKind::default(), from).unwrap();
         all.extend(checked.findings);
         match checked.more {
             Some(more) => from = more.from as usize,
@@ -1261,6 +1261,42 @@ fn the_samples_have_only_the_mistakes_that_were_read() {
     assert!(judged * 10 > (judged + unsure) * 6, "most uses are judged");
 }
 
+/// 2F, check 5: what Roblox's text says only works on one side. A builder has read each of these
+/// sentences: all of them say so. A new one has to be read before the number here changes.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn only_the_sentences_about_a_side_that_were_read_count() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let members = "SELECT kind || ' ' || name FROM symbol
+        WHERE kind IN ('class', 'property', 'event', 'method', 'callback') ORDER BY id";
+    let mut found = 0;
+    for entry in strings(&db, members) {
+        let (kind, name) = entry.split_once(' ').unwrap();
+        let script = match name.split_once(['.', ':']) {
+            None => format!("game:GetService('{name}')"),
+            Some((of, member)) if kind == "method" => {
+                format!("local it: {of} = ...\nit:{member}()")
+            }
+            Some((of, member)) if kind == "event" => {
+                format!("local it: {of} = ...\nprint(it.{member})")
+            }
+            Some((of, member)) => {
+                format!("local it: {of} = ...\nprint(it.{member})\nit.{member} = 1")
+            }
+        };
+        let (findings, ..) = check(&reference, &script);
+        let mut sides = (findings.iter()).filter(|f| f.reason == Reason::MaybeWrongSide);
+        if let Some(first) = sides.next() {
+            assert!(first.roblox_says.is_some(), "{entry}");
+            found += 1;
+        }
+    }
+    println!("{found} entries only work on one side");
+    assert_eq!(found, 124);
+}
+
 /// 2F, check 3: what is offered instead of something outdated. A builder has read each of these.
 #[test]
 #[ignore = "needs the real knowledge snapshot"]
@@ -1298,11 +1334,13 @@ fn only_the_replacements_that_were_read_are_offered() {
         offered += u32::from(finding.right_name.is_some());
     }
     println!("{asked} outdated entries, {offered} with a name to use instead");
-    assert_eq!((asked, offered), (495, 203));
+    // 10 more are only for Roblox's own scripts, which is a mistake.
+    assert_eq!((asked, offered), (485, 200));
 }
 
 /// 2F, checks 1, 2 and 4: a name the reference has is never called a mistake where it belongs, and
-/// the same one misspelled is never passed over.
+/// the same one misspelled is never passed over. What only Roblox's own scripts may read is a
+/// mistake as that, all of it and nothing else (check 5), unless a child can have its name.
 #[test]
 #[ignore = "needs the real knowledge snapshot"]
 fn no_real_name_is_a_mistake_and_none_misspelled_is_missed() {
@@ -1343,23 +1381,40 @@ fn no_real_name_is_a_mistake_and_none_misspelled_is_missed() {
             every.entry(start).or_default().push(use_of);
         }
     }
+    let security = "SELECT s.name || ' ' || e.value FROM symbol s
+        JOIN engine_data e ON e.symbol = s.id AND e.field = 'security'
+        JOIN engine_data t ON t.symbol = s.id AND t.field = 'tags'
+            AND t.value NOT LIKE '%\"NotScriptable\"%'";
+    let closed: BTreeSet<String> = (strings(&db, security).into_iter())
+        .filter_map(|entry| {
+            let (name, security) = entry.split_once(" {")?;
+            let security: Value = serde_json::from_str(&format!("{{{security}")).unwrap();
+            let open = ["None", "PluginSecurity", "LocalUserSecurity"];
+            let is_open = open.contains(&security["read"].as_str().unwrap());
+            (!is_open && !name.contains(' ')).then(|| name.to_string())
+        })
+        .collect();
     let (mut uses, mut judged, mut missed) = (0, 0, 0);
-    let mut wrong = Vec::new();
+    let (mut wrong, mut not_for_scripts) = (Vec::new(), BTreeSet::new());
     for (start, lines) in &every {
         for lines in lines.chunks(200) {
             uses += lines.len();
             let right = start.clone() + &lines.concat().replace('%', "");
             let (findings, sure, _) = check(&reference, &right);
             judged += sure;
-            let mistakes = findings.into_iter();
-            wrong.extend(
-                mistakes
-                    .filter(|f| f.verdict == Verdict::Mistake)
-                    .map(|f| (f.written, f.reason)),
-            );
+            for found in findings {
+                if found.reason == Reason::NotForScripts {
+                    // `local it: Widget = ...`
+                    let owner = start.split([':', '=']).nth(1).unwrap_or_default().trim();
+                    let name = found.written.trim_start_matches("it.");
+                    not_for_scripts.insert(format!("{owner}.{name}"));
+                } else if found.verdict == Verdict::Mistake {
+                    wrong.push((found.written, found.reason));
+                }
+            }
             let misspelled = start.clone() + &lines.concat().replace('%', "Zq");
             let (findings, ..) = check(&reference, &misspelled);
-            let found: std::collections::BTreeSet<u32> = (findings.iter())
+            let found: BTreeSet<u32> = (findings.iter())
                 .filter(|f| f.verdict != Verdict::Outdated)
                 .flat_map(|f| f.also_on.iter().copied().chain([f.line]))
                 .collect();
@@ -1372,6 +1427,7 @@ fn no_real_name_is_a_mistake_and_none_misspelled_is_missed() {
         "{} called mistakes: {wrong:?}",
         wrong.len()
     );
+    assert_eq!(not_for_scripts, closed);
     assert!(uses > 8_000, "{uses}");
     assert_eq!(missed, 0);
 }
