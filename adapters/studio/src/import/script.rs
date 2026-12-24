@@ -26,6 +26,8 @@ pub(crate) enum Template {
     Add,
     /// Looks. May wait.
     Read,
+    /// Looks for what a person imported by hand. May wait.
+    Arrived,
 }
 
 impl Template {
@@ -34,6 +36,7 @@ impl Template {
             Template::Prepare => "import_prepare/1",
             Template::Add => "import_add/1",
             Template::Read => "import_read/1",
+            Template::Arrived => "import_arrived/1",
         }
     }
 
@@ -42,6 +45,7 @@ impl Template {
             Template::Prepare => include_str!("../../luau/import_prepare.luau"),
             Template::Add => include_str!("../../luau/import_add.luau"),
             Template::Read => include_str!("../../luau/import_read.luau"),
+            Template::Arrived => include_str!("../../luau/import_arrived.luau"),
         }
     }
 

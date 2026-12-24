@@ -2,7 +2,7 @@
 //! habits, and files that are broken or hostile.
 
 use betterstudio_model_file::{
-    Alpha, ImageFormat, ItemKind, LeftOut, MAX_MESH_TRIANGLES, ModelFile, ReadError, Why,
+    Alpha, ImageFormat, ItemKind, LeftOut, MAX_MESH_TRIANGLES, ModelFile, ReadError, Why, has_link,
     read_bytes, read_file,
 };
 use serde_json::{Value, json};
@@ -551,6 +551,32 @@ fn data_outside_the_file_or_packed_in_an_unknown_way_is_refused() {
     let mut sparse = Draft::triangle();
     sparse.json["accessors"][0]["sparse"] = json!({});
     assert!(matches!(sparse.refusal(), ReadError::Unsupported(_)));
+}
+
+#[test]
+fn a_link_is_found_wherever_it_is() {
+    let draft = |put: fn(&mut Value)| {
+        let mut draft = Draft::triangle();
+        put(&mut draft.json);
+        glb(&draft.json.to_string(), &draft.data)
+    };
+    assert!(!has_link(&draft(|json| {
+        json["nodes"][0]["name"] = json!("uri");
+        json["extras"] = json!([null, true, -1, 1.5, "uri", {"url": "uri"}]);
+    })));
+    assert!(has_link(&draft(|json| {
+        json["images"] = json!([{"bufferView": 0, "uri": "a.png"}]);
+    })));
+    assert!(has_link(&draft(|json| {
+        json["extensions"] = json!({"X": [1, {"y": {"uri": "a.dds"}}]});
+    })));
+    // Another spelling of the same word, and what can't be looked through.
+    let mut spelled = Draft::triangle().json.to_string();
+    spelled.insert_str(1, "\"extras\":{\"\\u0075ri\":0},");
+    assert!(has_link(&glb(&spelled, &[])));
+    let deep = format!("{{\"extras\":{}{}}}", "[".repeat(1000), "]".repeat(1000));
+    assert!(has_link(&glb(&deep, &[])));
+    assert!(has_link(b"glTF"));
 }
 
 #[test]

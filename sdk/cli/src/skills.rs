@@ -6,8 +6,6 @@
 //! they are no operation: they run here, ask on the terminal, and have no option that answers for
 //! them.
 
-use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::IsTerminal;
 use std::path::Path;
 
 use betterstudio_core::ops::skills::{computer, lock_file_refused};
@@ -23,7 +21,7 @@ use crate::args::{
     ProjectArgs, SkillsCheckArgs, SkillsInspectArgs, SkillsInstallArgs, SkillsListArgs,
     SkillsRemoveArgs, SkillsRollbackArgs, SkillsUpdateArgs,
 };
-use crate::connect::ask;
+use crate::connect::{person_is_here, types_the_number};
 use crate::output::Output;
 use crate::{evidence, op, skill_text};
 
@@ -94,6 +92,19 @@ impl By {
         }
     }
 
+    fn question(self) -> &'static str {
+        match self {
+            Self::Install => {
+                "# To approve this package on this computer and install it, type {number}.\n\
+                 # Anything else changes nothing: "
+            }
+            Self::Update => {
+                "# To approve this package on this computer and update to it, type {number}.\n\
+                 # Anything else changes nothing: "
+            }
+        }
+    }
+
     /// `shown` is what the person said yes to. Without it, this only checks.
     fn run(
         self,
@@ -127,9 +138,7 @@ fn ask_and_run(
     project: Option<&Path>,
     dry_run: bool,
 ) -> Result<(), FrontDoorError> {
-    // The question goes to the second output, so that has to be on the screen too.
-    let on_screen = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
-    if out.json || !std::io::stdin().is_terminal() || !on_screen {
+    if !person_is_here(out) {
         let command = by.command();
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
@@ -160,7 +169,7 @@ fn ask_and_run(
         out.human("\nThis was a dry run: nothing was changed.");
         return Ok(());
     }
-    if !says_yes(by)? {
+    if !types_the_number(by.question())? {
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
             message: "that wasn't the number, so nothing was changed".into(),
@@ -174,22 +183,7 @@ fn ask_and_run(
     Ok(())
 }
 
-/// Whether the person at the terminal approves. What they typed or pasted before they saw the
-/// question can't count, so the answer is a number that only the question has.
-fn says_yes(by: By) -> Result<bool, FrontDoorError> {
-    let what = match by {
-        By::Install => "install it",
-        By::Update => "update to it",
-    };
-    let number = 1000 + RandomState::new().build_hasher().finish() % 9000;
-    let answer = ask(&format!(
-        "# To approve this package on this computer and {what}, type {number}.\n\
-         # Anything else changes nothing: "
-    ))?;
-    Ok(answer == number.to_string())
-}
-
-fn failure(err: OperationError) -> FrontDoorError {
+pub(crate) fn failure(err: OperationError) -> FrontDoorError {
     FrontDoorError {
         code: err.code,
         message: err.message,

@@ -1,5 +1,5 @@
 {
-  "fixture": "test-rigs/1",
+  "fixture": "test-rigs/2",
   "about": "Written by hand from build-test-rigs.luau, not from what rig.inspect says. A joint is [type, name, what it moves its child against, what it moves]; their order doesn't matter.",
   "path": "Workspace.BetterStudioTestRigs.クレーン v1.2",
   "is_rig": true,

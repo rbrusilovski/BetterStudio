@@ -556,6 +556,102 @@ fn changes_that_wait_for_a_skill_count_for_an_install_and_for_advice() {
     assert_eq!(world.lock_text().unwrap(), lock);
 }
 
+/// `user` needs `alpha`, which Git took out of the lock file, and the project still has changes to it.
+/// Every version that a refusal or the list names can then be installed.
+#[test]
+fn a_version_named_instead_fits_the_projects_changes() {
+    let versions = ["1.0.0", "1.5.0", "2.0.0"];
+    let ours = versions.map(|v| make("alpha", v).facts(&format!("{v}\n")));
+    let user = make("user", "1.0.0").needs("alpha", "1.0.0", "2.0.0", false);
+    let first = Some(version("1.0.0"));
+    for fits in [&["1.0.0\n", "2.0.0\n"][..], &["1.0.0\n"]] {
+        let world = world(&[&ours[0], &ours[1], &ours[2], &user]);
+        let store = world.store();
+        store.install(&id("alpha"), first, false).unwrap();
+        world.install("user").unwrap();
+        world.change("alpha", &replace(FACTS, fits, "Ours.\n"));
+        let mut lock = world.lock();
+        lock.skills.remove(&id("alpha"));
+        world.bring(lock.to_text());
+
+        let err = refused(&world, || world.install("alpha"));
+        assert_eq!(reason(&err), "skill_version", "{fits:?}");
+        assert!(err.message.contains("`user` needs `alpha`"), "{err:?}");
+        let command = "`betterstudio skills install alpha --version 1.0.0`";
+        assert!(
+            err.message
+                .ends_with(&format!("Install this one instead: {command}")),
+            "{err:?}"
+        );
+        let listed = &store.look().unwrap()[&id("user")].stops[0].message;
+        assert!(listed.contains(command), "{listed}");
+        store.install(&id("alpha"), first, false).unwrap();
+        world.open("user").unwrap();
+    }
+
+    // If they fit none that `user` can use, none is named.
+    let world = world(&[&ours[0], &ours[1], &ours[2], &user]);
+    world.store().install(&id("alpha"), first, false).unwrap();
+    world.install("user").unwrap();
+    world.change("alpha", &replace(FACTS, &["2.0.0\n"], "Ours.\n"));
+    let mut lock = world.lock();
+    lock.skills.remove(&id("alpha"));
+    world.bring(lock.to_text());
+    let err = refused(&world, || world.install("alpha"));
+    assert_eq!(reason(&err), "skill_version");
+    assert!(!err.message.contains("skills install"), "{err:?}");
+}
+
+/// Another computer gets the skill's files from its folder again, whatever became of the changes.
+#[test]
+fn a_folder_is_put_back_though_the_projects_changes_dont_fit() {
+    let mine = make("mine", "1.0.0");
+    let world = world(&[]);
+    world.install_folder(&mine).unwrap();
+    let lock = world.lock_text().unwrap();
+    for changes in [
+        replace(FACTS, &["Other.\n"], "Ours.\n"),
+        "notes = 1\n".into(),
+    ] {
+        world.change("mine", &changes);
+        fs::remove_dir_all(world.copy("mine")).unwrap();
+        let done = world.install_folder(&mine).unwrap();
+        assert_eq!(done.what, What::PutBack);
+        assert_eq!(reason(&done.stops[0]), "project_changes");
+        assert_eq!(world.lock_text().unwrap(), lock);
+    }
+}
+
+/// Where the disk ignores capitals, such a file is used, so it isn't called unused.
+#[test]
+fn a_name_with_capitals_is_called_what_it_is_on_this_disk() {
+    let world = world(&[&make("alpha", "1.0.0")]);
+    world.install("alpha").unwrap();
+    world.change("alpha", "notes = \"Ours.\"\n");
+    let right = world.changes_path("alpha");
+    let wrong = right.with_file_name("Alpha.toml");
+    fs::rename(&right, &wrong).unwrap();
+    let store = world.store();
+    let look = store.look().unwrap();
+    let text = store.unused_changes(&look).unwrap();
+    if right.exists() {
+        assert!(look[&id("alpha")].changes.is_some());
+        assert!(text.contains("are used here"), "{text}");
+        assert!(
+            text.contains("Rename them to these: `alpha.toml`"),
+            "{text}"
+        );
+        assert!(!text.contains("belong to no skill"), "{text}");
+    } else {
+        assert!(look[&id("alpha")].changes.is_none());
+        assert!(text.contains("belong to no skill of this project: `Alpha.toml`"));
+        // With both there, only the right one is used.
+        world.change("alpha", "notes = \"Ours.\"\n");
+        let text = store.unused_changes(&look).unwrap();
+        assert!(text.contains("belong to no skill of this project: `Alpha.toml`"));
+    }
+}
+
 /// A file that nothing uses is mentioned, and one with an odd name only counted.
 #[test]
 fn a_wrong_name_for_the_projects_changes_is_mentioned() {
@@ -636,6 +732,27 @@ fn an_update_says_whether_there_is_a_way_back() {
     let done = world.update_folder(&two).unwrap();
     assert!(!done.can_go_back && no_way(&done), "{done:?}");
     refused(&world, || world.roll_back(&["mine"]));
+
+    // Or another skill, which the update was for.
+    let user = make("user", "1.0.0").needs("mine", "2.0.0", "3.0.0", false);
+    let world = support::world(&[&user]);
+    world.install_folder(&two).unwrap();
+    world.install("user").unwrap();
+    let mut lock = world.lock();
+    let pin = &mut lock.skills.get_mut(&id("mine")).unwrap().current;
+    (pin.version, pin.sha256) = (version("1.0.0"), one.package().checksum());
+    world.bring(lock.to_text());
+    world.install_folder(&one).unwrap();
+    let done = world.update_folder(&two).unwrap();
+    assert!(!done.can_go_back && no_way(&done), "{done:?}");
+    let err = refused(&world, || world.roll_back(&["mine"]));
+    assert!(err.message.contains("`user` needs `mine`"), "{err:?}");
+
+    // Two that go together have a way back together.
+    let world = pair(&[]);
+    for done in world.update(&["left", "right"]).unwrap() {
+        assert!(done.can_go_back && !no_way(&done), "{done:?}");
+    }
 }
 
 /// Changes that the other version doesn't fit are never dropped: whoever wants it hears it first.

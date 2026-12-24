@@ -439,7 +439,7 @@ impl Registry {
     /// rule 11) and `sync.status` (decision 0008 rules 10 and 11), 1.6's and 1.7's other `sync.*`
     /// operations, 1.8's `evidence.list` and `evidence.inspect` (decision 0012 rule 10), 1.9's
     /// `studio.run_tests` (decision 0013 rule 2), and 2E's `asset.import` and `asset.check` (decision
-    /// 0018).
+    /// 0018) and `asset.import_by_hand`.
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -583,6 +583,7 @@ mod tests {
 
     use super::*;
     use crate::ops::asset::ModelAnswer;
+    use crate::ops::by_hand::{ByHandAnswer, ByHandRequest};
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
     use crate::ops::skills::{
         SkillChangeOutput, SkillInput, SkillVersionsOutput, SkillsInspectOutput,
@@ -617,6 +618,7 @@ mod tests {
             [
                 ("asset.check".to_string(), 1, SideEffects::ReadOnly),
                 ("asset.import".to_string(), 1, SideEffects::ChangesProject),
+                ("asset.import_by_hand".to_string(), 1, SideEffects::ReadOnly),
                 ("daemon.operations".to_string(), 1, SideEffects::ReadOnly),
                 ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
@@ -673,7 +675,7 @@ mod tests {
             let (duration, editor) = match name {
                 // An import sends and reads every mesh and picture.
                 "asset.import" => (DurationClass::Minutes, true),
-                "asset.check" => (DurationClass::Seconds, true),
+                "asset.check" | "asset.import_by_hand" => (DurationClass::Seconds, true),
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
                 // Decision 0012 rule 10: inspect reads Studio again, and answers without it.
@@ -792,6 +794,11 @@ mod tests {
                 "asset.import",
                 schemas::input_schema::<ImportRequest>(),
                 schemas::output_schema::<ModelAnswer>(),
+            ),
+            (
+                "asset.import_by_hand",
+                schemas::input_schema::<ByHandRequest>(),
+                schemas::output_schema::<ToolOutput<ByHandAnswer>>(),
             ),
             (
                 "daemon.operations",

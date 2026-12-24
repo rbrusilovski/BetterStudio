@@ -511,8 +511,23 @@ fn a_person_updates_their_own_skill_from_a_folder() {
     assert!(said.contains("Updated to `stranger` 0.2.0"), "{said}");
     let run = world.cli(&["skills", "inspect", "stranger"]);
     assert!(run.stdout.contains("stranger 0.2.0: READY"), "{run:?}");
+    let hint = "To go back: `betterstudio skills rollback stranger`";
+    assert!(said.contains(hint), "{said}");
     let run = world.cli(&["skills", "rollback", "stranger"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(fs::read(world.lock()).unwrap(), old, "byte for byte");
+
+    // Someone edited the copy, so there would be no way back.
+    let pin = serde_json::from_slice::<Value>(&old).unwrap();
+    let sha256 = pin["skills"]["stranger"]["sha256"].as_str().unwrap();
+    let copy = Path::new(".betterstudio/skills/stranger").join(sha256);
+    fs::write(world.project.path().join(copy).join("SKILL.md"), "Mine.\n").unwrap();
+    let (code, said) = answer("update", "yes");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("To go back"), "{said}");
+    assert!(
+        said.contains("Rolling back to 0.1.0 would be refused"),
+        "{said}"
+    );
     daemon.stop();
 }

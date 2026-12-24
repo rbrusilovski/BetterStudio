@@ -1,13 +1,13 @@
 # Test rigs
 
-`test-rigs/1`: small rigs with known joints, for `rig.inspect` (roadmap 2A). They are a fixture of their own, not part of `fixture-place/1`.
+`test-rigs/2`: small rigs with known joints, for `rig.inspect` (roadmap 2A). They are a fixture of their own, not part of `fixture-place/1`.
 
 | In `Workspace.BetterStudioTestRigs` | What it is | Expected file |
 |---|---|---|
 | `Läufer One` | A character: a standard R15 body of `Motor6D`s, with a tail of two bones and a hat | `character.expected.json` |
 | `クレーン v1.2` | A machine: a crane on an anchored base, with two `AnimationConstraint`s and a `Motor6D` | `machine.expected.json` |
 | `Crate` | Two parts and a weld: not a rig | `crate.expected.json` |
-| `Broken.<fault>` | One rig for each fault `rig.inspect` names | `broken.expected.json` |
+| `Broken.<fault>` | One rig for each fault `rig.inspect` names, except `bone_misplaced`: Studio refuses to build it, so [a list made by hand](../../toolkit/src/rig/tests.rs) tests it | `broken.expected.json` |
 | the folder itself | Not a rig, but it holds rigs | `folder.expected.json` |
 
 The names have spaces, dots and letters outside English on purpose.

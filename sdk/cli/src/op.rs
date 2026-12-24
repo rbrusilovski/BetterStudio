@@ -250,7 +250,7 @@ async fn describe_one(out: Output, args: DescribeArgs, only_tools: bool) -> u8 {
 pub fn describe_text(d: &OperationDescriptor) -> String {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
     format!(
-        "{} v{}\n{}\n\nside effects: {}{}\naccess needed: {}\nneeds a person's approval: {}\n\
+        "{} v{}\n{}\n\nside effects: {}{}\naccess needed: {}\nneeds a person's approval for each run: {}\n\
          duration: {}{}\ncost: {}\nneeds Studio open: {}\n{}\ninput schema:\n{}\n\noutput schema:\n{}",
         d.name.as_str(),
         d.version.get(),

@@ -539,24 +539,40 @@ impl<'a> Fit<'a> {
                 Ok(_) => refused("unread", text),
             },
             Refusal::Unfit(other, need) => {
-                let mut others = self.view.clone();
-                others.remove(id);
-                let mut planner =
-                    Planner::new(&others, self.waiting, self.shelf, self.operations, None);
-                let instead = match planner.plan(other, false, &[need]) {
-                    Ok(plan) => match &plan[..] {
-                        [package] => format!(". Install this one instead: {}", command(package)),
-                        _ => format!(
-                            ". Install these instead, in this order: {}",
-                            commands(&plan)
-                        ),
-                    },
-                    Err(_) => String::new(),
-                };
+                let instead = self.instead(id, other, need);
                 refused("skill_version", format!("{text}{instead}"))
             }
             Refusal::TooLong(..) => refused("too_long_together", text),
         })
+    }
+
+    /// Why `id`, which is new to the project, is in a version that a skill here can't use, if it is.
+    pub fn wrong_version(&self, id: &SkillId) -> Option<OperationError> {
+        let (id, here) = self.view.get_key_value(id)?;
+        let (other, need) = unfit(id, &self.view).next()?;
+        let text = unfit_for(other, need, here.version);
+        let instead = self.instead(id, other, need);
+        Some(refused("skill_version", format!("{text}{instead}")))
+    }
+
+    /// What to install in the place of `id` so that `other` can use it, as the end of a refusal.
+    fn instead(&self, id: &SkillId, other: &SkillId, need: &NeededSkill) -> String {
+        let mut others = self.view.clone();
+        others.remove(id);
+        // It counts as one that isn't there, so its changes wait too.
+        let mut waiting = self.waiting.clone();
+        waiting.insert(id.clone(), self.set[id].changes.clone());
+        let mut planner = Planner::new(&others, &waiting, self.shelf, self.operations, None);
+        match planner.plan(other, false, &[need]) {
+            Ok(plan) => match &plan[..] {
+                [package] => format!(". Install this one instead: {}", command(package)),
+                _ => format!(
+                    ". Install these instead, in this order: {}",
+                    commands(&plan)
+                ),
+            },
+            Err(_) => String::new(),
+        }
     }
 
     fn all_read_but(&self, id: &SkillId) -> bool {

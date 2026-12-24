@@ -570,6 +570,11 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         let got = sides.compare(&check, false, "no such file", c).await;
         assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
 
+        // asset.import_by_hand: refused the same way on both sides, as long as no person said yes.
+        let by_hand = Case::new("asset.import_by_hand", json!({ "file": "prop.glb" }));
+        let got = sides.compare(&by_hand, false, "no yes", c).await;
+        assert_eq!(got["errors"][0]["code"], "approval_required", "{got}");
+
         // describe_operation against `op describe --json` and `op run daemon.operations`.
         let listing = env.cli(&["op", "run", "daemon.operations", "--json"]);
         assert_eq!(listing.code, 0, "{listing:?}");

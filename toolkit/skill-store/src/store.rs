@@ -1,7 +1,7 @@
 //! A project's skills: looking at them, using them and changing which ones there are.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -524,20 +524,19 @@ impl<'a> Store<'a> {
             package: Ok(package.clone()),
             changes: self.own_changes(&id),
         };
-        // The project may have them from before the skill was removed.
         let misfit = fit::misfit_changes(&package, &member.changes);
-        if let (None, Some(why)) = (&known, misfit) {
-            return Err(OperationError {
-                message: format!("`{id}` {} can't be installed: {}", pin.version, why.message),
-                ..why
-            });
-        }
         set.insert(id.clone(), member);
         let new = known.is_none().then_some(&id);
         let waiting = self.waiting_changes(&set);
         let fit = Fit::new(&set, &waiting, self.shelf, self.computer, new);
         if known.is_none() {
-            fit.newcomer(&id).map_err(|err| OperationError {
+            // The project may have changes to it from before it was removed. A skill that can't use
+            // this version comes first, or whoever makes them fit it does so for nothing.
+            let refusal = match misfit {
+                Some(why) => Err(fit.wrong_version(&id).unwrap_or(why)),
+                None => fit.newcomer(&id),
+            };
+            refusal.map_err(|err| OperationError {
                 message: format!("`{id}` {} can't be installed: {}", pin.version, err.message),
                 ..err
             })?;
@@ -800,39 +799,51 @@ impl<'a> Store<'a> {
         if !folder.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
             return None;
         }
-        let used: BTreeSet<_> = skills.keys().map(|id| format!("{id}.toml")).collect();
-        let files = folder
-            .read_dir()
-            .ok()?
-            .flatten()
-            .map(|file| file.file_name());
-        let unused = files.filter(|name| {
-            let name = name.to_string_lossy();
-            !name.starts_with('.') && !used.contains(&*name)
-        });
-        // A name with any other sign could say anything, so it is only counted.
-        let plain = |name: &OsString| {
-            let name = name.to_str()?;
+        let files = folder.read_dir().ok()?.flatten();
+        let files: BTreeSet<_> = files.map(|file| file.file_name()).collect();
+        let (mut unused, mut misnamed) = (Vec::new(), Vec::new());
+        for file in &files {
+            let name = file.to_string_lossy();
+            let is_for = |id: &&SkillId| name.eq_ignore_ascii_case(&format!("{id}.toml"));
+            match skills.keys().find(is_for).map(|id| format!("{id}.toml")) {
+                Some(right) if *right == *name => {}
+                // Many disks ignore capitals, so it is used all the same.
+                Some(right)
+                    if !files.contains(OsStr::new(&right)) && folder.join(&right).exists() =>
+                {
+                    misnamed.push(right);
+                }
+                _ if name.starts_with('.') => {}
+                _ => unused.push(name),
+            }
+        }
+        let mut said = Vec::new();
+        if !misnamed.is_empty() {
+            said.push(format!(
+                "These files in {OVERRIDES_FOLDER} are used here, but have capitals in their names, \
+                 so other computers may not find them. Rename them to these: {}.",
+                names(misnamed)
+            ));
+        }
+        if !unused.is_empty() {
+            // A name with any other sign could say anything, so it is only counted.
             let is_plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-            (name.len() <= MOST_NAME && name.chars().all(is_plain)).then(|| name.to_string())
-        };
-        let unused: Vec<_> = unused.collect();
-        let mut plain: Vec<_> = unused.iter().filter_map(plain).collect();
-        plain.sort();
-        let which = match (plain.len(), unused.len() - plain.len()) {
-            (0, 0) => return None,
-            (_, 0) => names(plain),
-            (0, others) => format!("{others} with other signs in their names"),
-            (_, others) => format!(
-                "{}, and {others} with other signs in their names",
-                names(plain)
-            ),
-        };
-        Some(format!(
-            "These files in {OVERRIDES_FOLDER} belong to no skill of this project: {which}. The \
-             project's own changes to a skill only count in `<its ID>.toml`, named exactly so, in \
-             small letters."
-        ))
+            let (plain, others): (Vec<_>, Vec<_>) = (unused.into_iter())
+                .partition(|name| name.len() <= MOST_NAME && name.chars().all(is_plain));
+            let others = match others.len() {
+                0 => None,
+                many => Some(format!("{many} with other signs in their names")),
+            };
+            let plain = (!plain.is_empty()).then(|| names(plain));
+            let which: Vec<_> = plain.into_iter().chain(others).collect();
+            said.push(format!(
+                "These files in {OVERRIDES_FOLDER} belong to no skill of this project: {}. The \
+                 project's own changes to a skill only count in `<its ID>.toml`, named exactly so, \
+                 in small letters.",
+                which.join(", and ")
+            ));
+        }
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     /// The package that `pin` names, if this computer has it, exactly, and it is trusted here. No

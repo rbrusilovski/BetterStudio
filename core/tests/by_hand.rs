@@ -1,0 +1,658 @@
+//! `asset.import_by_hand` through the dispatcher (roadmap 2E, checks 8 to 11), with the real template
+//! run against a stand-in for Studio's objects (`mock_studio.rs`). What arrives is built there locally:
+//! nothing is uploaded. How arrivals are told apart is in the adapter's `tests/adapter/arrived.rs`, and
+//! how a person says yes in `sdk/cli/tests/by_hand.rs`.
+
+#[path = "../../adapters/studio/tests/support/by_hand.rs"]
+mod by_hand;
+#[path = "../../adapters/studio/tests/support/mock_studio.rs"]
+mod mock_studio;
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use betterstudio_core::ops::by_hand::ImportByHand;
+use betterstudio_core::ops::by_hand::yes::{Model, Spot, Yeses};
+use betterstudio_core::registry::Registry;
+use betterstudio_model_file::ModelFile;
+use betterstudio_protocol::{ErrorCode, OperationResult, Status};
+use by_hand::{import, pieces};
+use mock_studio::MockStudio;
+use serde_json::{Value, json};
+use support::harness::{Harness, Options, STUDIO};
+use tempfile::TempDir;
+
+const FILE: &str = "props/crate.glb";
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/glb")
+        .join(name)
+        .with_extension("glb")
+}
+
+fn model(name: &str) -> ModelFile {
+    betterstudio_model_file::read_file(&fixture(name)).unwrap()
+}
+
+struct Setup {
+    studio: MockStudio,
+    h: Harness,
+    home: TempDir,
+}
+
+impl Setup {
+    fn new() -> Self {
+        Self::on(MockStudio::open(), tempfile::tempdir().unwrap(), None)
+    }
+
+    fn on(studio: MockStudio, home: TempDir, project: Option<TempDir>) -> Self {
+        let is_new = project.is_none();
+        let mut registry = Registry::new();
+        registry.add_tool(ImportByHand::new(yeses(&home)));
+        let h = Harness::with(Options {
+            scenario: &studio.scenario(),
+            project,
+            registry,
+            ..Options::default()
+        });
+        let setup = Self { studio, h, home };
+        if is_new {
+            std::fs::create_dir(setup.h.folder().join("props")).unwrap();
+            setup.put("multi_material_prop");
+        }
+        setup
+    }
+
+    /// The daemon stops, and another one starts. Studio goes on.
+    fn restarted(self) -> Self {
+        let project = self.h.stop();
+        Self::on(self.studio, self.home, Some(project))
+    }
+
+    /// Makes the project's file this fixture.
+    fn put(&self, name: &str) {
+        std::fs::copy(fixture(name), self.h.folder().join(FILE)).unwrap();
+    }
+
+    fn spot(&self) -> Spot {
+        let project = self.h.session.project();
+        let path = project.roots().resolve(FILE).unwrap();
+        yeses(&self.home).spot(project, &path).unwrap()
+    }
+
+    /// What `betterstudio asset approve-upload` does once the person typed the number.
+    fn say_yes(&self) {
+        let model = Model::read(&self.h.folder().join(FILE)).unwrap();
+        self.spot().give(FILE, &model).unwrap();
+    }
+
+    fn run(&self) -> OperationResult {
+        self.with(json!({ "studio_id": STUDIO, "file": FILE }))
+    }
+
+    fn with(&self, input: Value) -> OperationResult {
+        self.h.run("asset.import_by_hand", input).0
+    }
+
+    /// Runs it, and gives the answer.
+    #[track_caller]
+    fn answer(&self) -> Value {
+        answer(&self.run())
+    }
+
+    /// What Studio names the model when the copy for the last yes is imported.
+    fn name(&self) -> String {
+        let spot = self.spot();
+        spot.model_name(&spot.find().unwrap().unwrap())
+    }
+
+    fn import(&self, name: &str, first_id: u64) {
+        let pieces = pieces(&model(name), first_id);
+        self.studio.person::<()>(&import(&self.name(), &pieces));
+    }
+}
+
+fn yeses(home: &TempDir) -> Yeses {
+    Yeses::in_folder(home.path().join(".betterstudio"))
+}
+
+#[track_caller]
+fn answer(result: &OperationResult) -> Value {
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert!(result.changes.is_empty());
+    let answer = result.output.as_ref().unwrap()["answer"].clone();
+    assert_eq!(answer["done"], answer["result"] == "arrived", "{answer:#}");
+    // The steps are there until this import was seen, and after the first time with a warning.
+    let result = answer["result"].as_str().unwrap();
+    let waits = ["waiting_for_person", "nothing_arrived"].contains(&result);
+    let seen = ["arrived", "not_this_file", "partly_arrived", "gone"].contains(&result);
+    let has_steps = answer.get("steps").is_some();
+    assert!(waits <= has_steps && !(has_steps && seen), "{answer:#}");
+    assert_eq!(answer.get("settings").is_some(), has_steps);
+    if has_steps && result != "waiting_for_person" {
+        let summary = answer["summary"].as_str().unwrap();
+        assert!(summary.contains("second upload"), "{summary}");
+    }
+    answer
+}
+
+#[track_caller]
+fn refused(result: &OperationResult) -> (ErrorCode, String) {
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    assert!(result.output.is_none());
+    // Nothing in a refusal helps to import the file.
+    let said = serde_json::to_string(result).unwrap();
+    for word in [
+        "File menu",
+        "Press Import",
+        "Scale Unit",
+        "/imports/",
+        r"\\imports\\",
+    ] {
+        assert!(!said.contains(word), "{word}: {said}");
+    }
+    let error = &result.errors[0];
+    let reason = &error.details.as_ref().unwrap()["reason"];
+    (error.code, reason.as_str().unwrap().to_string())
+}
+
+#[test]
+fn without_a_yes_it_says_what_to_ask_and_gives_no_step() {
+    let s = Setup::new();
+    let result = s.run();
+    assert_eq!(
+        refused(&result),
+        (ErrorCode::ApprovalRequired, "no_yes".into())
+    );
+    let error = &result.errors[0];
+    let details = error.details.as_ref().unwrap();
+    let file = model("multi_material_prop");
+    assert_eq!(details["sha256"], file.sha256.as_str());
+    assert_eq!(details["bytes"], file.bytes);
+    assert_eq!(details["can_be_undone"], false);
+    for shown in [
+        FILE,
+        &file.sha256,
+        "3 meshes",
+        "can't be undone",
+        "Creator",
+        "betterstudio asset approve-upload \\\"props/crate.glb\\\"",
+    ] {
+        let said = json!(error.message).to_string();
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+    assert!(
+        s.studio.ran().is_empty(),
+        "Studio wasn't asked for anything"
+    );
+}
+
+#[test]
+fn an_agent_cant_say_yes_in_the_input() {
+    let s = Setup::new();
+    for field in ["yes", "approved", "approval", "confirm", "sha256"] {
+        let mut input = json!({ "studio_id": STUDIO, "file": FILE });
+        input[field] = json!(true);
+        let result = s.with(input);
+        assert_eq!(result.errors[0].code, ErrorCode::InvalidRequest, "{field}");
+    }
+    // Nor with any other operation the daemon has.
+    for operation in betterstudio_core::daemon::registry().list() {
+        let schema = operation.input_schema.to_string().to_lowercase();
+        let name = operation.name.as_str();
+        for word in ["approve", "\"yes", "imports/"] {
+            assert!(!name.contains(word) && !schema.contains(word), "{name}");
+        }
+    }
+}
+
+#[test]
+fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
+    let s = Setup::new();
+    s.say_yes();
+    let first = s.answer();
+    assert_eq!(first["result"], "waiting_for_person");
+    let file = &first["file"];
+    let sha256 = model("multi_material_prop").sha256;
+    assert_eq!(file["sha256"], sha256.as_str());
+    let import_this = file["import_this"].as_str().unwrap();
+    let name = s.name();
+    assert!(name.starts_with("crate-bs") && file["model_name"] == name.as_str());
+    assert!(import_this.ends_with(&format!("{name}.glb")) && import_this.contains("imports"));
+    assert!(!import_this.contains(&s.home.path().display().to_string()));
+    let steps = first["steps"].to_string();
+    for said in [
+        "File menu",
+        import_this.rsplit(['/', '\\']).next().unwrap(),
+        &sha256[..12],
+        "Press Import, once",
+        "fixture-run-1.rbxl",
+    ] {
+        assert!(steps.contains(said), "{said}: {steps}");
+    }
+    let settings = first["settings"].as_array().unwrap();
+    let upload = settings.iter().find(|s| s["name"] == "Upload to Roblox");
+    assert_eq!(upload.unwrap()["set_to"], "Off");
+    let named = settings.iter().find(|s| s["name"] == "Name");
+    assert_eq!(named.unwrap()["set_to"], name.as_str());
+
+    // The person hasn't done it yet. Another daemon knows as much.
+    let s = s.restarted();
+    let later = s.answer();
+    assert_eq!(later["result"], "nothing_arrived");
+    assert_eq!(later["steps"], first["steps"]);
+    let summary = later["summary"].as_str().unwrap();
+    assert!(summary.contains("doesn't show that nothing was uploaded"));
+
+    s.import("multi_material_prop", 100);
+    let done = s.answer();
+    assert_eq!(done["result"], "arrived", "{done:#}");
+    let found = &done["found"];
+    assert_eq!(found["path"], format!("Workspace.{name}"));
+    assert_eq!(found["parts"].as_array().unwrap().len(), 3);
+    for part in found["parts"].as_array().unwrap() {
+        assert!(part["mesh_id"].as_str().unwrap().parse::<u64>().is_ok());
+        assert_eq!(part["size"].as_array().unwrap().len(), 3);
+    }
+    assert!(done["not_compared"].as_str().unwrap().contains("account"));
+    let s = s.restarted();
+    assert_eq!(s.answer()["result"], "arrived");
+}
+
+#[test]
+fn only_the_whole_file_counts_as_done() {
+    let whole = pieces(&model("multi_material_prop"), 100);
+    let mut unnamed = whole.clone();
+    for piece in &mut unnamed {
+        piece.triangles = None;
+        (piece.name, piece.object) = ("x".into(), "y".into());
+    }
+    let mut in_another_unit = whole.clone();
+    for piece in &mut in_another_unit {
+        piece.size = piece.size.map(|side| side * 3.57);
+    }
+    let cases = [
+        ("partly_arrived", whole[1..].to_vec()),
+        ("not_this_file", in_another_unit),
+        ("cant_tell", unnamed),
+    ];
+    for (wanted, pieces) in cases {
+        let s = Setup::new();
+        s.say_yes();
+        s.answer();
+        let name = s.name();
+        s.studio.person::<()>(&import(&name, &pieces));
+        let answer = s.answer();
+        assert_eq!(answer["result"], wanted, "{answer:#}");
+        let summary = answer["summary"].as_str().unwrap();
+        assert!(summary.contains("another upload"));
+        assert!(answer.get("steps").is_none());
+        // The model is left alone, and once it is gone, the steps don't come back.
+        let there = format!("return workspace:FindFirstChild('{name}') ~= nil");
+        assert!(s.studio.person::<bool>(&there));
+        s.studio
+            .person::<()>(&format!("workspace['{name}']:Destroy()"));
+        assert_eq!(s.answer()["result"], "gone");
+    }
+}
+
+/// Two files that differ only in color, say. Only the other one is imported.
+#[test]
+fn another_file_is_never_taken_for_this_one() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let look_alike = pieces(&model("multi_material_prop"), 100);
+    let barrel = pieces(&model("lopsided_axes"), 300);
+    s.studio.person::<()>(&import("Barrel", &barrel));
+    s.studio
+        .person::<()>(&import("other-bs00000000", &look_alike));
+    for _ in 0..2 {
+        let answer = s.answer();
+        assert_eq!(answer["result"], "nothing_arrived", "{answer:#}");
+        assert_eq!(answer["found"]["also_there"].as_array().unwrap().len(), 2);
+    }
+    // Under a name that says nothing, it can't be told, and what to ask is said.
+    s.studio
+        .person::<()>("workspace['other-bs00000000'].Name = 'crate'");
+    let answer = s.answer();
+    assert_eq!(answer["result"], "cant_tell", "{answer:#}");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(summary.contains(&s.name()) && summary.contains("Ask the person"));
+    // None of that was this import: it isn't noted as one, and still arrives.
+    let import = |s: &Setup| s.spot().find().unwrap().unwrap().import.unwrap();
+    assert_eq!(import(&s).seen, None);
+    s.studio.person::<()>("workspace.crate:Destroy()");
+    assert_eq!(s.answer()["result"], "nothing_arrived");
+    s.import("multi_material_prop", 200);
+    assert_eq!(s.answer()["result"], "arrived");
+    assert!(import(&s).seen.unwrap().whole);
+    // From now on it is known by its meshes, whatever the person names it.
+    let name = s.name();
+    s.studio
+        .person::<()>(&format!("workspace['{name}'].Name = 'Mine'"));
+    assert_eq!(s.answer()["result"], "arrived");
+    // And once it is gone, one that looks like it isn't it.
+    s.studio.person::<()>("workspace.Mine:Destroy()");
+    s.studio
+        .person::<()>(&by_hand::import("crate", &look_alike));
+    assert_eq!(s.answer()["result"], "gone");
+}
+
+/// The approved copy, copied back into the project, is another file with a yes of its own.
+#[test]
+fn a_file_named_after_another_import_isnt_that_import() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let whole = pieces(&model("multi_material_prop"), 100);
+    let other = s.name() + "-bs62fb72a5";
+    s.studio.person::<()>(&import(&other, &whole));
+    let answer = s.answer();
+    assert_eq!(answer["result"], "nothing_arrived", "{answer:#}");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(summary.contains("under another name"), "{summary}");
+}
+
+/// Something has the right name, and that alone doesn't say that it is this import.
+#[test]
+fn a_model_with_only_the_name_is_asked_about_and_not_noted() {
+    let mut local = pieces(&model("multi_material_prop"), 100);
+    for piece in &mut local {
+        piece.mesh_id = None;
+    }
+    let whole = pieces(&model("multi_material_prop"), 100);
+    let cases = [
+        (local, "", "none of its meshes"),
+        (
+            whole,
+            "local set = Instance.new('Model') set.Name = 'Set' set.Parent = workspace \
+             workspace['NAME'].Parent = set",
+            "inside the model \"Workspace.Set\"",
+        ),
+    ];
+    for (pieces, then, why) in cases {
+        let s = Setup::new();
+        s.say_yes();
+        s.answer();
+        let name = s.name();
+        s.studio.person::<()>(&import(&name, &pieces));
+        s.studio.person::<()>(&then.replace("NAME", &name));
+        let answer = s.answer();
+        assert_eq!(answer["result"], "cant_tell", "{answer:#}");
+        let summary = answer["summary"].as_str().unwrap();
+        assert!(summary.contains(why), "{summary}");
+        assert!(summary.contains("Never rename or move it yourself"));
+        assert_eq!(s.spot().find().unwrap().unwrap().import.unwrap().seen, None);
+    }
+}
+
+#[test]
+fn what_was_there_before_the_steps_never_arrived() {
+    let s = Setup::new();
+    // An import from before, or one that somebody did too early.
+    let old = pieces(&model("multi_material_prop"), 100);
+    s.studio.person::<()>(&import("crate", &old));
+    s.say_yes();
+    assert_eq!(s.answer()["result"], "waiting_for_person");
+    assert_eq!(s.answer()["result"], "nothing_arrived");
+    s.studio.person::<()>(
+        "workspace.crate.Name = 'mine' workspace.mine.Parent = game:GetService('ServerStorage')",
+    );
+    assert_eq!(s.answer()["result"], "nothing_arrived");
+}
+
+#[test]
+fn a_yes_is_for_one_version_of_the_file() {
+    let s = Setup::new();
+    s.say_yes();
+    s.put("nested_parents");
+    let changed = (ErrorCode::ApprovalRequired, "file_changed".to_string());
+    assert_eq!(refused(&s.run()), changed);
+    assert!(s.studio.ran().is_empty());
+
+    // Once the person has the steps, it stays about what they said yes to.
+    s.put("multi_material_prop");
+    assert_eq!(s.answer()["result"], "waiting_for_person");
+    s.put("nested_parents");
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "nothing_arrived");
+    assert!(result.warnings[0].message.contains("has changed"));
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+    // Then it is used up, and the new version needs its own.
+    assert_eq!(refused(&s.run()), changed);
+}
+
+/// Until the import was seen whole, the check is about the approved copy.
+#[test]
+fn the_check_goes_on_when_the_projects_file_changes_or_goes_away() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let whole = pieces(&model("multi_material_prop"), 100);
+    s.studio.person::<()>(&import(&s.name(), &whole[1..]));
+    s.put("nested_parents");
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "partly_arrived");
+    assert!(result.warnings[0].message.contains("has changed"));
+    std::fs::remove_file(s.h.folder().join(FILE)).unwrap();
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "partly_arrived");
+    assert!(result.warnings[0].message.contains("can't be read"));
+    // Without a yes there is nothing to go on with.
+    let result = s.with(json!({ "studio_id": STUDIO, "file": "props/none.glb" }));
+    assert_eq!(refused(&result).1, "not_found");
+}
+
+#[test]
+fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
+    let s = Setup::new();
+    s.say_yes();
+    let imports = s.home.path().join(".betterstudio/imports");
+    let folder = std::fs::read_dir(imports).unwrap().next().unwrap().unwrap();
+    let copy = folder.path().join(s.name() + ".glb");
+    std::fs::copy(fixture("nested_parents"), copy).unwrap();
+    let result = s.run();
+    assert_eq!(
+        refused_but_for_the_copy(&result),
+        (ErrorCode::ApprovalRequired, "copy_changed".into())
+    );
+    assert!(!result.errors[0].message.contains("imported already"));
+
+    // Once the import was seen, a refusal says so before anyone gives a new yes.
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+    std::fs::remove_file(folder.path().join(s.name() + ".glb")).unwrap();
+    let result = s.run();
+    assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
+    assert!(result.errors[0].message.contains("imported already"));
+}
+
+/// This one refusal names the copy, for the person to know which file not to import.
+#[track_caller]
+fn refused_but_for_the_copy(result: &OperationResult) -> (ErrorCode, String) {
+    let error = &result.errors[0];
+    let reason = &error.details.as_ref().unwrap()["reason"];
+    (error.code, reason.as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_yes_is_for_one_import() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+    s.import("multi_material_prop", 200);
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "arrived");
+    assert!(result.warnings[0].message.contains("more than once"));
+
+    // With a new yes, what is there counts no more.
+    s.say_yes();
+    assert_eq!(s.answer()["result"], "waiting_for_person");
+    assert_eq!(s.answer()["result"], "nothing_arrived");
+    s.import("multi_material_prop", 300);
+    assert_eq!(s.answer()["result"], "arrived");
+}
+
+#[test]
+fn another_studio_another_place_or_a_playtest_never_counts() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let result = s.with(json!({ "studio_id": "<studio-id-2>", "file": FILE }));
+    assert_eq!(
+        refused(&result),
+        (ErrorCode::InvalidRequest, "another_studio".into())
+    );
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["import_studio_id"],
+        STUDIO
+    );
+    s.import("multi_material_prop", 100);
+    s.studio.person::<()>("Studio.edit = false");
+    let playing = refused(&s.run());
+    assert_eq!(
+        playing,
+        (ErrorCode::CapabilityUnavailable, "not_edit".into())
+    );
+    // The place was closed, and it or another one opened.
+    s.studio.person::<()>("Studio.edit = true reopen()");
+    let closed = refused(&s.run());
+    assert_eq!(closed, (ErrorCode::InvalidRequest, "place_closed".into()));
+
+    // What was seen before that is still known.
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 200);
+    assert_eq!(s.answer()["result"], "arrived");
+    s.studio.person::<()>("reopen()");
+    let elsewhere = json!({ "studio_id": "<studio-id-2>", "file": FILE });
+    for (result, reason) in [
+        (s.run(), "place_closed"),
+        (s.with(elsewhere), "another_studio"),
+    ] {
+        assert_eq!(refused(&result).1, reason);
+        let said = &result.errors[0].message;
+        assert!(said.contains("was seen there, whole"), "{said}");
+    }
+}
+
+#[test]
+fn two_agents_at_once_use_one_yes() {
+    let s = Setup::new();
+    s.say_yes();
+    let results: Vec<OperationResult> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4).map(|_| scope.spawn(|| s.run())).collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    let gave_steps = |r: &&OperationResult| {
+        r.status == Status::Succeeded && answer(r)["result"] == "waiting_for_person"
+    };
+    assert_eq!(results.iter().filter(gave_steps).count(), 1);
+    for result in &results {
+        if result.status == Status::Failed {
+            assert_eq!(refused(result).1, "yes_changed");
+            assert!(result.errors[0].retriable);
+        }
+    }
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+}
+
+#[test]
+fn a_file_that_isnt_a_prop_is_refused_before_anyone_is_asked() {
+    let s = Setup::new();
+    s.put("rigged_prop");
+    assert_eq!(
+        refused(&s.run()),
+        (ErrorCode::InvalidRequest, "not_a_prop".into())
+    );
+    std::fs::write(s.h.folder().join(FILE), b"glTF, says who").unwrap();
+    assert_eq!(refused(&s.run()).1, "not_glb");
+    // A picture that isn't in the file, or that nobody can read.
+    let linked =
+        br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+            "min":[0,0,0],"max":[1,1,0]}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteLength":36}],
+        "buffers":[{"byteLength":36}],"images":[{"name":"Face",IMAGE}]}"#;
+    let linked = String::from_utf8(linked.to_vec()).unwrap();
+    let corners = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let corners: Vec<u8> = corners.iter().flat_map(|n| n.to_le_bytes()).collect();
+    for (image, why) in [
+        ("\"uri\":\"../../Pictures/passport.png\"", "a link"),
+        (
+            "\"bufferView\":1,\"mimeType\":\"image/webp\"",
+            "not a PNG or JPEG",
+        ),
+    ] {
+        let bytes = glb(&linked.replace("IMAGE", image), &corners);
+        std::fs::write(s.h.folder().join(FILE), bytes).unwrap();
+        let result = s.run();
+        assert_eq!(refused(&result).1, "picture_not_in_file");
+        let said = &result.errors[0].message;
+        assert!(said.contains("\"Face\"") && said.contains(why), "{said}");
+    }
+    // A picture that is in the file and has a link too, and a link inside an extension.
+    let whole = std::fs::read(fixture("multi_material_prop")).unwrap();
+    let length = |at: usize| u32::from_le_bytes(whole[at..at + 4].try_into().unwrap()) as usize;
+    let end = 20 + length(12);
+    let data = &whole[end + 8..];
+    for (field, value) in [
+        ("uri", json!("../../Pictures/passport.png")),
+        ("extensions", json!({ "X": [{ "uri": "a.dds" }] })),
+    ] {
+        let mut description: Value = serde_json::from_slice(&whole[20..end]).unwrap();
+        assert!(description["images"][0]["bufferView"].is_number());
+        description["images"][0][field] = value;
+        let bytes = glb(&description.to_string(), data);
+        std::fs::write(s.h.folder().join(FILE), bytes).unwrap();
+        let result = s.run();
+        assert_eq!(refused(&result).1, "link_in_file", "{field}");
+        assert!(result.errors[0].message.contains("a link"));
+    }
+    // A name that a person couldn't check, or Studio couldn't open.
+    for name in ["crate\u{202e}.glb", "crate.txt"] {
+        let file = format!("props/{name}");
+        std::fs::copy(fixture("nested_parents"), s.h.folder().join(&file)).unwrap();
+        let result = s.with(json!({ "studio_id": STUDIO, "file": file }));
+        assert_eq!(result.errors[0].code, ErrorCode::InvalidRequest, "{name:?}");
+    }
+}
+
+/// An agent may write anywhere in the project, so a yes in there would say nothing.
+#[test]
+fn a_home_folder_inside_the_project_is_refused() {
+    let s = Setup::new();
+    let project = s.h.session.project();
+    let path = project.roots().resolve(FILE).unwrap();
+    for folder in [s.h.folder().to_path_buf(), s.h.folder().join("props")] {
+        let refused = Yeses::in_folder(folder.join(".betterstudio")).spot(project, &path);
+        let details = refused.unwrap_err().details.unwrap();
+        assert_eq!(details["reason"], "home_in_project");
+    }
+}
+
+/// A `.glb` with this JSON and data.
+fn glb(json: &str, data: &[u8]) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut bytes = b"glTF".to_vec();
+    let whole = 12 + 8 + json.len() + 8 + data.len();
+    for number in [2, whole as u32, json.len() as u32] {
+        bytes.extend(number.to_le_bytes());
+    }
+    bytes.extend(b"JSON");
+    bytes.extend(json);
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend(b"BIN\0");
+    bytes.extend(data);
+    bytes
+}

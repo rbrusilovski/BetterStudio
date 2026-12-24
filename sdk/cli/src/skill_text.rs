@@ -739,8 +739,8 @@ mod tests {
                         toml += &format!(
                             "[[tools]]\nname = \"{}.{}_{nth}\"\nversions = [1]\n\
                              optional = true\n",
-                            "y".repeat(20),
-                            "z".repeat(20)
+                            "y".repeat(12),
+                            "z".repeat(12)
                         );
                     }
                     toml + "[[skills]]" + rest

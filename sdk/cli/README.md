@@ -35,6 +35,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `connect` | changing: may write `.betterstudio/` (only with `--init` or a yes) | if none is running |
 | `sync map <dir> <studio-path>` | changing: writes only `.betterstudio/sync.json` (only with `--yes` or a yes) | never |
 | `blender use <program>` | changing: the person chooses which Blender the tools run; asks in a terminal, with no `--yes` and no `--json` | never |
+| `asset approve-upload <file>` | changing: the person says yes to importing one file into Studio by hand, which uploads it to Roblox; writes only `.betterstudio/imports/` in their home folder; asks in a terminal, with no `--yes` and no `--json` ([`docs/upload-by-hand.md`](../../docs/upload-by-hand.md)) | never |
 | `daemon start`, `daemon stop`, `daemon run` | changing | `start` and `run` do |
 | `knowledge fetch`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, outside every project; `fetch` uses the internet | never |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |

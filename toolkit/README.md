@@ -93,6 +93,29 @@ The copies are in private folders, `betterstudio-…` in the system's temporary 
 
 `asset.check` reads that model again and compares it with the file. It changes nothing.
 
+### `asset.import_by_hand`
+
+For a prop to keep. Studio's own importer uploads the meshes and pictures, so a person does it, and BetterStudio never does. It works in the open test place, and only for props: a file with a mesh on bones is refused. So is one with a link to anything outside it, or with a picture that can't be read.
+
+1. Without the person's yes for this version of this file, it is refused with `approval_required`. The error says what to show them. They give the yes with `betterstudio asset approve-upload <file>`, which asks in a terminal. Never answer it for them. BetterStudio can't stop an agent that does.
+2. With the yes, it notes which meshes are anywhere in the place, gives every step and setting, and answers `waiting_for_person`. Pass them on and end your turn.
+3. Run it again with the same input when the person is done, also from another session or after the daemon was restarted.
+
+| `result` | Means |
+|---|---|
+| `waiting_for_person`, `nothing_arrived` | It is the person's turn |
+| `arrived` | All of the file is there. Only this has `done: true` |
+| `partly_arrived` | Parts or pictures are missing |
+| `not_this_file` | This import arrived, but doesn't match the file: other settings, or somebody changed it |
+| `cant_tell` | Something fits, but doesn't have this import's name, so it may be another file. Or it has the name, but no new mesh, or is inside another model, or too little else could be compared. The answer says which, and what to ask the person. Never rename or move the model yourself |
+| `gone` | It had arrived, and isn't there any more |
+
+The copy to import has a name of its own (`model_name`), and Studio names the model after it. Only a model whose name ends in the same tag, which is in no other model, and whose meshes have Roblox asset IDs that weren't in the place before, counts as arrived. Another prop that comes in the meantime is listed in `also_there` and ends nothing. Once the import was seen, it is known by its meshes, so the person can rename or move it.
+
+What else is new is told from what was there when the steps were given. So the place has to stay open from the steps to the check: after that nobody can tell what is new (`place_closed`, `another_studio`). It never moves, changes or deletes a model. What Studio arranged differently from the file, such as names, is listed and is no fault.
+
+How the yes could be faked, and what the check can't see: [`docs/upload-by-hand.md`](../docs/upload-by-hand.md).
+
 ### `studio.capture`
 
 Takes a picture of the 3D view of the place open in Studio, in Edit mode or in a playtest, and saves it in `.betterstudio/answers/`. It needs Studio, with its 3D view showing, and takes at most 60 s; usually a second or two. Put its input in a file, such as `capture.json`:
@@ -155,7 +178,7 @@ betterstudio tool run rig.inspect --input '{"studio_id":"<from studio.probe>","p
 | `wrong_parts`, `root_has_parent` | An R6 or R15 character whose joints connect the wrong body parts, or move its `HumanoidRootPart` |
 | `missing_joint` | An R6 or R15 character has two body parts that belong together and no joint between them, whatever else holds them. A joint on the way through an extra part, such as a neck piece, counts |
 | `wrong_rig_type` | A `Humanoid` says R6 and its body is R15, or the other way round |
-| `bone_misplaced` | A bone in neither a part nor another bone |
+| `bone_misplaced` | A bone in neither a part nor another bone. Studio refused when a script put one in a folder, so this was never seen in real Studio, only in a list made for a test |
 
 It always reads the place as it is edited, also during a playtest (with a warning), so a character that is only there while playing isn't found. It doesn't judge where joints sit, how a mesh is skinned, or animations. It can't see a joint that is kept outside the inspected model, so parts held only by one are called `not_connected`, and a body's `missing_joint`. A body is held to R6 or R15 when it has at least half of its parts, by name, also without a `Humanoid`, in a model around it, or as a rider. A folder, or a model with several characters, names what each holds parts joined together (`rigs_inside`), so each car in a map and not its wheels: a model, `Actor` or `Tool`, or where there is none a folder or part. Joints in none of these are in `other_joints`. One with joints of its own, no model inside, and at most one such folder or part, is taken for one rig itself. So is one with several, if a joint connects any of them to what is around it, or if welds or hinges hold at least half of them to it. What is around one includes the folder next to it. A joint that is off counts, and a weld or hinge that is off doesn't. Ropes, springs and every other constraint count like welds, so lamps strung together by cables, beside a loose joint, are taken for one rig. Models that share a path are listed, but can't be inspected until each has a name of its own. A script or an empty folder of the same name makes a path ambiguous too; the list doesn't warn of that, the refusal says it. [`cases.md`](src/rig/cases.md) says what comes of each kind of place, and its test reads it. Two limits come from a place not saying what is one machine: a model that only groups machines, inspected itself, is taken for one rig unless it holds several characters, and so are machines welded or jointed to something they share in one model, such as cars to their map's floor. Such an answer can hold faults that aren't real (`same_name`, `not_connected`), so it has `may_be_several` when there is a sign of it: joints that start at several places, or one of those faults between two models or folders. No mark proves nothing. An unanchored machine beside an anchored part that nothing joins it to is called `not_connected`, with the mark, because it may have come off its base or only stand there, so don't weld or anchor it on that alone. A character with a `HumanoidRootPart` or a standard body isn't, nor is a creature that only bones move; any other creature is. A machine that has come apart, or one with a turning piece welded on, can get it too. Then inspect each machine's own model or folder. It reads at most 20,000 instances, and refuses one whose list or answer would be too long (`too_long`, about 8 and 16 MB): name the rig, not the whole map. Each run adds one "Assistant" step to Studio's undo history, which changes nothing in the place but empties Redo. Whether real Studio does all of this is checked by hand: [`LIVE_RIG.md`](../adapters/studio/tests/LIVE_RIG.md).
 

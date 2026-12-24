@@ -8,7 +8,10 @@
 --
 -- What it knows is stated in the written text of Roblox's open documentation, never taken from the
 -- reference's `inherits` field, an API list or Studio (decision 0016, rows 1 and 3a). Keep it that way:
--- add a class only with the page whose text says what is said here.
+-- add a class only with the page whose text says what is said here. One rule is a finding of our own
+-- instead (row 14): Studio stops a script that puts a Bone in a Folder, and says that only a part or
+-- another bone can hold one. Seen on 2026-12-23 in Studio 0.751.0.7511598 on macOS, building
+-- test-rigs/1.
 --   Part is a kind of BasePart: "Part".
 --   A BallSocketConstraint is a Constraint: "Mechanical constraints".
 --   An AnimationConstraint is a Constraint: "Mover constraints".
@@ -135,6 +138,9 @@ meta.__newindex = function(self, key, value)
 		error(`{key} is not a valid member of {me.class} "{self.Name}"`, 2)
 	end
 	if key == "Parent" then
+		if me.class == "Bone" and value and not (value:IsA("BasePart") or value:IsA("Bone")) then
+			error(`only a part or a bone can hold a Bone, not the {value.ClassName} "{value.Name}"`, 2)
+		end
 		local old = me.set.Parent
 		if old then
 			local siblings = inner[old].children

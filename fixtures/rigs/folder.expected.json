@@ -1,5 +1,5 @@
 {
-  "fixture": "test-rigs/1",
+  "fixture": "test-rigs/2",
   "about": "The folder the rigs are in: not a rig, but it holds them.",
   "path": "Workspace.BetterStudioTestRigs",
   "is_rig": false,
@@ -18,7 +18,6 @@
     "Broken.both_anchored",
     "Broken.same_name",
     "Broken.not_connected",
-    "Broken.bone_misplaced",
     "Broken.wrong_parts",
     "Broken.root_has_parent",
     "Broken.missing_joint",

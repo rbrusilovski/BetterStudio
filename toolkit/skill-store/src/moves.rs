@@ -16,7 +16,7 @@ use betterstudio_skill_package::{
 };
 
 use crate::copies::{Bad, Copies};
-use crate::fit::{self, Fit, Member, Refusal, Set, names, view};
+use crate::fit::{self, Fit, Member, Refusal, Set, View, names, view};
 use crate::plan::{Aim, Planner};
 use crate::problem::{of, refused};
 use crate::store::{
@@ -278,6 +278,18 @@ impl Store<'_> {
         let mut notes: BTreeMap<&SkillId, Vec<String>> = BTreeMap::new();
         let mut flaws: BTreeMap<&SkillId, Vec<String>> = BTreeMap::new();
         let mut can_go_back = BTreeSet::new();
+        // The project as a rollback of all of them would make it.
+        let mut back = set.clone();
+        for one in moves.iter().filter(|_| how != How::RollBack) {
+            if let Ok(package) = self.earlier(&one.id, &one.was.current) {
+                let member = Member {
+                    version: one.was.current.version,
+                    package: Ok(package),
+                    ..back[&one.id].clone()
+                };
+                back.insert(one.id.clone(), member);
+            }
+        }
         for one in &moves {
             let refuse = |why: OperationError| OperationError {
                 message: format!("{}: {}", how.refused(one), why.message),
@@ -310,11 +322,11 @@ impl Store<'_> {
             }
             notes.extend(self.about_the_one_before(one));
             if how != How::RollBack {
-                match self.no_way_back(one, &set[&one.id]) {
+                match self.no_way_back(one, &back) {
                     None => _ = can_go_back.insert(&one.id),
                     Some(why) => notes.push(format!(
-                        "Rolling back to {} would be refused on this computer: {}.",
-                        one.was.current.version, why.message
+                        "Rolling back to {} would be refused as things are here: {why}.",
+                        one.was.current.version
                     )),
                 }
             }
@@ -418,11 +430,27 @@ impl Store<'_> {
         })
     }
 
-    /// Why an update couldn't be rolled back on this computer, as far as the skill itself goes.
-    fn no_way_back(&self, one: &Move, new: &Member) -> Option<OperationError> {
-        match self.earlier(&one.id, &one.was.current) {
-            Ok(package) => fit::misfit_changes(&package, &new.changes),
-            Err(why) => Some(why),
+    /// Why an update couldn't be rolled back here as things are. `back` is the project after that.
+    fn no_way_back(&self, one: &Move, back: &Set) -> Option<String> {
+        let package = match self.earlier(&one.id, &one.was.current) {
+            Ok(package) => package,
+            Err(why) => return Some(why.message),
+        };
+        if let Some(why) = fit::misfit_changes(&package, &back[&one.id].changes) {
+            return Some(why.message);
+        }
+        let view = view(back);
+        let refusal = self.refusal(&one.id, &view, How::RollBack)?;
+        Some(refusal.text(&one.id, &view))
+    }
+
+    /// Why a move of `id` doesn't fit the others.
+    fn refusal<'v>(&'v self, id: &'v SkillId, view: &View<'v>, how: How) -> Option<Refusal<'v>> {
+        match fit::refusal(id, view, self.shelf, false) {
+            // The project had this version beside them before. If one does conflict, both stop and
+            // say so.
+            Some(Refusal::Unread(_)) if how == How::RollBack => fit::refusal_of_users(id, view),
+            refusal => refusal,
         }
     }
 
@@ -437,15 +465,7 @@ impl Store<'_> {
     ) -> Result<(), OperationError> {
         let view = view(set);
         for one in moves {
-            let refusal = match fit::refusal(&one.id, &view, self.shelf, false) {
-                // The project had this version beside them before. If one does conflict, both stop
-                // and say so.
-                Some(Refusal::Unread(_)) if how == How::RollBack => {
-                    fit::refusal_of_users(&one.id, &view)
-                }
-                refusal => refusal,
-            };
-            let Some(refusal) = refusal else {
+            let Some(refusal) = self.refusal(&one.id, &view, how) else {
                 continue;
             };
             if let Refusal::Unread(other) = refusal
