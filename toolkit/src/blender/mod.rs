@@ -12,6 +12,9 @@
 //! **Opening a `.blend` file does more than that**: Blender follows its paths, and deletes and writes
 //! where its simulations say. So Blender never gets the file, only the clean copy that
 //! [`crate::blend`] makes of it.
+//!
+//! **A file could still break Blender itself.** So [`Script::run`] runs it in the system's [`sandbox`],
+//! where there is one, and what it leaves in its folder is read and deleted without following any link.
 
 use std::fs;
 use std::io;
@@ -22,12 +25,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::TempDir;
 
+use crate::process::{self, Finished, Limits, Stop};
+use sandbox::{Checked, NotStarted, Planted, Sandbox, SandboxLabel};
+
+mod folder;
+pub mod sandbox;
+
 /// The oldest Blender the tools work with, as major and minor. It is the oldest they are tested
 /// with, and the one that made the test files in `fixtures/blender`.
 pub const OLDEST: (u32, u32) = (5, 2);
 
 /// The script `mesh.inspect` runs.
 pub const MESH_INSPECT: &str = include_str!("mesh_inspect.py");
+
+/// The name of the script in the folder it runs in.
+const SCRIPT: &str = "script.py";
 
 /// The file that holds the person's choice, in the home folder `home`.
 pub fn choice_file(home: &Path) -> PathBuf {
@@ -171,9 +183,27 @@ pub fn parse_version(said: &[u8]) -> Option<Version> {
 
 /// One run of a script in Blender: a private folder that holds the script, what it is asked, the
 /// files it is to read and what it found. The folder goes when this is dropped, with anything Blender left in it.
+/// It stays if a Blender that a file has taken over made it one that can't be deleted.
 #[derive(Debug)]
 pub struct Script {
     folder: TempDir,
+}
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        self.folder.disable_cleanup(true);
+        let _ = folder::remove(self.folder.path());
+    }
+}
+
+/// A run of a [`Script`] that has ended.
+#[derive(Debug)]
+pub struct Ran {
+    pub finished: Finished,
+    /// Whether it was in a sandbox. With [`SandboxLabel::NOT_CONFIRMED`] nothing it left counts.
+    pub sandbox: SandboxLabel,
+    /// What was seen of the sandbox. `None` when there was none.
+    pub checked: Option<Checked>,
 }
 
 /// A new folder that nobody else may read, for copies of a person's files. It goes when it is dropped.
@@ -191,7 +221,7 @@ pub fn private_folder() -> io::Result<TempDir> {
 /// ([`Script::ask`]) and writes `result.json` there ([`result`]).
 pub fn script(script: &str) -> io::Result<Script> {
     let folder = private_folder()?;
-    fs::write(folder.path().join("script.py"), script)?;
+    fs::write(folder.path().join(SCRIPT), script)?;
     fs::create_dir(folder.path().join("temp"))?;
     Ok(Script { folder })
 }
@@ -208,19 +238,67 @@ impl Script {
         fs::write(self.folder.path().join("request.json"), request.to_string())
     }
 
-    /// The command that runs it in `program`: with no window, no network, none of the person's own
-    /// settings or add-ons, and no script that a `.blend` file carries. A script that fails gives
-    /// exit code 1.
+    /// Runs it in `program`, in the system's sandbox if it has one. This is the only way to run Blender on
+    /// a file.
+    ///
+    /// In a sandbox, a check from inside comes first, before the script opens anything. If it isn't shown
+    /// that the sandbox holds, Blender ends there, and the run is [`SandboxLabel::NOT_CONFIRMED`]. If the
+    /// sandbox can't be started, Blender isn't either.
+    pub fn run(
+        &self,
+        program: &Path,
+        sandbox: Sandbox,
+        limits: Limits,
+        stop: &Stop,
+    ) -> Result<Ran, NotStarted> {
+        let folder = self.folder.path();
+        let Some(holder) = sandbox.0 else {
+            let finished = process::run_until(self.starts(program, &[SCRIPT]), limits, stop);
+            return Ok(Ran {
+                finished: finished.map_err(NotStarted::Program)?,
+                sandbox: SandboxLabel::NOT_ON_THIS_SYSTEM,
+                checked: None,
+            });
+        };
+        let planted = Planted::new(folder).map_err(|err| NotStarted::Sandbox {
+            why: format!("the check that it holds couldn't be prepared: {err}"),
+            fix: "Try again; if it stays like this, tell the person".into(),
+        })?;
+        let command = self.starts(program, &[sandbox::CHECK_SCRIPT, SCRIPT]);
+        let finished = holder.run(command, folder, limits, stop)?;
+        let checked = planted.checked(&finished.stdout);
+        Ok(Ran {
+            finished,
+            sandbox: if checked == Checked::Holds {
+                SandboxLabel::ON
+            } else {
+                SandboxLabel::NOT_CONFIRMED
+            },
+            checked: Some(checked),
+        })
+    }
+
+    /// Test-only: the command that runs it with no sandbox, for a test that puts its own around it.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn command(&self, program: &Path) -> Command {
+        self.starts(program, &[SCRIPT])
+    }
+
+    /// The command that runs these scripts of its folder, one after the other, in `program`: with no
+    /// window, no network, none of the person's own settings or add-ons, and no script that a `.blend`
+    /// file carries. A script that fails ends it with exit code 1.
+    fn starts(&self, program: &Path, scripts: &[&str]) -> Command {
         let folder = self.folder.path();
         let temp = folder.join("temp");
         let mut command = Command::new(program);
         command
             .args(["--background", "--factory-startup", "--disable-autoexec"])
-            .args(["--offline-mode", "--python-exit-code", "1", "--python"])
-            .arg(folder.join("script.py"))
+            .args(["--offline-mode", "--python-exit-code", "1"])
             .env("BLENDER_USER_RESOURCES", folder.join("user"))
             .current_dir(folder);
+        for script in scripts {
+            command.arg("--python").arg(folder.join(script));
+        }
         // So that what Blender writes while it runs goes with the folder, even if it is killed.
         for name in ["TMPDIR", "TEMP", "TMP"] {
             command.env(name, &temp);
@@ -230,21 +308,22 @@ impl Script {
 }
 
 /// What the script that ran in `folder` found. An error if there is nothing, it is over `most` bytes
-/// ([`io::ErrorKind::FileTooLarge`]), or it isn't JSON.
+/// ([`io::ErrorKind::FileTooLarge`]), it isn't an ordinary file, or it isn't JSON.
 pub fn result<T: serde::de::DeserializeOwned>(folder: &Path, most: u64) -> io::Result<T> {
-    read_json(&folder.join("result.json"), most)
+    read_json(folder, "result.json", most)
 }
 
 /// The names of all objects in the scene the script was asked about, if it came that far.
 pub fn names(folder: &Path, most: u64) -> io::Result<Vec<String>> {
-    read_json(&folder.join("names.json"), most)
+    read_json(folder, "names.json", most)
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(file: &Path, most: u64) -> io::Result<T> {
-    if fs::metadata(file)?.len() > most {
-        return Err(io::ErrorKind::FileTooLarge.into());
-    }
-    Ok(serde_json::from_slice(&fs::read(file)?)?)
+fn read_json<T: serde::de::DeserializeOwned>(
+    folder: &Path,
+    name: &str,
+    most: u64,
+) -> io::Result<T> {
+    Ok(serde_json::from_slice(&folder::read(folder, name, most)?)?)
 }
 
 #[cfg(test)]

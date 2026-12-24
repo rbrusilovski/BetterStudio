@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use betterstudio_protocol::{ErrorCode, OperationError};
+use betterstudio_toolkit::blender::sandbox::Sandbox;
 use betterstudio_toolkit::blender::{self, OLDEST, Version};
 use serde_json::json;
 
@@ -29,6 +30,8 @@ pub(super) struct Blenders {
     pub choice: Option<PathBuf>,
     /// The programs in the usual places.
     pub installed: fn() -> Vec<PathBuf>,
+    /// The sandbox it runs in. Only a test has another than [`Sandbox::of_this_system`].
+    pub sandbox: fn() -> Sandbox,
 }
 
 impl Default for Blenders {
@@ -36,6 +39,7 @@ impl Default for Blenders {
         Self {
             choice: std::env::home_dir().map(|home| blender::choice_file(&home)),
             installed: blender::installed,
+            sandbox: Sandbox::of_this_system,
         }
     }
 }
@@ -51,6 +55,24 @@ pub(crate) fn missing() -> Option<String> {
 pub(super) struct Found {
     pub program: PathBuf,
     pub version: Version,
+    pub sandbox: Sandbox,
+}
+
+impl Found {
+    /// What an answer that came from it depends on, for [`reuse::key`](super::reuse::key). The sandbox
+    /// is part of it: an answer made without one never counts for a run with one.
+    pub(super) fn depends_on(&self) -> [String; 3] {
+        let sandbox = if self.sandbox.label().on {
+            "in a sandbox"
+        } else {
+            "in no sandbox"
+        };
+        [
+            display_path(&self.program),
+            self.version.name.clone(),
+            sandbox.into(),
+        ]
+    }
 }
 
 impl Blenders {
@@ -89,7 +111,12 @@ impl Blenders {
                 continue;
             }
             if let Some(version) = ask_version(run, &program)? {
-                found.push(Found { program, version });
+                let sandbox = (self.sandbox)();
+                found.push(Found {
+                    program,
+                    version,
+                    sandbox,
+                });
             }
         }
         match found.into_iter().max_by(|a, b| a.version.cmp(&b.version)) {
@@ -152,7 +179,7 @@ fn in_project(run: &ToolRun<'_>, path: &Path) -> Result<bool, OperationError> {
 fn ask_version(run: &ToolRun<'_>, program: &Path) -> Result<Option<Version>, OperationError> {
     match run.program(blender::version(program)) {
         Ok(output) => Ok(blender::parse_version(&output.stdout)),
-        // Nor does it say anything about the program that something else ended it.
+        // Nor does a signal that ended it say anything about the program.
         Err(err) if ended_early(&err) || err.retriable => Err(err),
         Err(_) => {
             // It may have failed just as the run ended, and then it says nothing about the program.
@@ -180,7 +207,12 @@ mod tests {
         let (choice, program) = (home.path().join("choice"), home.path().join("blender"));
         let is_here = |installed| {
             let choice = Some(choice.clone());
-            Blenders { choice, installed }.is_one_here()
+            Blenders {
+                choice,
+                installed,
+                ..Blenders::default()
+            }
+            .is_one_here()
         };
         let (none, one): (fn() -> _, fn() -> _) = (Vec::new, || vec!["blender".into()]);
         assert!(!is_here(none) && is_here(one));

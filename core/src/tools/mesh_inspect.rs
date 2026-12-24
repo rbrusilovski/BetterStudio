@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError};
+#[cfg(feature = "test-support")]
+use betterstudio_toolkit::blender::sandbox::Sandbox;
 use betterstudio_toolkit::blender::{self, MESH_INSPECT};
 use betterstudio_toolkit::process;
 use schemars::JsonSchema;
@@ -31,7 +33,7 @@ use super::mesh_report::{
 };
 use super::reader::{self, LIGHTER, Reader, no_private_copy, too_much_memory};
 use super::reuse::{self, Kept, Seen, Source};
-use super::{Tool, ToolInfo, ToolRun, bad_value, ended_early, failure};
+use super::{Tool, ToolInfo, ToolRun, bad_value, ended_early, failure, is_about_the_sandbox};
 use crate::paths::display_path;
 
 /// The tool. Its default uses the Blender the person at this computer decided on.
@@ -88,6 +90,7 @@ impl MeshInspect {
             blenders: Blenders {
                 choice: Some(choice),
                 installed,
+                ..Blenders::default()
             },
             reader,
             limits: MeshLimits::default(),
@@ -98,6 +101,12 @@ impl MeshInspect {
     /// Test-only: the same with other limits.
     pub fn within(self, limits: MeshLimits) -> Self {
         Self { limits, ..self }
+    }
+
+    /// Test-only: the same on a system with another sandbox. It is asked for at each run.
+    pub fn held_by(mut self, sandbox: fn() -> Sandbox) -> Self {
+        self.blenders.sandbox = sandbox;
+        self
     }
 }
 
@@ -169,14 +178,15 @@ impl Tool for MeshInspect {
     fn run(&self, run: &ToolRun<'_>, input: MeshInput) -> Result<MeshAnswer, OperationError> {
         let blender = self.blenders.find(run)?;
         // The same input can lead to another file: through a link that was changed, for one.
-        let depends_on = [
-            display_path(run.files()[0].path.path()),
-            display_path(&blender.program),
-            blender.version.name.clone(),
-        ];
+        let [program, version, sandbox] = blender.depends_on();
+        let file = display_path(run.files()[0].path.path());
+        let depends_on = [file, program, version, sandbox];
         let key = reuse::key(run, &input, &depends_on.each_ref().map(String::as_str))?;
         let (answer, warnings) = match self.kept.get(run, &key)? {
-            Some(kept) => kept,
+            Some(kept) => {
+                run.is_from_blender(blender.sandbox.label());
+                kept
+            }
             None => {
                 let (kept, sources) = self.inspect(run, &input, &blender)?;
                 self.kept.keep(key, sources, &kept);
@@ -274,13 +284,13 @@ impl MeshInspect {
             "most_bytes": MOST_FOUND,
         });
         script.ask(&request).map_err(no_folder)?;
-        let ran = match run.program(script.command(&blender.program)) {
-            Err(err) if ended_early(&err) => return Err(err),
+        let ran = match run.blender(blender, &script) {
+            Err(err) if ended_early(&err) || is_about_the_sandbox(&err) => return Err(err),
             ran => ran.map_err(|err| crashed(err, input, blender)),
         };
         // What was copied has to be what is there still, or the answer is about something that is gone.
         files.are_the_same(run)?;
-        ran?;
+        let sandbox = ran?;
 
         let mut asked = Report {
             input: input.clone(),
@@ -290,6 +300,7 @@ impl MeshInspect {
                 sha256,
             },
             blender: blender.version.name.clone(),
+            sandbox,
             ran_in: script.folder().to_path_buf(),
             pictures: Vec::new(),
         };

@@ -10,6 +10,7 @@ use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_toolkit::blend::{ImageFacts, MaterialFacts};
 use betterstudio_toolkit::blender;
+use betterstudio_toolkit::blender::sandbox::SandboxLabel;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -53,6 +54,8 @@ pub(super) struct Report {
     pub file: InspectedFile,
     /// The name of the Blender that ran.
     pub blender: String,
+    /// Whether it ran in a sandbox.
+    pub sandbox: SandboxLabel,
     /// The folder it ran in.
     pub ran_in: PathBuf,
     /// The pictures that were looked at.
@@ -297,6 +300,7 @@ fn report(folder: &Path, asked: &Report) -> Result<(Reported, More), Stopped> {
     let report = MeshReport {
         file: asked.file.clone(),
         blender: asked.blender.clone(),
+        sandbox: asked.sandbox,
         scene: scene.scene,
         units: Units {
             scale_length: scene.units.scale_length,
@@ -330,6 +334,8 @@ pub struct MeshReport {
     pub file: InspectedFile,
     /// The Blender that read it: version and build.
     pub blender: String,
+    /// Whether that Blender ran in a sandbox.
+    pub sandbox: SandboxLabel,
     /// The scene's name.
     pub scene: String,
     /// The unit of every length, and the axes.

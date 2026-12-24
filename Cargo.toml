@@ -41,9 +41,10 @@ jsonschema = { version = "0.66", default-features = false }
 # comment (decision 0019). Only `betterstudio-skill-package` uses it. Default features off leaves
 # out writing HTML and a command line. It brings unicase; both MIT, unicase also Apache-2.0.
 pulldown-cmark = { version = "0.13", default-features = false }
-# Unix only: kills a tool's whole process group without `unsafe` (the toolkit). Already in
+# Unix only: kills a tool's whole process group, and reads and deletes a folder without following a
+# link in it, without `unsafe` (the toolkit). Already in
 # Cargo.lock through tempfile. Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
-rustix = { version = "1", default-features = false, features = ["process", "std"] }
+rustix = { version = "1", default-features = false, features = ["fs", "process", "std"] }
 # Unpacks the `.blend` files Blender has saved since 3.0 (the toolkit), in Rust alone. Only reading.
 # MIT.
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }

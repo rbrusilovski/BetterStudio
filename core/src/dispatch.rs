@@ -141,7 +141,8 @@ impl Dispatcher {
         stop: &Stop,
         gate: &ChangeGate,
     ) -> OperationResult {
-        let result = self.answer(Caller::Session(session), bytes, stop, gate);
+        let mut result = self.answer(Caller::Session(session), bytes, stop, gate);
+        gate.label_errors(&mut result);
         match self.registry.descriptor(&result.operation) {
             Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
             _ => result,
@@ -431,10 +432,12 @@ impl ToolCall {
         if self.changes {
             late.message += "; it had changed nothing yet, and won't";
         }
-        OperationResult {
+        let mut result = OperationResult {
             output,
             ..failure(self.operation, self.dry_run, late)
-        }
+        };
+        self.gate.label_errors(&mut result);
+        result
     }
 }
 
