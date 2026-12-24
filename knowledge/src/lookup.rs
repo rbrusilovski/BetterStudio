@@ -572,10 +572,12 @@ fn warning(up_to_date: bool, checked: bool, old: Option<bool>) -> Option<String>
         )),
         None => says.push(format!(
             "Nobody can tell how old it is: this computer's clock is earlier than its dates. Set \
-             the clock right. If this stays: {FETCH_AGAIN}."
+             the clock right. If this stays, it was wrong at the fetch. {FETCH_AGAIN}."
         )),
     }
-    (!says.is_empty()).then(|| says.join(" "))
+    // The first sentence says what "it" is.
+    let says = says.join(" ").replacen("It is", "This snapshot is", 1);
+    (!says.is_empty()).then_some(says)
 }
 
 /// The engine reference of one checked snapshot.
