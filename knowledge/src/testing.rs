@@ -377,3 +377,28 @@ pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     gz.write_all(bytes).unwrap();
     gz.finish().unwrap()
 }
+
+/// The first line of a script that makes the program that checks it do what a script must never get
+/// away with. No real script is known to do these for sure, on any computer.
+pub const NEVER_ENDS: &str = "--test: never ends";
+/// As [`NEVER_ENDS`]: takes twice the memory it may, and then goes on as if nothing had been.
+pub const TAKES_MEMORY: &str = "--test: takes memory";
+/// As [`NEVER_ENDS`]: breaks down.
+pub const BREAKS_DOWN: &str = "--test: breaks down";
+
+/// Does what the script's first line says, if that is one of the above.
+pub fn misbehave(script: &str) {
+    match script.lines().next() {
+        Some(NEVER_ENDS) => std::thread::sleep(std::time::Duration::from_mins(1)),
+        Some(TAKES_MEMORY) => {
+            let mut taken = Vec::new();
+            for _ in 0..32 {
+                // Not zeros: a system gives those without taking any memory for them.
+                taken.push(std::hint::black_box(vec![1_u8; 64 << 20]));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        Some(BREAKS_DOWN) => std::process::abort(),
+        _ => {}
+    }
+}

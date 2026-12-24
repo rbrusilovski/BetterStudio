@@ -119,7 +119,7 @@ pub struct Lookup {
 }
 
 /// Which snapshot answered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SnapshotUsed {
     /// The Studio build Roblox's reference is for.
     pub studio_build: String,
@@ -135,7 +135,7 @@ pub struct SnapshotUsed {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     /// What can't be answered, because the engine data was removed from this computer.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<String>,
 }
 
@@ -363,7 +363,7 @@ struct Member {
 }
 
 /// One file the answer is from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     /// Its path in Roblox's engine reference, or "the whole engine reference" for names that
     /// aren't in it as asked. Any other page: its id in the snapshot.

@@ -353,7 +353,7 @@ impl Names {
     }
 
     /// Whether `class` gives out services.
-    fn provides(&self, class: At) -> bool {
+    pub fn provides(&self, class: At) -> bool {
         let named = |at: At, name: &str| self.all[at].kind == "class" && self.all[at].name == name;
         named(class, WHOLE_GAME)
             || named(class, PROVIDER)
@@ -365,7 +365,7 @@ impl Names {
 
     /// Whether `service` counts as one of `giver`'s: its page names it, or it is the whole game's
     /// and no other page, nor the service's own, says something else.
-    fn gives(&self, giver: At, service: At) -> bool {
+    pub fn gives(&self, giver: At, service: At) -> bool {
         let names = |at: &At| self.given.get(at).is_some_and(|of| of.contains(&service));
         names(&giver)
             || (self.all[giver].name == WHOLE_GAME
@@ -375,6 +375,40 @@ impl Names {
 
     pub fn get(&self, at: At) -> &Name {
         &self.all[at]
+    }
+
+    /// Whether the snapshot still has the engine data: without it nobody knows what a class
+    /// inherits.
+    pub fn has_engine_data(&self) -> bool {
+        self.engine_data
+    }
+
+    /// The type of a global variable, as the reference writes it.
+    pub fn type_of_variable(&self, variable: At) -> Option<&str> {
+        self.variables.get(&variable).map(String::as_str)
+    }
+
+    /// Whether the reference marks a class as a service.
+    pub fn is_service(&self, class: At) -> bool {
+        self.services.contains(&class)
+    }
+
+    /// Whether `class` is the one that gives out services by their names.
+    pub fn is_provider(&self, class: At) -> bool {
+        self.all[class].name == PROVIDER
+    }
+
+    /// The service called `name` that `giver` gives out.
+    pub fn service_of(&self, giver: At, name: &str) -> Option<At> {
+        let named = self.types(Some("class"), name).into_iter();
+        let mut services = named.filter(|at| self.is_service(*at) && self.gives(giver, *at));
+        services.next().filter(|_| self.provides(giver))
+    }
+
+    /// What an operator takes, left and right.
+    pub fn operands_of(&self, operator: At) -> Option<(&str, &str)> {
+        let (left, right) = self.operands.get(&operator)?;
+        Some((left, right))
     }
 
     /// Everything there is, in the snapshot's order.
@@ -450,7 +484,7 @@ impl Names {
     }
 
     /// The types called `name`: classes, datatypes, enums, libraries and lists of globals.
-    fn types(&self, kind: Option<&str>, name: &str) -> Vec<At> {
+    pub fn types(&self, kind: Option<&str>, name: &str) -> Vec<At> {
         let named = self.full.get(name).into_iter().flatten().copied();
         named
             .filter(|at| self.all[*at].owner == *at)
@@ -472,7 +506,7 @@ impl Names {
     }
 
     /// `member` on `owner`, or on the nearest class it inherits from.
-    fn member(&self, owner: At, sign: char, member: &str) -> Vec<Hit> {
+    pub fn member(&self, owner: At, sign: char, member: &str) -> Vec<Hit> {
         let on = |class: At| -> Vec<At> {
             let own = self.members(class).iter().copied();
             own.filter(|at| self.all[*at].short == member).collect()
@@ -495,7 +529,7 @@ impl Names {
     }
 
     /// The sign between a type and this member, where the reference writes one.
-    fn sign(&self, at: At) -> Option<char> {
+    pub fn sign(&self, at: At) -> Option<char> {
         let name = &self.all[at];
         let rest = name.name.strip_prefix(&self.all[name.owner].name)?;
         rest.chars().next().filter(|sign| ".:".contains(*sign))
@@ -945,14 +979,14 @@ impl Names {
     }
 
     /// Everything called exactly `name`: types, then members and globals.
-    fn called(&self, name: &str) -> Vec<At> {
+    pub fn called(&self, name: &str) -> Vec<At> {
         let mut found = self.types(None, name);
         found.extend(self.short.get(name).into_iter().flatten());
         found
     }
 
     /// Whether objects of `owner` have a member called `member`.
-    fn has(&self, owner: At, member: &str) -> bool {
+    pub fn has(&self, owner: At, member: &str) -> bool {
         self.with_inherited(owner)
             .any(|at| self.short(at) == member)
     }
@@ -1000,13 +1034,13 @@ impl Names {
         self.short.contains_key(last) || self.full.contains_key(last)
     }
 
-    fn lacks_a_parent(&self, class: At) -> bool {
+    pub fn lacks_a_parent(&self, class: At) -> bool {
         let mut line = std::iter::once(class).chain(self.ancestors(class));
         line.any(|class| self.orphans.contains(&class))
     }
 
     /// The global variable called `name`.
-    fn variable(&self, name: &str) -> Option<At> {
+    pub fn variable(&self, name: &str) -> Option<At> {
         let named = self.full.get(name).into_iter().flatten().copied();
         let mut named = named.filter(|at| {
             let global = &self.all[*at];

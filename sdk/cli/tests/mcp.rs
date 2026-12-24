@@ -9,7 +9,9 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use betterstudio_protocol::{OperationDescriptor, SideEffects};
+use betterstudio_knowledge::place::Place;
+use betterstudio_knowledge::testing::{self, World};
+use betterstudio_protocol::{AccessLevel, OperationDescriptor, SideEffects};
 use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
@@ -1286,6 +1288,147 @@ fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
             None => {}
         }
     }
+    daemon.stop();
+}
+
+/// Scripts made to hang or crash the checker are answered or refused within 5 s, a cancel stops one
+/// while it is checked, and the daemon lives (roadmap 2F, check 11). `knowledge/tests/check.rs` has
+/// more of them.
+#[test]
+fn hostile_scripts_leave_the_daemon_answering_and_can_be_cancelled() {
+    let mut env = Env::new();
+    let place = Place::at(env.base().join("knowledge")).unwrap();
+    World::new().fetch(&place).unwrap();
+    env.set("BETTERSTUDIO_KNOWLEDGE_DIR", place.root());
+    // Where the daemon puts a script for the program that checks it.
+    let temp = env.base().join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    for name in ["TMPDIR", "TEMP", "TMP"] {
+        env.set(name, &temp);
+    }
+    let being_checked = || std::fs::read_dir(&temp).unwrap().count();
+    let project = project(AccessLevel::ReadOnly);
+    let folder = project.path();
+    let megabyte = 1 << 20;
+    let deep = |open: &str, close: &str| {
+        format!(
+            "local a = {}1{}",
+            open.repeat(100_000),
+            close.repeat(100_000)
+        )
+    };
+    let line = format!("local a = '{}'", "x".repeat(megabyte - 20));
+    std::fs::write(folder.join("broken.luau"), b"print(1)\n\xff\xfe").unwrap();
+    std::fs::write(folder.join("line.luau"), &line).unwrap();
+    std::fs::write(folder.join("long.luau"), "x".repeat(megabyte + 1)).unwrap();
+    let daemon = Foreground::start(&env);
+    let mut mcp = RawMcp::start(&env, folder);
+    let check = |input| json!({ "name": "knowledge", "arguments": { "operation": "knowledge.check", "input": input } });
+    let mut id = 0;
+    // Review of pull request 88: the first two ended the daemon, the third took 40 s.
+    let lists = |open: &str, close: &str, times| {
+        let one = format!("local a: {open}typeof(a){close} = a\n");
+        format!("local a = 1\n{}", one.repeat(times))
+    };
+    let long_way = format!("local x = ...\nx{}", ".b[1]".repeat(200_000));
+    for (input, status) in [
+        (json!({ "text": lists("{", "}", 20_000) }), "succeeded"),
+        (
+            json!({ "text": lists(&"{".repeat(60), &"}".repeat(60), 600) }),
+            "succeeded",
+        ),
+        (json!({ "text": long_way }), "succeeded"),
+        (json!({ "text": "local a = 1 @!" }), "succeeded"),
+        (json!({ "text": deep("(", ")") }), "succeeded"),
+        (json!({ "text": deep("{", "}") }), "succeeded"),
+        (json!({ "text": deep("`{", "}`") }), "succeeded"),
+        (json!({ "text": line }), "succeeded"),
+        (json!({ "path": "line.luau" }), "succeeded"),
+        (json!({ "path": "broken.luau" }), "failed"),
+        (json!({ "path": "long.luau" }), "failed"),
+    ] {
+        id += 1;
+        let start = Instant::now();
+        mcp.request(id, "tools/call", check(input));
+        let answer = mcp.next();
+        // More than the 5 s it is held to, for a computer that runs many tests at once.
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(8), "{id}: {took:?}");
+        assert_eq!(answer["id"], id, "{answer}");
+        let given = &answer["result"]["structuredContent"];
+        // A debug build is many times slower than the one people use, and says so when it isn't done.
+        let late = given["errors"][0]["details"]["reason"] == "time_limit";
+        if !(cfg!(debug_assertions) && late) {
+            assert_eq!(given["status"], status, "{id}: {given}");
+        }
+        println!("{id}: {took:?}, {}", given["status"]);
+    }
+    assert_eq!(being_checked(), 0);
+    // One that would go on forever, takes all memory or breaks down is ended, and says so.
+    for (what, code, reason) in [
+        (testing::NEVER_ENDS, "timeout", "time_limit"),
+        (testing::TAKES_MEMORY, "invalid_request", "too_much_memory"),
+        (testing::BREAKS_DOWN, "internal", "checker_failed"),
+    ] {
+        id += 1;
+        let start = Instant::now();
+        mcp.request(id, "tools/call", check(json!({ "text": what })));
+        let answer = mcp.next();
+        assert_eq!(answer["id"], id, "{answer}");
+        let error = &answer["result"]["structuredContent"]["errors"][0];
+        assert_eq!(error["code"], code, "{answer}");
+        assert_eq!(error["details"]["reason"], reason, "{answer}");
+        let took = start.elapsed();
+        println!("{what}: {took:?}");
+        assert!(took < Duration::from_secs(8), "{what}: {took:?}");
+        assert_eq!(being_checked(), 0, "{what}");
+    }
+    // As much in one another as is read at all. It needs far more stack than a thread has by itself.
+    let row = "1 + ".repeat(900);
+    let rows = format!(
+        "local a = {}1{}",
+        format!("{row}(").repeat(60),
+        ")".repeat(60)
+    );
+    id += 1;
+    mcp.request(id, "tools/call", check(json!({ "text": rows })));
+    let answer = mcp.next();
+    let given = &answer["result"]["structuredContent"];
+    assert_eq!(given["status"], "succeeded", "{answer}");
+    assert_eq!(given["output"]["unread"], Value::Null, "{answer}");
+    // A repeat with the same key would get the first answer, whatever the file says by then.
+    let mut keyed = check(json!({ "path": "line.luau" }));
+    keyed["arguments"]["idempotency_key"] = json!("again");
+    id += 1;
+    mcp.request(id, "tools/call", keyed);
+    let answer = mcp.next();
+    let error = &answer["result"]["structuredContent"]["errors"][0];
+    assert_eq!(error["details"]["reason"], "not_taken", "{answer}");
+    let forever = testing::NEVER_ENDS;
+    mcp.request(100, "tools/call", check(json!({ "text": forever })));
+    let asked = Instant::now();
+    while being_checked() == 0 {
+        assert!(asked.elapsed() < Duration::from_secs(8), "it never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let cancelled = Instant::now();
+    mcp.notify(
+        "notifications/cancelled",
+        json!({ "requestId": 100, "reason": "not needed any more" }),
+    );
+    while being_checked() > 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("stopped after {:?}", cancelled.elapsed());
+    // By itself it would go on until its limit.
+    assert!(cancelled.elapsed() < Duration::from_secs(2));
+    let text = "local widget: Widgit = make()";
+    mcp.request(101, "tools/call", check(json!({ "text": text })));
+    let answer = mcp.next();
+    assert_eq!(answer["id"], 101, "the cancelled one is never answered");
+    let findings = &answer["result"]["structuredContent"]["output"]["findings"];
+    assert_eq!(findings[0]["reason"], "made_up", "{answer}");
+    // The same daemon, still there.
     daemon.stop();
 }
 
