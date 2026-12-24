@@ -88,6 +88,12 @@ impl Place {
     /// A folder, refused when it isn't absolute or is inside a repository or a project: what is
     /// fetched must never be able to reach Git (decision 0016).
     pub fn at(root: PathBuf) -> Result<Self> {
+        let home = std::env::home_dir().filter(|home| home.is_absolute());
+        Self::with_home(root, home.as_deref())
+    }
+
+    /// [`Place::at`] with `home` standing for the person's home folder.
+    fn with_home(root: PathBuf, home: Option<&Path>) -> Result<Self> {
         let refuse = |why: String| {
             Err(Error::new(
                 ErrorKind::Place,
@@ -106,14 +112,13 @@ impl Place {
             .ancestors()
             .find_map(|folder| fs::canonicalize(folder).ok())
             .unwrap_or_else(|| root.clone());
+        let home = home.and_then(|home| fs::canonicalize(home).ok());
         for folder in real.ancestors().chain(root.ancestors()) {
-            for mark in [".git", ".betterstudio"] {
-                if folder.join(mark).exists() {
-                    return refuse(format!(
-                        "{} holds a project or repository",
-                        folder.display()
-                    ));
-                }
+            if folder.join(".git").exists() || holds_project(folder, home.as_deref()) {
+                return refuse(format!(
+                    "{} holds a project or repository",
+                    folder.display()
+                ));
             }
         }
         Ok(Self { root })
@@ -395,6 +400,23 @@ impl Change<'_> {
     }
 }
 
+/// Whether `folder` has a project's `.betterstudio`. The person's home folder (`home`, with its
+/// links resolved) has one too, for what they approved and chose on this computer. That one only
+/// counts with a `project.json` in it, without which no folder opens as a project (decision 0006
+/// rule 6). Anywhere else, `.betterstudio` alone is enough.
+fn holds_project(folder: &Path, home: Option<&Path>) -> bool {
+    let config = folder.join(".betterstudio");
+    if !config.exists() {
+        return false;
+    }
+    let is_home = home.is_some() && fs::canonicalize(folder).ok().as_deref() == home;
+    let no_project_file = || {
+        fs::symlink_metadata(config.join("project.json"))
+            .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+    };
+    !(is_home && no_project_file())
+}
+
 fn name_of(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
@@ -446,5 +468,58 @@ mod tests {
         drop(turn);
         place.change().unwrap();
         drop(copy);
+    }
+
+    /// A home folder with what BetterStudio keeps in it, and the usual place under it.
+    fn home() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("me");
+        fs::create_dir_all(home.join(".betterstudio/imports")).unwrap();
+        fs::write(home.join(".betterstudio/approved-skills.json"), "{}").unwrap();
+        let usual = home.join("data/BetterStudio/knowledge");
+        (dir, home, usual)
+    }
+
+    #[test]
+    fn approvals_in_the_home_folder_dont_make_it_a_project() {
+        let (_dir, home, usual) = home();
+        Place::with_home(usual.clone(), Some(&home)).unwrap();
+        // Also once the folder is there.
+        fs::create_dir_all(&usual).unwrap();
+        Place::with_home(usual.clone(), Some(&home)).unwrap();
+        #[cfg(unix)]
+        {
+            let link = home.with_file_name("link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            Place::with_home(usual, Some(&link)).unwrap();
+            Place::with_home(link.join("knowledge"), Some(&home)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_project_or_repository_is_refused_whatever_the_home_folder_is() {
+        let refused = |root: &Path, home: Option<&Path>| {
+            let err = Place::with_home(root.into(), home).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Place, "{err}");
+        };
+        let (_dir, home, usual) = home();
+        let project = home.join("game");
+        fs::create_dir_all(project.join(".betterstudio")).unwrap();
+        // A project in the home folder, even one that has lost its project file.
+        refused(&project.join("knowledge"), Some(&home));
+        // The same folder when it isn't the home folder, or nobody knows where that is.
+        refused(&usual, Some(&project));
+        refused(&usual, None);
+        // A project above the home folder.
+        let above = home.with_file_name(".betterstudio");
+        fs::create_dir(&above).unwrap();
+        refused(&usual, Some(&home));
+        fs::remove_dir(&above).unwrap();
+        // A project that is given as the home folder.
+        fs::write(project.join(".betterstudio/project.json"), "{}").unwrap();
+        refused(&project.join("knowledge"), Some(&project));
+        // A home folder that is a repository.
+        fs::create_dir(home.join(".git")).unwrap();
+        refused(&usual, Some(&home));
     }
 }
