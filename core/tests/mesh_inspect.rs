@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime};
 
 use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
@@ -21,10 +21,10 @@ use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationResult, ResourceId, ResourceKind, ResourceRef, Status,
 };
 use betterstudio_toolkit::blend::made::{Made, To, change};
-use betterstudio_toolkit::blender::{self, choice_file, installed, read_choice, write_choice};
+use betterstudio_toolkit::blender::{self, choice_file, write_choice};
 use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
-use support::{project_dir, project_dir_in};
+use support::{project_dir, project_dir_in, real_blender};
 use tempfile::TempDir;
 
 /// The daemon's own program, which reads the files.
@@ -1502,19 +1502,21 @@ fn a_file_without_a_scene_of_its_own_gets_no_made_up_one() {
 
 // ---- with a real Blender
 
-/// The Blender to test with: `BETTERSTUDIO_TEST_BLENDER`, or the one the tool would run here.
-fn real_blender() -> PathBuf {
-    let named = std::env::var_os("BETTERSTUDIO_TEST_BLENDER").map(PathBuf::from);
-    let chosen = || read_choice(&choice_file(&std::env::home_dir()?)).unwrap();
-    named
-        .or_else(chosen)
-        .or_else(|| installed().pop())
-        .expect("needs a real Blender: install one, or set BETTERSTUDIO_TEST_BLENDER")
-}
-
 /// A project with the files `support/mesh_files.py` makes.
 fn real_world() -> World {
     let program = real_blender();
+    // On a new computer, Blender's first start fills a list of its own assets. Several first starts at once can
+    // clash over it, and then one doesn't find what Shade Auto Smooth needs.
+    static FILLED: Once = Once::new();
+    FILLED.call_once(|| {
+        let smooth = "import bpy; bpy.ops.object.shade_auto_smooth()";
+        let filled = Command::new(&program)
+            .args(["--background", "--factory-startup"])
+            .args(["--python-exit-code", "1", "--python-expr", smooth])
+            .output()
+            .unwrap();
+        assert!(filled.status.success(), "{filled:?}");
+    });
     let world = World::new(Some(&program));
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/mesh_files.py");
     let made = Command::new(&program)
