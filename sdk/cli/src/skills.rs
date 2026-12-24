@@ -1,9 +1,10 @@
 //! `betterstudio skills` (decision 0019): the project's skills, and the checker for whoever writes
-//! one. Updating and using skills are later steps of roadmap 2B.
+//! one. Using a skill is a later step of roadmap 2B.
 //!
-//! `list`, `inspect`, `remove` and `install <id>` run the daemon's operations, as an agent would.
-//! `install --folder` is for a person only, so it is no operation: it runs here, asks on the
-//! terminal, and has no option that answers for them.
+//! `list`, `inspect`, `rollback`, `remove`, `install <id>` and `update <id>` run the daemon's
+//! operations, as an agent would. `install --folder` and `update --folder` are for a person only, so
+//! they are no operation: they run here, ask on the terminal, and have no option that answers for
+//! them.
 
 use std::path::Path;
 
@@ -13,11 +14,12 @@ use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_sdk::frontdoor::reports::{SkillCheckReport, SkillNote, SkillPartReport};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit, project_folder};
 use betterstudio_skill_package::{Finding, LOCK_FILE, Package, Reason, Refused, tokens};
-use betterstudio_skill_store::{Approvals, Shelf, Store};
+use betterstudio_skill_store::{Approvals, Done, Shelf, Store};
 use serde_json::json;
 
 use crate::args::{
-    SkillsCheckArgs, SkillsInspectArgs, SkillsInstallArgs, SkillsListArgs, SkillsRemoveArgs,
+    ProjectArgs, SkillsCheckArgs, SkillsInspectArgs, SkillsInstallArgs, SkillsListArgs,
+    SkillsRemoveArgs, SkillsRollbackArgs, SkillsUpdateArgs,
 };
 use crate::connect::{person_is_here, types_the_number};
 use crate::output::Output;
@@ -45,11 +47,7 @@ pub async fn remove(out: Output, args: SkillsRemoveArgs) -> u8 {
 /// `betterstudio skills install`.
 pub async fn install(out: Output, args: SkillsInstallArgs) -> u8 {
     if let Some(folder) = &args.folder {
-        let project = args.project.project.as_deref();
-        return match install_folder(out, folder, project, args.dry_run) {
-            Ok(()) => exit::SUCCESS,
-            Err(err) => out.fail(&err),
-        };
+        return from_folder(out, By::Install, folder, &args.project, args.dry_run);
     }
     let mut input = json!({ "id": args.id });
     if let Some(version) = args.version {
@@ -58,22 +56,95 @@ pub async fn install(out: Output, args: SkillsInstallArgs) -> u8 {
     op::run_change(out, "skills.install", &input, args.dry_run, args.project).await
 }
 
-/// Installs a package from a folder for the person at the terminal, who sees what it may do and
-/// says yes. Nothing of the package is shown to anyone else, because it may be an agent that no
-/// person has let read it (0019 rule 6).
-fn install_folder(
+/// `betterstudio skills update`.
+pub async fn update(out: Output, args: SkillsUpdateArgs) -> u8 {
+    if let Some(folder) = &args.folder {
+        return from_folder(out, By::Update, folder, &args.project, args.dry_run);
+    }
+    let skills = args.skills.iter().map(|skill| match skill.split_once('@') {
+        Some((id, version)) => json!({ "id": id, "version": version }),
+        None => json!({ "id": skill }),
+    });
+    let input = json!({ "skills": skills.collect::<Vec<_>>() });
+    op::run_change(out, "skills.update", &input, args.dry_run, args.project).await
+}
+
+/// `betterstudio skills rollback`.
+pub async fn rollback(out: Output, args: SkillsRollbackArgs) -> u8 {
+    let input = json!({ "ids": args.ids });
+    op::run_change(out, "skills.rollback", &input, args.dry_run, args.project).await
+}
+
+/// How a package comes from a folder into the project.
+#[derive(Debug, Clone, Copy)]
+enum By {
+    /// It is new to the project, or the very version that the lock file names.
+    Install,
+    /// It takes the place of another version of the project's own skill.
+    Update,
+}
+
+impl By {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Install => "betterstudio skills install --folder <folder>",
+            Self::Update => "betterstudio skills update --folder <folder>",
+        }
+    }
+
+    fn question(self) -> &'static str {
+        match self {
+            Self::Install => {
+                "# To approve this package on this computer and install it, type {number}.\n\
+                 # Anything else changes nothing: "
+            }
+            Self::Update => {
+                "# To approve this package on this computer and update to it, type {number}.\n\
+                 # Anything else changes nothing: "
+            }
+        }
+    }
+
+    /// `shown` is what the person said yes to. Without it, this only checks.
+    fn run(
+        self,
+        store: &Store<'_>,
+        package: Package,
+        shown: Option<&Done>,
+    ) -> Result<Done, OperationError> {
+        match self {
+            Self::Install => store.install_approved(package, shown.is_none()),
+            Self::Update => {
+                store.update_approved(package, shown.and_then(|shown| shown.was.as_ref()))
+            }
+        }
+    }
+}
+
+fn from_folder(out: Output, by: By, folder: &Path, project: &ProjectArgs, dry_run: bool) -> u8 {
+    match ask_and_run(out, by, folder, project.project.as_deref(), dry_run) {
+        Ok(()) => exit::SUCCESS,
+        Err(err) => out.fail(&err),
+    }
+}
+
+/// Installs a package from a folder, or updates to it, for the person at the terminal, who sees what
+/// it may do and says yes. Nothing of the package is shown to anyone else, because it may be an
+/// agent that no person has let read it (0019 rule 6).
+fn ask_and_run(
     out: Output,
+    by: By,
     folder: &Path,
     project: Option<&Path>,
     dry_run: bool,
 ) -> Result<(), FrontDoorError> {
     if !person_is_here(out) {
-        let folder = "betterstudio skills install --folder <folder>";
+        let command = by.command();
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
             message: format!(
                 "only a person can install a skill from a folder, after seeing what it may do: ask \
-                 them to run `{folder}` in a terminal, without --json and without sending what it \
+                 them to run `{command}` in a terminal, without --json and without sending what it \
                  says to a file. An agent can't answer for them"
             ),
             exit: exit::REFUSED,
@@ -92,16 +163,13 @@ fn install_folder(
         Approvals::in_home(),
         &computer,
     );
-    let plan = store.install_approved(package.clone(), true);
-    let plan = plan.map_err(failure)?;
+    let plan = by.run(&store, package.clone(), None).map_err(failure)?;
     out.human(&skill_text::question(&package, &plan, &computer));
     if dry_run {
         out.human("\nThis was a dry run: nothing was changed.");
         return Ok(());
     }
-    let question = "# To approve this package on this computer and install it, type {number}.\n\
-                    # Anything else changes nothing: ";
-    if !types_the_number(question)? {
+    if !types_the_number(by.question())? {
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
             message: "that wasn't the number, so nothing was changed".into(),
@@ -110,7 +178,7 @@ fn install_folder(
         });
     }
     // The very package that was shown: the folder isn't read again.
-    let done = store.install_approved(package, false).map_err(failure)?;
+    let done = by.run(&store, package, Some(&plan)).map_err(failure)?;
     out.human(&skill_text::installed(&done, &plan));
     Ok(())
 }

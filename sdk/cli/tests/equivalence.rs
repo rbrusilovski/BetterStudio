@@ -265,7 +265,8 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     let folder = project.path();
     let holder = tempfile::tempdir().unwrap();
     map_scripts(&mut env, folder, holder.path());
-    let _skills = skills_of_our_own(&mut env);
+    let skills = skills_of_our_own(&mut env);
+    a_later_version(&skills, "full-fixture", "1.4.0", "1.5.0");
     let knowledge = Place::at(env.base().join("knowledge")).unwrap();
     env.set("BETTERSTUDIO_KNOWLEDGE_DIR", knowledge.root());
     let daemon = Foreground::start(&env);
@@ -482,7 +483,8 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         assert_eq!(env.fake.count("play started"), 2, "a dry run plays nothing");
 
         // The project's skills (decision 0019). First once, so both sides start from a lock file.
-        let install = Case::new("skills.install", json!({ "id": "full-fixture" }));
+        let install = json!({ "id": "full-fixture", "version": "1.4.0" });
+        let install = Case::new("skills.install", install);
         let remove = Case::new("skills.remove", json!({ "id": "full-fixture" }));
         for case in [&install, &remove] {
             cli_run(&env, folder, &ops, case, true);
@@ -525,6 +527,33 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         }
         let got = sides.compare(&remove, true, "not installed", c).await;
         assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+
+        // An update and the way back, each done by the CLI and then by MCP from the same start.
+        cli_run(&env, folder, &ops, &install, true);
+        let update = json!({ "skills": [{ "id": "full-fixture" }] });
+        let update = Case::new("skills.update", update);
+        let rollback = json!({ "ids": ["full-fixture"] });
+        let rollback = Case::new("skills.rollback", rollback);
+        let got = sides.compare(&rollback, true, "never updated", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        for (case, back, result) in [
+            (&update, &rollback, "updated"),
+            (&rollback, &update, "rolled_back"),
+        ] {
+            let mut dry = case.clone();
+            dry.dry_run = true;
+            let got = sides.compare(&dry, true, "dry run", c).await;
+            assert_eq!(got["changes"][0]["state"], "planned", "{got}");
+            let cli = cli_run(&env, folder, &ops, case, true);
+            assert_eq!(cli["changes"][0]["state"], "verified", "{cli}");
+            assert_eq!(cli["output"]["skills"][0]["result"], result, "{cli}");
+            cli_run(&env, folder, &ops, back, true);
+            let over_mcp = mcp_run(&mcp, &ops, case).await;
+            assert_eq!(
+                normalize(case.operation, cli),
+                normalize(case.operation, over_mcp)
+            );
+        }
 
         // asset.import and asset.check (roadmap 2E): what is answered without Studio.
         let fixture = "/../../fixtures/glb/nested_parents.glb";

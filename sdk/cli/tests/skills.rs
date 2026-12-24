@@ -41,6 +41,16 @@ impl World {
         self.project.path().join("betterstudio.lock.json")
     }
 
+    #[cfg(target_os = "linux")]
+    fn folder_command(&self, by: &str, folder: &Path) -> String {
+        format!(
+            "'{}' skills {by} --folder '{}' --project '{}'",
+            env!("CARGO_BIN_EXE_betterstudio"),
+            arg(folder),
+            arg(self.project.path())
+        )
+    }
+
     /// A package of someone else, with a word in every text that must not get out.
     fn stranger(&self) -> PathBuf {
         let folder = self.dir.path().join("stranger");
@@ -122,8 +132,16 @@ fn a_read_only_session_looks_and_never_installs() {
         let list = json!({ "operation": "skills.list" });
         let got = structured(&mcp.call("skills", list).await);
         assert_eq!(got["status"], "succeeded", "{got}");
-        for operation in ["skills.install", "skills.remove"] {
-            let call = json!({ "operation": operation, "input": { "id": "full-fixture" } });
+        for (operation, input) in [
+            ("skills.install", json!({ "id": "full-fixture" })),
+            (
+                "skills.update",
+                json!({ "skills": [{ "id": "full-fixture" }] }),
+            ),
+            ("skills.rollback", json!({ "ids": ["full-fixture"] })),
+            ("skills.remove", json!({ "id": "full-fixture" })),
+        ] {
+            let call = json!({ "operation": operation, "input": input });
             let got = structured(&mcp.call("skills_change", call).await);
             assert_eq!(got["errors"][0]["code"], "permission_denied", "{got}");
         }
@@ -139,21 +157,29 @@ fn only_a_person_at_a_terminal_installs_from_a_folder() {
     let world = World::new();
     let daemon = Foreground::start(&world.env);
     let folder = arg(&world.stranger());
-    for more in [None, Some("--json"), Some("--dry-run")] {
-        let mut args = vec!["skills", "install", "--folder", &folder];
-        args.extend(more);
-        let run = world.cli(&args);
-        assert_eq!(run.code, 5, "{run:?}");
-        let said = format!("{}{}", run.stdout, run.stderr);
-        assert!(said.contains("only a person can"), "{said}");
-        assert!(!said.contains("Zqx"), "{said}");
+    for command in ["install", "update"] {
+        for more in [None, Some("--json"), Some("--dry-run")] {
+            let mut args = vec!["skills", command, "--folder", &folder];
+            args.extend(more);
+            let run = world.cli(&args);
+            assert_eq!(run.code, 5, "{run:?}");
+            let said = format!("{}{}", run.stdout, run.stderr);
+            assert!(said.contains("only a person can"), "{said}");
+            assert!(
+                said.contains(&format!("skills {command} --folder")),
+                "{said}"
+            );
+            assert!(!said.contains("Zqx"), "{said}");
+        }
+        let run = world.cli(&["skills", command, "--folder", &folder, "--yes"]);
+        assert_eq!(run.code, 2, "there is no such option: {run:?}");
     }
-    let run = world.cli(&["skills", "install", "--folder", &folder, "--yes"]);
-    assert_eq!(run.code, 2, "there is no such option: {run:?}");
     // The operation takes no folder.
     for id in [folder.as_str(), "../stranger", "stranger"] {
-        let run = world.cli(&["skills", "install", id]);
-        assert!(run.code != 0, "{run:?}");
+        for command in ["install", "update"] {
+            let run = world.cli(&["skills", command, id]);
+            assert!(run.code != 0, "{run:?}");
+        }
     }
     assert!(!world.lock().exists());
     let ours = fs::read_dir(world.dir.path().join("home/.betterstudio")).unwrap();
@@ -196,21 +222,51 @@ fn a_skill_nobody_approved_shows_only_its_id_version_and_checksum() {
     daemon.stop();
 }
 
-/// The whole way for a person, at a terminal that `script` makes.
+/// Runs a command at a terminal that `script` makes, and gives its exit code and what was on the
+/// screen. The answer `yes` types the number from the question.
+#[cfg(target_os = "linux")]
+fn at_a_terminal(env: &Env, command: &str, answer: &str) -> (Option<i32>, String) {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("script")
+        .args(["-qec", command, "/dev/null"])
+        .envs(env.vars())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("`script` from util-linux");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut said = Vec::new();
+    if answer == "yes" {
+        // The question is read first, because it has the number.
+        let mut byte = [0];
+        while !String::from_utf8_lossy(&said).contains("changes nothing: ") {
+            assert_eq!(stdout.read(&mut byte).unwrap(), 1, "no question");
+            said.push(byte[0]);
+        }
+        let text = String::from_utf8_lossy(&said).into_owned();
+        let number = text.rsplit_once(" it, type ").unwrap().1;
+        let (number, _) = number.split_once('.').unwrap();
+        stdin.write_all(format!("{number}\n").as_bytes()).unwrap();
+    } else {
+        stdin.write_all(answer.as_bytes()).unwrap();
+    }
+    stdout.read_to_end(&mut said).unwrap();
+    let code = child.wait().unwrap().code();
+    (code, String::from_utf8(said).unwrap())
+}
+
+/// The whole way for a person, at a terminal.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_person_sees_what_a_package_may_do_and_says_yes() {
-    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
     let world = World::new();
     let daemon = Foreground::start(&world.env);
-    let command = format!(
-        "'{}' skills install --folder '{}' --project '{}'",
-        env!("CARGO_BIN_EXE_betterstudio"),
-        arg(&world.stranger()),
-        arg(world.project.path())
-    );
+    let command = world.folder_command("install", &world.stranger());
     // The question would go to the file, and nobody would see the number.
     let elsewhere = format!("{command} 2>'{}'", arg(&world.dir.path().join("said")));
     let run = (Command::new("script").args(["-qec", &elsewhere, "/dev/null"]))
@@ -221,35 +277,7 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
     assert_eq!(run.status.code(), Some(5), "{run:?}");
     assert!(run.stdout.is_empty(), "{run:?}");
 
-    let answer = |answer: &str| {
-        let mut child = Command::new("script")
-            .args(["-qec", &command, "/dev/null"])
-            .envs(world.env.vars())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("`script` from util-linux");
-        let mut stdin = child.stdin.take().unwrap();
-        let mut stdout = child.stdout.take().unwrap();
-        let mut said = Vec::new();
-        if answer == "yes" {
-            // The question is read first, because it has the number.
-            let mut byte = [0];
-            while !String::from_utf8_lossy(&said).contains("changes nothing: ") {
-                assert_eq!(stdout.read(&mut byte).unwrap(), 1, "no question");
-                said.push(byte[0]);
-            }
-            let text = String::from_utf8_lossy(&said).into_owned();
-            let number = text.split_once("install it, type ").unwrap().1;
-            let (number, _) = number.split_once('.').unwrap();
-            stdin.write_all(format!("{number}\n").as_bytes()).unwrap();
-        } else {
-            stdin.write_all(answer.as_bytes()).unwrap();
-        }
-        stdout.read_to_end(&mut said).unwrap();
-        let code = child.wait().unwrap().code();
-        (code, String::from_utf8(said).unwrap())
-    };
+    let answer = |answer: &str| at_a_terminal(&world.env, &command, answer);
     let (code, said) = answer("n\n");
     assert_eq!(code, Some(5), "{said}");
     for shown in [
@@ -335,6 +363,8 @@ fn a_project_that_allows_no_changes_says_so() {
     let daemon = Foreground::start(&world.env);
     for args in [
         &["skills", "install", "full-fixture"],
+        &["skills", "update", "full-fixture"],
+        &["skills", "rollback", "full-fixture"],
         &["skills", "remove", "full-fixture"],
     ] {
         let run = world.cli(args);
@@ -365,5 +395,139 @@ fn inspect_and_a_dry_run_say_the_same() {
     for text in problems.iter().map(|p| &p["message"]).chain(gaps) {
         assert!(said.contains(text.as_str().unwrap()), "{text}: {said}");
     }
+    daemon.stop();
+}
+
+/// An update and the way back, with changes of the project's own that fit both versions.
+#[test]
+fn a_skill_is_updated_and_rolled_back_and_keeps_the_projects_changes() {
+    let mut env = Env::new();
+    let dir = skills_of_our_own(&mut env);
+    a_later_version(&dir, "full-fixture", "1.4.0", "1.5.0");
+    let world = World {
+        env,
+        project: project(AccessLevel::ReadWrite),
+        dir,
+    };
+    let daemon = Foreground::start(&world.env);
+    let run = world.cli(&["skills", "install", "full-fixture", "--version", "1.4.0"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let old = fs::read(world.lock()).unwrap();
+    let changes = world
+        .project
+        .path()
+        .join("betterstudio.overrides/full-fixture.toml");
+    fs::create_dir_all(changes.parent().unwrap()).unwrap();
+    let mine = "format_version = 1\nskill = \"full-fixture\"\nnotes = \"Our rocks are blue.\"\n";
+    fs::write(&changes, mine).unwrap();
+
+    let run = world.cli(&["skills", "update", "full-fixture", "--dry-run"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("planned"), "{run:?}");
+    assert_eq!(fs::read(world.lock()).unwrap(), old);
+
+    let run = world.cli(&["skills", "update", "full-fixture"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("file betterstudio.lock.json: verified"));
+    let run = world.cli(&["skills", "inspect", "full-fixture"]);
+    assert!(run.stdout.contains("full-fixture 1.5.0: "), "{run:?}");
+    let ours = "The project's own changes, in betterstudio.overrides/full-fixture.toml: notes\n";
+    assert!(run.stdout.contains(ours), "{run:?}");
+    let run = world.cli(&["skills", "inspect", "full-fixture", "--json"]);
+    let output = &run.json()["output"];
+    assert_eq!(output["project_changes"]["notes"], true, "{output}");
+    assert_eq!(output["project_changes"]["replaces"], json!([]), "{output}");
+
+    // A wrong name would go unnoticed.
+    let other = changes.with_file_name("Full-Fixture.toml.txt");
+    fs::write(&other, mine).unwrap();
+    for args in [
+        &["skills", "list"][..],
+        &["skills", "inspect", "full-fixture"],
+    ] {
+        let run = world.cli(args);
+        let named = "belong to no skill of this project: `Full-Fixture.toml.txt`";
+        assert!(run.stdout.contains(named), "{run:?}");
+    }
+
+    let run = world.cli(&["skills", "rollback", "full-fixture"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(fs::read(world.lock()).unwrap(), old, "byte for byte");
+    assert_eq!(fs::read_to_string(&changes).unwrap(), mine);
+    let run = world.cli(&["skills", "rollback", "full-fixture"]);
+    assert_eq!(run.code, 2, "nothing to go back to: {run:?}");
+    assert_eq!(fs::read(world.lock()).unwrap(), old);
+
+    // A text made for another version's part: nothing changes, and it says which file to look at.
+    let fits = "0".repeat(64);
+    let more = format!(
+        "[[replace]]\npath = \"workflows/one.md\"\nfits = [\"{fits}\"]\ntext = \"Mine.\"\n"
+    );
+    fs::write(&changes, format!("{mine}{more}")).unwrap();
+    let run = world.cli(&["skills", "update", "full-fixture"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    let named = "betterstudio.overrides/full-fixture.toml";
+    assert!(run.stdout.contains(named), "{run:?}");
+    assert_eq!(fs::read(world.lock()).unwrap(), old);
+    daemon.stop();
+}
+
+/// A person updates a skill of their own from a folder, and an agent can go back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_person_updates_their_own_skill_from_a_folder() {
+    let world = World::new();
+    let daemon = Foreground::start(&world.env);
+    let folder = world.stranger();
+    let answer = |by: &str, answer: &str| {
+        let command = world.folder_command(by, &folder);
+        at_a_terminal(&world.env, &command, answer)
+    };
+    let (code, said) = answer("update", "n\n");
+    assert_eq!(code, Some(2), "it isn't in the project: {said}");
+    assert!(!said.contains("Zqx"), "{said}");
+    let (code, said) = answer("install", "yes");
+    assert_eq!(code, Some(0), "{said}");
+    let old = fs::read(world.lock()).unwrap();
+
+    let toml = fs::read_to_string(folder.join("skill.toml")).unwrap();
+    let toml = toml.replace("0.1.0", "0.2.0");
+    fs::write(folder.join("skill.toml"), toml).unwrap();
+    let (code, said) = answer("install", "n\n");
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("skills update --folder"), "{said}");
+    let (code, said) = answer("update", "n\n");
+    assert_eq!(code, Some(5), "{said}");
+    for shown in [
+        "stranger 0.2.0 in the place of 0.1.0, in short:",
+        "and update to it, type ",
+    ] {
+        assert!(said.contains(shown), "{shown}: {said}");
+    }
+    assert_eq!(fs::read(world.lock()).unwrap(), old);
+
+    let (code, said) = answer("update", "yes");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("Updated to `stranger` 0.2.0"), "{said}");
+    let run = world.cli(&["skills", "inspect", "stranger"]);
+    assert!(run.stdout.contains("stranger 0.2.0: READY"), "{run:?}");
+    let hint = "To go back: `betterstudio skills rollback stranger`";
+    assert!(said.contains(hint), "{said}");
+    let run = world.cli(&["skills", "rollback", "stranger"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(fs::read(world.lock()).unwrap(), old, "byte for byte");
+
+    // Someone edited the copy, so there would be no way back.
+    let pin = serde_json::from_slice::<Value>(&old).unwrap();
+    let sha256 = pin["skills"]["stranger"]["sha256"].as_str().unwrap();
+    let copy = Path::new(".betterstudio/skills/stranger").join(sha256);
+    fs::write(world.project.path().join(copy).join("SKILL.md"), "Mine.\n").unwrap();
+    let (code, said) = answer("update", "yes");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("To go back"), "{said}");
+    assert!(
+        said.contains("Rolling back to 0.1.0 would be refused"),
+        "{said}"
+    );
     daemon.stop();
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{ErrorCode, OperationError};
+use betterstudio_skill_package::read_at_most;
 
 use crate::problem::{failed, problem};
 
@@ -162,6 +163,79 @@ fn keep_from_writing(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// How [`Unfinished::finish_if`] went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Finish {
+    Done,
+    /// Something else had changed the file, and it is as that left it.
+    Changed,
+    /// Something else changed it at the very same moment, and something it wrote couldn't be put back.
+    /// That is kept in this file.
+    Unknown(PathBuf),
+}
+
+/// Whether the file has exactly these bytes, or isn't there if they are none.
+fn has(path: &Path, bytes: Option<&[u8]>) -> io::Result<bool> {
+    let Some(bytes) = bytes else {
+        return is_there(path).map(|there| !there);
+    };
+    if !is_there(path)? {
+        return Ok(false);
+    }
+    // More than it should have is a change too.
+    let now = read_at_most(path, bytes.len())?;
+    Ok(now.as_deref() == Some(bytes))
+}
+
+/// Gives `new` the name `to`, which nothing has.
+fn make(new: &Path, to: &Path) -> io::Result<Finish> {
+    // Unlike a rename, this never replaces a file that something else made just now.
+    match fs::hard_link(new, to) {
+        Ok(()) => Ok(Finish::Done),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(Finish::Changed),
+        // Some disks have no links.
+        Err(_) => fs::rename(new, to).map(|()| Finish::Done),
+    }
+}
+
+/// Puts `new`, with the bytes `ours`, in the place of `to`, which was seen to have the bytes
+/// `before`. Another program can still change it after that look, so the two files are swapped in one
+/// step, and what came out is looked at. If it is a change of someone's, it goes back. What then
+/// comes out is looked at too, because they may have written once more, over ours.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn swap(new: &Path, to: &Path, before: &[u8], ours: &[u8]) -> io::Result<Finish> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+
+    let swap = || renameat_with(CWD, new, CWD, to, RenameFlags::EXCHANGE);
+    match swap() {
+        Ok(()) => {}
+        Err(Errno::NOENT) => return Ok(Finish::Changed),
+        // Not every disk can do it.
+        Err(err)
+            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&err) =>
+        {
+            return fs::rename(new, to).map(|()| Finish::Done);
+        }
+        Err(err) => return Err(err.into()),
+    }
+    let looked = step().and_then(|()| has(new, Some(before)));
+    if let Ok(true) = looked {
+        return Ok(Finish::Done);
+    }
+    if swap().is_err() || !matches!(has(new, Some(ours)), Ok(true)) {
+        return Ok(Finish::Unknown(new.into()));
+    }
+    looked.map(|_| Finish::Changed)
+}
+
+/// The same for Windows, where [`keep_from_writing`] keeps other programs out, and for any system
+/// that can't swap.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn swap(new: &Path, to: &Path, _before: &[u8], _ours: &[u8]) -> io::Result<Finish> {
+    fs::rename(new, to).map(|()| Finish::Done)
+}
+
 /// Something half made, which is removed again unless its [`Unfinished::finish`] works.
 pub(crate) struct Unfinished {
     path: Option<PathBuf>,
@@ -183,25 +257,40 @@ impl Unfinished {
         Ok(())
     }
 
-    /// Replaces `to` only if `same` says that it is as before, and gives that answer. It looks again
-    /// at each attempt, because the program we wait for may change the file.
-    pub fn finish_if(mut self, to: &Path, same: impl Fn() -> io::Result<bool>) -> io::Result<bool> {
-        let done = wait_while_in_use(|last| {
+    /// Replaces the file `to`, which must have the bytes `before`, or not be there if that is none.
+    /// If something else changed it, that stays. `ours` is what was written here.
+    pub fn finish_if(
+        mut self,
+        to: &Path,
+        before: Option<&[u8]>,
+        ours: &[u8],
+    ) -> io::Result<Finish> {
+        // It looks again at each attempt, because the program we wait for may change the file.
+        let finish = wait_while_in_use(|last| {
             // Some disks, such as many USB sticks, replace no file that is open, even by us. And a
             // program may keep the file open for writing and still let us replace it. So the last
             // attempt goes without.
             let _kept = if last { None } else { keep_from_writing(to)? };
-            if !same()? {
-                return Ok(false);
+            if !has(to, before)? {
+                return Ok(Finish::Changed);
             }
             step()?;
-            fs::rename(self.path(), to)?;
-            Ok(true)
+            match before {
+                None => make(self.path(), to),
+                Some(before) => swap(self.path(), to, before, ours),
+            }
         })?;
-        if done {
+        if let Finish::Unknown(theirs) = &finish {
+            // Under a name that no later change removes.
+            let kept = theirs.with_file_name(format!(".kept-{}", uuid::Uuid::new_v4()));
+            let kept = match fs::rename(theirs, &kept) {
+                Ok(()) => kept,
+                Err(_) => theirs.clone(),
+            };
             self.path = None;
+            return Ok(Finish::Unknown(kept));
         }
-        Ok(done)
+        Ok(finish)
     }
 }
 
