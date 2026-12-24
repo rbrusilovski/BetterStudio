@@ -267,7 +267,7 @@ mod stand_in {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use betterstudio_toolkit::process::one_at_a_time;
+    use betterstudio_toolkit::process::{LONGEST_TURN, one_at_a_time};
 
     fn script(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
         let pid_file = dir.join("pid");
@@ -321,10 +321,12 @@ mod stand_in {
         let started = pid_file.clone();
         let (begun, wait) = std::sync::mpsc::channel();
         let other = std::thread::spawn(move || {
+            let since = Instant::now();
             one_at_a_time(|| {
                 begun.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(500));
-                started.exists()
+                std::thread::sleep(LONGEST_TURN / 4);
+                // Unless this thread was held up for so long that its turn was over.
+                started.exists() && since.elapsed() < LONGEST_TURN
             })
         });
         wait.recv().unwrap();

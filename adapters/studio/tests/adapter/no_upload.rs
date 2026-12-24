@@ -536,38 +536,50 @@ fn the_one_program_that_reaches_the_web_only_downloads() {
     );
 }
 
-/// Where a program is started without taking a turn in `process::one_at_a_time`, and why it can't
-/// keep another one's files: on macOS, one that another thread starts at the same moment could.
-const WITHOUT_A_TURN: [(&str, &str); 6] = [
-    ("core/src/paths.rs", "a test's, for Windows"),
+/// Where a program is started without a turn in `process::one_at_a_time`, at how many places, and why
+/// it can't keep another one's files: on macOS, one that another thread starts at the same moment
+/// could.
+const WITHOUT_A_TURN: [(&str, usize, &str); 7] = [
+    ("adapters/studio/src/write.rs", 1, "not a program's status"),
+    ("core/src/paths.rs", 1, "a test's, for Windows"),
     (
         "knowledge/src/download.rs",
+        1,
         "`betterstudio knowledge` starts one program after the other, from one thread",
     ),
-    ("sdk/cli/src/knowledge.rs", "the same command"),
+    ("sdk/cli/src/knowledge.rs", 2, "the same command"),
     (
-        "toolkit/src/process/unix.rs",
-        "one turn for the program and its two guards together",
+        "toolkit/skill-package/src/folder.rs",
+        1,
+        "a test's `mkfifo`",
     ),
     (
         "toolkit/src/process/windows.rs",
+        1,
         "on Windows the standard library sees to it",
     ),
     (
         "verification/src/store.rs",
-        "a test's, for what a stop leaves",
+        2,
+        "a test's own program and its Windows command",
     ),
 ];
 
 #[test]
 fn every_program_takes_its_turn_to_start() {
-    let starts = |code: &str| code.matches(".spawn()").count() + code.matches(".output()").count();
-    let without: Vec<String> = (rust_files().into_iter())
-        .filter(|(_, code)| starts(code) > code.matches("one_at_a_time(||").count())
-        .map(|(path, _)| path)
+    let without = |code: &str| {
+        let all = [".spawn()", ".output()", ".status()"].map(|start| code.matches(start).count());
+        let turns = (code.split("one_at_a_time(|| ").skip(1))
+            .filter(|rest| rest.split(')').next().unwrap().ends_with(".spawn("))
+            .count();
+        all.iter().sum::<usize>() - turns
+    };
+    let starts: Vec<(String, usize)> = (rust_files().into_iter())
+        .map(|(path, code)| (path, without(&code)))
+        .filter(|(_, count)| *count > 0)
         .collect();
-    let known = WITHOUT_A_TURN.map(|(path, _)| path.to_string());
-    assert_eq!(without, known, "let it take a turn, or say why it needn't");
+    let known = WITHOUT_A_TURN.map(|(path, count, _)| (path.to_string(), count));
+    assert_eq!(starts, known, "let it take a turn, or say why it needn't");
 }
 
 /// Whether `code` has `name` as a whole word.

@@ -307,6 +307,10 @@ async fn probe(path: &Path) -> Probe {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use betterstudio_toolkit::process::LONGEST_TURN;
+
     use super::*;
 
     #[test]
@@ -489,17 +493,46 @@ mod tests {
         let path = base.path().join("d").join("s.sock");
         let mut listener = Listener::bind(&path).await.unwrap();
         let taking = tokio::task::spawn_blocking(move || {
+            let since = Instant::now();
             one_at_a_time(|| {
                 let client = std::os::unix::net::UnixStream::connect(&path).unwrap();
                 let taking = tokio::spawn(async move { listener.accept().await });
-                std::thread::sleep(Duration::from_millis(300));
-                assert!(!taking.is_finished(), "it was taken during a start");
+                std::thread::sleep(LONGEST_TURN / 4);
+                // Unless this thread was held up for so long that its turn was over.
+                let taken = taking.is_finished() && since.elapsed() < LONGEST_TURN;
+                assert!(!taken, "it was taken during a start");
                 (taking, client)
             })
         });
         // macOS can't say whose a connection is once the client has gone.
         let (taking, _client) = taking.await.unwrap();
         assert!(taking.await.unwrap().unwrap().is_some());
+    }
+
+    /// A start can take long, as on a disk that has to wake up. Whoever wants the daemon to stop, or to
+    /// know how it is, must get in all the same. This start goes on until a client has.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_is_taken_during_a_slow_start() {
+        let base = short_dir();
+        let path = base.path().join("d").join("s.sock");
+        let mut listener = Listener::bind(&path).await.unwrap();
+        let (begun, wait) = tokio::sync::oneshot::channel();
+        let (taken, done) = std::sync::mpsc::channel();
+        let slow = tokio::task::spawn_blocking(move || {
+            one_at_a_time(|| {
+                begun.send(()).unwrap();
+                done.recv_timeout(Duration::from_secs(30)).is_ok()
+            })
+        });
+        wait.await.unwrap();
+        let _client = UnixStream::connect(&path).await.unwrap();
+        assert!(listener.accept().await.unwrap().is_some());
+        // Fails if the start has given up.
+        let _ = taken.send(());
+        assert!(
+            slow.await.unwrap(),
+            "the client waited for the start to end"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

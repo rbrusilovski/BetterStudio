@@ -18,8 +18,6 @@ use std::io::{self, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, OnceLock};
-#[cfg(unix)]
-use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -47,23 +45,28 @@ use windows as system;
 pub use memory::share_only;
 pub use memory::{Over, shared_bytes};
 
-/// Runs `opens`, which starts a program or opens a pipe or socket, while nothing else that comes
-/// through here does.
+/// The longest that a slow start keeps others waiting ([`one_at_a_time`]).
+pub const LONGEST_TURN: Duration = Duration::from_millis(500);
+
+/// Runs `opens`, which starts a program or takes a connection, while nothing else that comes through
+/// here does.
 ///
 /// macOS can't make a pipe, or take a connection, that is closed to other programs from the start: it
 /// is made first and closed to them right after. A program that another thread starts in between
 /// keeps a copy for as long as it runs, and then the end of the program the pipe belongs to isn't
-/// noticed. So whatever BetterStudio starts next to something else comes through here. Files don't
-/// have to: they are closed to other programs from the start.
+/// noticed. So whatever BetterStudio starts next to something else comes through here, one program at
+/// a time. Files don't have to: they are closed to other programs from the start. Nor do the sockets
+/// that a program makes for itself before it starts anything.
 ///
-/// `opens` holds everyone else up, so it must not wait for the program it starts, nor come here again.
-/// On Windows it just runs: the standard library sees to it there.
+/// A start can take long, as on a disk that has to wake up. Others wait for it only [`LONGEST_TURN`].
+/// That is enough: its own pipes are made and closed to others first, and then macOS copies the open
+/// files, before it looks at the program's file. What is opened later isn't among them. Only a start
+/// that is held up for that long before the copy could still get another one's file.
+///
+/// On Windows it just runs `opens`: the standard library sees to it there.
 pub fn one_at_a_time<T>(opens: impl FnOnce() -> T) -> T {
     #[cfg(unix)]
-    let _turn = {
-        static TURN: Mutex<()> = Mutex::new(());
-        TURN.lock().unwrap_or_else(PoisonError::into_inner)
-    };
+    let _turn = unix::Turn::take();
     opens()
 }
 
@@ -154,7 +157,8 @@ pub struct Finished {
 
 /// Runs `command` until it exits or reaches a limit, then kills whatever it left running. Its
 /// stdin is empty, and its stdout and stderr are captured. Returns by `limits.ends` plus
-/// [`STOP_TIME`]. An error means the program never started.
+/// [`STOP_TIME`], unless starting it takes longer than that: a start can't be cut short, and it may
+/// first wait for others ([`one_at_a_time`]). An error means the program never started.
 ///
 /// Of this process's environment it gets only the variables in [`PASSED_ON`], because the rest can
 /// hold secrets such as tokens. `command`'s own `env` calls count on top of that. Unless `command`
@@ -164,7 +168,7 @@ pub fn run(command: Command, limits: Limits) -> io::Result<Finished> {
 }
 
 /// As [`run`], but `stop` can end it early, just as its time limit does. Then it returns within
-/// [`STOP_TIME`] of being asked.
+/// [`STOP_TIME`] of being asked, once it has started.
 pub fn run_until(command: Command, limits: Limits, stop: &Stop) -> io::Result<Finished> {
     run_watched(command, limits, stop, |_| {})
 }

@@ -12,7 +12,7 @@ use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use betterstudio_toolkit::process::{Ended, Limits, one_at_a_time, run};
+use betterstudio_toolkit::process::{Ended, LONGEST_TURN, Limits, one_at_a_time, run};
 use rustix::io::{FdFlags, fcntl_setfd};
 
 /// Held by each test: the first one's file would show up in the second.
@@ -62,23 +62,44 @@ fn a_tool_gets_nothing_that_another_start_is_just_opening() {
     let alone = open_in_a_tool();
     let (opened, wait) = mpsc::channel();
     let other = thread::spawn(move || {
+        let since = Instant::now();
         one_at_a_time(|| {
             let pipe = File::open("/dev/null").unwrap();
             fcntl_setfd(&pipe, FdFlags::empty()).unwrap();
             opened.send(()).unwrap();
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(LONGEST_TURN / 4);
             fcntl_setfd(&pipe, FdFlags::CLOEXEC).unwrap();
-            pipe
+            // Whether this thread was held up for so long that its turn was over.
+            (pipe, since.elapsed() >= LONGEST_TURN)
         })
     });
     wait.recv().unwrap();
     let got = open_in_a_tool();
-    drop(other.join().unwrap());
-    assert_eq!(got, alone, "it got the other one's file");
+    let (_pipe, held_up) = other.join().unwrap();
+    assert!(got == alone || held_up, "it got the other one's file");
 }
 
-/// The real thing, on macOS: without turns, 1 of 3,640 programs got another one's pipe on GitHub's Mac.
-/// It takes this many to see it nearly every time.
+/// A start can take long, as on a disk that has to wake up. This one goes on until the tool has run.
+#[test]
+fn a_tool_doesnt_wait_for_a_slow_start_to_end() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (begun, wait) = mpsc::channel();
+    let (ran, done) = mpsc::channel();
+    let slow = thread::spawn(move || {
+        one_at_a_time(|| {
+            begun.send(()).unwrap();
+            done.recv_timeout(Duration::from_secs(30)).is_ok()
+        })
+    });
+    wait.recv().unwrap();
+    open_in_a_tool();
+    // Fails if the slow one has given up.
+    let _ = ran.send(());
+    assert!(slow.join().unwrap(), "the tool waited for it to end");
+}
+
+/// The real thing, on macOS: without turns, 1 of 760 programs got another one's pipe on GitHub's Mac.
+/// It takes the 3,640 here to see it nearly every time.
 #[test]
 fn programs_started_side_by_side_get_nothing_of_each_other() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
