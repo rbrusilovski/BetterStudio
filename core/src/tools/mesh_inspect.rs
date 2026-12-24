@@ -490,8 +490,9 @@ fn crashed(err: OperationError, input: &MeshInput, blender: &Found) -> Operation
         ErrorCode::Internal,
         format!(
             "Blender {} crashed while it read `file`. Running it again won't help. Something in the \
-             file is likely damaged, or this Blender has a mistake that the file sets off: ask the \
-             person to open it in Blender and save it again",
+             file is likely damaged or made to break Blender, or this Blender has a mistake that the \
+             file sets off. If the file is from a stranger, nobody should open it. If the person made \
+             it or trusts who did, saving it again in Blender may help",
             blender.version.name
         ),
         details,

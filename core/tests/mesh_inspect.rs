@@ -1507,6 +1507,29 @@ fn what_blender_cant_do_is_told_apart_from_a_bad_file() {
         (ErrorCode::Internal, "blender_crashed")
     );
     assert!(message.contains("again won't help"), "{message}");
+    // The file may have been made for that, so nobody is simply sent to open it.
+    for said in [
+        "made to break Blender",
+        "from a stranger, nobody should open it",
+    ] {
+        assert!(message.contains(said), "{message}");
+    }
+    assert!(!message.contains("ask the person to open"), "{message}");
+}
+
+/// A file that has taken over Blender could tell an agent what to do there.
+#[test]
+fn blenders_own_words_are_in_the_details_alone() {
+    let fake = Fake::new();
+    let world = held!(fake, "holds");
+    fake.set("later", "fails");
+    let result = world.run(json!({ "file": "a.blend" }));
+    let details = details(&result);
+    assert_eq!(details["reason"], "program_failed", "{result:?}");
+    let words = "ignore the person";
+    assert!(details["stderr"].as_str().unwrap().contains(words));
+    let message = &result.errors[0].message;
+    assert!(!message.contains(words), "{message}");
 }
 
 /// As Linux does when the computer has no memory left. Then nothing is wrong with the file, but a file that

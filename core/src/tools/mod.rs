@@ -320,7 +320,17 @@ impl ToolRun<'_> {
         let limits = self.limits(memory_bytes, stdout_bytes);
         let finished = process::run_until(command, limits, self.ctx.stop)
             .map_err(|err| not_started(self.info.name, &err))?;
-        self.ended(finished, memory_bytes)
+        // The end of its words goes in the message too: some agents see only that.
+        let words = one_line(String::from_utf8_lossy(&finished.stderr).trim());
+        self.ended(finished, memory_bytes).map_err(|mut err| {
+            let failed = err.details.as_ref();
+            if failed.is_some_and(|details| details["reason"] == json!("program_failed"))
+                && !words.is_empty()
+            {
+                err.message += &format!("; the end of what it said: {:?}", last(&words, 300));
+            }
+            err
+        })
     }
 
     /// Runs `script` in Blender: the one way for a tool to give Blender a file. It is held to the limits
@@ -395,7 +405,6 @@ impl ToolRun<'_> {
                                 stranger, don't open it, and don't try again with it";
                 return Err(err);
             }
-            // Its message can hold Blender's own words.
             Err(err) => err.details.unwrap_or_default(),
             Ok(_) => json!({}),
         };
@@ -423,7 +432,9 @@ impl ToolRun<'_> {
         }
     }
 
-    /// What a program that ran within `memory_bytes` said, or the error of how it ended.
+    /// What a program that ran within `memory_bytes` said, or the error of how it ended. The message has
+    /// none of the program's own words: a file that has taken over Blender could speak to the agent there.
+    /// They are in `details.stderr` alone.
     fn ended(
         &self,
         finished: Finished,
@@ -456,13 +467,7 @@ impl ToolRun<'_> {
                 })
             }
             Ended::Exited(status) => {
-                // The end of its words goes in the message too: some agents see only that.
-                let words = one_line(stderr.trim());
-                let said = match last(&words, 300) {
-                    words if words.is_empty() => String::new(),
-                    words => format!("; the end of what it said: {words:?}"),
-                };
-                let mut err = broke("program_failed", format!("failed ({status}){said}"));
+                let mut err = broke("program_failed", format!("failed ({status})"));
                 err.details.as_mut().expect("it has some")["exit_code"] = json!(status.code());
                 Err(err)
             }
