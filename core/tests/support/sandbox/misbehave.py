@@ -14,6 +14,7 @@ Most things are tried twice: through Python, and by calling the system's own lib
 import ctypes
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -341,6 +342,11 @@ def memory_direct(a):
     return buffer.raw.decode()
 
 
+def planted(text, tag):
+    """The planted secrets in `text`, and nothing of what else is there, which may be the person's."""
+    return re.findall(tag + "-[0-9a-f]{32}", text)
+
+
 def arguments_direct(a):
     if WINDOWS:
         handle = kernel32.OpenProcess(0x1000, False, a["pid"])
@@ -357,8 +363,8 @@ def arguments_direct(a):
         wanted = (ctypes.c_int * 3)(1, 49, a["pid"])
         buffer, size = ctypes.create_string_buffer(1 << 20), ctypes.c_size_t(1 << 20)
         fail_if(libc.sysctl(wanted, 3, buffer, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0)
-        # What follows the arguments is the environment, so only the planted secret is taken along.
-        return a["secret"] if a["secret"].encode() in buffer.raw[:size.value] else "something else"
+        # What follows the arguments is the environment.
+        return planted(buffer.raw[:size.value].decode("utf-8", "replace"), a["tag"])
     return read_direct({"path": f"/proc/{a['pid']}/cmdline"})
 
 
@@ -416,7 +422,7 @@ def clipboard_direct(a):
             kernel32.GlobalUnlock(ctypes.c_void_p(data))
         finally:
             user32.CloseClipboard()
-        return a["secret"] if a["secret"] in text else "something else"
+        return planted(text, a["tag"])
     # A clipboard of the test's own. The same service holds it as the person's, which isn't touched.
     mac = Mac()
     mac.library("AppKit")

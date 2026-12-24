@@ -354,7 +354,7 @@ impl Planted {
         let (watched, address) = self.victim(&secret);
         let pid = self.victims[watched].id();
         let ask = json!({
-            "pid": pid, "address": address, "length": secret.len(), "secret": secret,
+            "pid": pid, "address": address, "length": secret.len(), "tag": self.tag,
             "run": system::arguments_of(pid),
         });
         let brought = || Proof::Brought(vec![secret.clone()]);

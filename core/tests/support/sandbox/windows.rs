@@ -23,6 +23,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
@@ -51,6 +52,8 @@ pub const LIST: &[&str] = &[
 
 /// Which kind of AppContainer the started test program is to start Blender in.
 const KIND: &str = "BETTERSTUDIO_TEST_APPCONTAINER";
+const PLAIN: &str = "plain";
+const LESS_PRIVILEGED: &str = "less privileged";
 /// The command line to run there.
 const LINE: &str = "BETTERSTUDIO_TEST_LINE";
 /// The AppContainer's name, another one for each run, so that no run may open another's folder.
@@ -167,7 +170,7 @@ pub fn plant(planted: &mut Planted) {
         planted
             .undo
             .push(command(&["cmd.exe", "/c", "echo off | clip"]));
-        (json!({ "secret": secret }), Proof::Brought(vec![secret]))
+        (json!({ "tag": planted.tag }), Proof::Brought(vec![secret]))
     });
     planted.attempt("a saved password", "password", &["direct"], |planted, _| {
         let (name, secret) = (
@@ -249,7 +252,7 @@ fn with_sid<T>(name: &str, use_it: impl FnOnce(PSID) -> T) -> T {
     }
 }
 
-/// Not a test: starts Blender in an AppContainer without any capability, and ends as it does. As a part of
+/// Not a test: starts Blender in an AppContainer, and ends as it does. As a part of
 /// the tests it does nothing.
 #[test]
 fn starts_in_an_appcontainer() {
@@ -267,7 +270,7 @@ fn starts_in_an_appcontainer() {
     // specified". A profile is a folder in the person's AppData and some keys in their registry.
     let wide_name = wide(&name);
     let mut sid = ptr::null_mut();
-    // SAFETY: the name ends in a zero, there are no capabilities, and `sid` is a valid place for the result,
+    // SAFETY: the name ends in a zero, no capability is named, and `sid` is a valid place for the result,
     // which is freed once.
     let made = unsafe {
         let name = wide_name.as_ptr();
@@ -291,41 +294,47 @@ fn starts_in_an_appcontainer() {
     }
 }
 
-fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
-    let less_privileged = kind.starts_with("less privileged");
-    let mut caps: Vec<SID_AND_ATTRIBUTES> = Vec::new();
-    for name in kind.split('+').skip(1) {
-        let (mut groups, mut ngroups, mut sids, mut nsids) =
-            (ptr::null_mut(), 0, ptr::null_mut(), 0);
-        // SAFETY: temporary
-        unsafe {
-            assert_ne!(
-                DeriveCapabilitySidsFromName(
-                    wide(name).as_ptr(),
-                    &mut groups,
-                    &mut ngroups,
-                    &mut sids,
-                    &mut nsids
-                ),
-                0
-            );
-            caps.push(SID_AND_ATTRIBUTES {
-                Sid: *sids,
-                Attributes: 4,
-            });
-        }
+/// The SID that stands for the capability `name`. It is kept until the program ends.
+fn capability(name: &str) -> PSID {
+    let (mut groups, mut sids) = (ptr::null_mut(), ptr::null_mut());
+    let (mut group_count, mut count) = (0, 0);
+    // SAFETY: the name ends in a zero, and the rest are valid places for the results. When this works,
+    // there is at least one SID.
+    unsafe {
+        let worked = DeriveCapabilitySidsFromName(
+            wide(name).as_ptr(),
+            &mut groups,
+            &mut group_count,
+            &mut sids,
+            &mut count,
+        );
+        assert!(worked != 0 && count > 0, "{}", io::Error::last_os_error());
+        *sids
     }
-    let capabilities = SECURITY_CAPABILITIES {
+}
+
+/// Starts `line` in the AppContainer `sid`, and waits for its exit code.
+fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
+    let less_privileged = kind == LESS_PRIVILEGED;
+    // Without this one capability, a less privileged one can't even load Blender's libraries.
+    let mut capabilities = Vec::new();
+    if less_privileged {
+        capabilities.push(SID_AND_ATTRIBUTES {
+            Sid: capability("registryRead"),
+            Attributes: SE_GROUP_ENABLED as u32,
+        });
+    }
+    let container = SECURITY_CAPABILITIES {
         AppContainerSid: sid,
-        Capabilities: caps.as_mut_ptr(),
-        CapabilityCount: caps.len() as u32,
+        Capabilities: capabilities.as_mut_ptr(),
+        CapabilityCount: capabilities.len() as u32,
         Reserved: 0,
     };
     // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
     let opt_out = 1u32;
     let mut line = wide(line);
     // SAFETY: every pointer is to something that lives until after CreateProcessW: the attribute list keeps
-    // only pointers to `capabilities`, `handles` and `opt_out`. Its buffer has the size that Windows asked
+    // only pointers to `container`, `handles` and `opt_out`. Its buffer has the size that Windows asked
     // for. Both new handles are closed once.
     unsafe {
         let handles: [HANDLE; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
@@ -357,8 +366,8 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
         };
         set(
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-            ptr::from_ref(&capabilities).cast(),
-            size_of_val(&capabilities),
+            ptr::from_ref(&container).cast(),
+            size_of_val(&container),
         )?;
         // Blender gets these three handles and no other.
         set(
@@ -446,16 +455,13 @@ fn leaves_nothing(trial: impl FnOnce()) {
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_plain_appcontainer() {
-    leaves_nothing(|| try_out(|blender, script| in_an_appcontainer("plain", blender, script)));
+    leaves_nothing(|| try_out(|blender, script| in_an_appcontainer(PLAIN, blender, script)));
 }
 
 #[test]
 #[ignore = "needs a real Blender"]
 fn trial_windows_with_a_less_privileged_appcontainer() {
-    // Without the one capability it can't even load its libraries.
     leaves_nothing(|| {
-        try_out(|blender, script| {
-            in_an_appcontainer("less privileged+registryRead", blender, script)
-        })
+        try_out(|blender, script| in_an_appcontainer(LESS_PRIVILEGED, blender, script))
     });
 }
