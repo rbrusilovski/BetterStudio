@@ -92,6 +92,16 @@ jobs:
           done <<< "$BLENDERS"
           cat blenders
 
+      - name: TEMPORARY which Mac
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          sw_vers
+          while read -r program; do
+            echo "=== $program"
+            python3 core/tests/support/sandbox/temporary_which_mac.py "$program" < /dev/null
+          done < "$RUNNER_TEMP/blenders"
+
       - name: Build the tests
         run: cargo test -p betterstudio-core --test mesh_inspect --test blender_sandbox --locked --no-run
 
