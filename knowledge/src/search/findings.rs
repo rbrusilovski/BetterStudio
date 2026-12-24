@@ -134,3 +134,30 @@ impl Findings {
         found.expect("`parse` checked that it is there")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use betterstudio_roblox_answers::source::page;
+
+    use super::*;
+    use crate::sources::Sources;
+
+    /// Otherwise an answer that is right and gives only that link would count as wrong.
+    #[test]
+    fn the_scorer_takes_the_source_of_every_finding_and_disagreement() {
+        let ours = Findings::ours();
+        let mut links: Vec<String> = ours.findings.iter().map(|of| of.shown().evidence).collect();
+        let sources = Sources::pinned();
+        for side in ours.disagreements.iter().flat_map(|of| &of.positions) {
+            // The others are findings, which are all there already.
+            if let Position::Theirs(theirs) = side {
+                let (repo, path) = theirs.page.split_once(':').unwrap();
+                let repo = sources.repositories.iter().find(|of| of.id == repo);
+                links.push(repo.unwrap().link(path));
+            }
+        }
+        assert!(links.len() > 40, "{}", links.len());
+        links.retain(|link| page(link).is_none());
+        assert_eq!(links, Vec::<String>::new());
+    }
+}

@@ -429,6 +429,14 @@ impl RunFolder {
         let pages_text = pages.map(read_text).transpose()?;
         let pages = pages_text.as_deref().map(Pages::read).transpose()?;
         if let Some(pages) = &pages {
+            let missing = pages.missing();
+            if !set.set.practice && !missing.is_empty() {
+                return Err(format!(
+                    "the list of pages has nothing from {}: make it again as the README says, or \
+                     right answers that link there would count as wrong",
+                    missing.join(", ")
+                ));
+            }
             let unreal: Vec<_> = set
                 .set
                 .questions

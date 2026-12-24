@@ -131,9 +131,7 @@ fn accepted(repository: &str, path: &str) -> Option<String> {
         }
         "luau-lang/site" => false,
         // Of the plans, only what was measured.
-        "rbrusilovski/betterstudio" => {
-            path.starts_with("roadmap/") && !slashed.contains("/evidence/")
-        }
+        "rbrusilovski/betterstudio" => path.starts_with("roadmap/") && !path.contains("/evidence/"),
         // The skill repositories: only files inside a named folder, and no tests.
         _ => !path.contains('/') || ["/tests/", "/evals/"].iter().any(|t| slashed.contains(t)),
     };
@@ -168,6 +166,22 @@ impl Pages {
             return Err("the list of pages names no page in an accepted source".to_owned());
         }
         Ok(Self(pages))
+    }
+
+    /// The folders of the accepted repositories that nothing on the list is in. An answer that
+    /// links to one of them would count as one with an invented link.
+    pub fn missing(&self) -> Vec<String> {
+        let has = |(repository, folder, has_website): &(&str, &str, bool)| {
+            let start = match has_website {
+                true => format!("{repository}:"),
+                false => format!("{repository}:{folder}"),
+            };
+            self.0.iter().any(|page| page.starts_with(&start))
+        };
+        let missing = PLACES.iter().filter(|place| !has(place));
+        missing
+            .map(|(repository, folder, _)| format!("{repository}/{folder}"))
+            .collect()
     }
 
     /// The page a link names, if it is on the list.
@@ -260,6 +274,7 @@ mod tests {
             "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/ROADMAP.md",
             "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/plans/a/PLAN.md",
             "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/evidence/a.md",
+            "https://github.com/rbrusilovski/BetterStudio/blob/main/roadmap/plans/a/evidence.md",
             "https://create.roblox.com/docs/assets/a.py",
             "https://evil.example/https://create.roblox.com/docs/studio/mcp",
         ] {
@@ -290,5 +305,8 @@ mod tests {
             assert_eq!(pages.real(invented), None, "{invented}");
         }
         assert!(Pages::read("# nothing\n").is_err());
+        let missing = pages.missing();
+        assert_eq!(missing.len(), 8, "{missing:?}");
+        assert!(missing.contains(&"rbrusilovski/betterstudio/roadmap/plans/".to_owned()));
     }
 }

@@ -173,11 +173,26 @@ impl Model for StandIn {
     }
 }
 
+/// A page in each of the other accepted folders.
+const OTHER_PAGES: [&str; 8] = [
+    "luau-lang/site/blob/master/src/content/docs/a.md",
+    "Roblox/roblox-studio-agent-plugin/blob/main/skills/a/SKILL.md",
+    "nonlooped/roblox-suite/blob/main/roblox-a/SKILL.md",
+    "TabooHarmony/roblox-brain/blob/main/skills/a/SKILL.md",
+    "RobLe3/cc-blender-skill/blob/main/plugin/skills/a/SKILL.md",
+    "RobLe3/cc-blender-skill/blob/main/knowledge/a.md",
+    "rbrusilovski/BetterStudio/blob/main/docs/a.md",
+    "rbrusilovski/BetterStudio/blob/main/roadmap/plans/a/evidence/b.md",
+];
+
 /// A list of the real pages, beside the set.
 fn pages(folder: &Path) -> PathBuf {
     let path = folder.join("pages.txt");
     let page = "https://github.com/Roblox/creator-docs/blob/main/content/en-us/";
-    let text = format!("{page}reference/engine/classes/Workspace.yaml\n{page}studio/mcp.md\n");
+    let mut text = format!("{page}reference/engine/classes/Workspace.yaml\n{page}studio/mcp.md\n");
+    for other in OTHER_PAGES {
+        text.push_str(&format!("https://github.com/{other}\n"));
+    }
     std::fs::write(&path, text).unwrap();
     path
 }
@@ -378,6 +393,33 @@ fn full_folder(dir: &Path, runs: u32) -> RunFolder {
 }
 
 /// Without the list, an invented link looks like a real one, so nothing passes.
+/// Found out before a call is paid for: with such a list, right answers would fail the run.
+#[test]
+fn a_list_without_one_of_the_repositories_starts_no_scored_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = pages(dir.path());
+    let whole = std::fs::read_to_string(&list).unwrap();
+    let start = |out: &str, practice| {
+        let set = dir.path().join("set.json");
+        std::fs::write(&set, full_set(practice)).unwrap();
+        let out = dir.path().join(out);
+        RunFolder::start(&out, &set, Some(&list), settings(), 1, None).err()
+    };
+    for (at, other) in OTHER_PAGES.iter().enumerate() {
+        let short: Vec<&str> = whole
+            .lines()
+            .filter(|line| !line.ends_with(other))
+            .collect();
+        std::fs::write(&list, short.join("\n")).unwrap();
+        let error = start("refused", false).unwrap();
+        assert!(error.contains("has nothing from"), "{other}: {error}");
+        assert!(!dir.path().join("refused").exists(), "{other}");
+        assert_eq!(start(&format!("practice-{at}"), true), None, "{other}");
+    }
+    std::fs::write(&list, whole).unwrap();
+    assert_eq!(start("whole", false), None);
+}
+
 #[test]
 fn without_a_list_of_pages_there_is_no_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -392,8 +434,9 @@ fn without_a_list_of_pages_there_is_no_pass() {
         other => panic!("{other:?}"),
     }
     // A set that names a page that isn't on the list is refused too.
-    let list = dir.path().join("few.txt");
-    std::fs::write(&list, "https://create.roblox.com/docs/studio/mcp").unwrap();
+    let list = pages(dir.path());
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, text.split_once('\n').unwrap().1).unwrap();
     let out = dir.path().join("other");
     let refused = RunFolder::start(&out, &set, Some(&list), settings(), 3, None).unwrap_err();
     assert!(refused.contains("q001") && !refused.contains("q100"));
