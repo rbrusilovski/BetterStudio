@@ -213,16 +213,13 @@ fn tools_are_listed_and_described_on_both_sides() {
             Some(true)
         );
         let description = tool.description.as_ref().unwrap();
-        for said in [
-            "test.tool (version 7)",
-            "stubborn_program",
-            "saved_answers",
-            "at most 3 s",
-        ] {
-            assert!(description.contains(said), "{said}: {description}");
-        }
+        assert!(description.contains("test.tool"), "{description}");
         let one = json!({ "operation": "test.tool" });
         let result = mcp.call("describe_operation", one).await;
+        let whole = support::text(&result);
+        for said in ["test.tool v7", "stubborn_program", "saved_answers", "3 s"] {
+            assert!(whole.contains(said), "{said}: {whole}");
+        }
         assert_eq!(structured(&result), described);
         mcp.close().await;
     });
@@ -640,8 +637,8 @@ fn the_shipped_tools_are_on_both_sides() {
         let listed = mcp.tools().await;
         let tools = listed.iter().find(|t| t.name == "tools").expect("tools");
         let said = tools.description.as_ref().unwrap();
-        assert!(said.contains("mesh.inspect (version 1)"), "{said}");
-        assert!(said.contains("studio.capture (version 1)"), "{said}");
+        assert!(said.contains("mesh.inspect (needs Blender): "), "{said}");
+        assert!(said.contains("studio.capture (needs Studio): "), "{said}");
         mcp.close().await;
     });
 }
