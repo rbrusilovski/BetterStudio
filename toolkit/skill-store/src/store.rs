@@ -1,6 +1,7 @@
 //! A project's skills: looking at them, using them and changing which ones there are.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use betterstudio_protocol::{ErrorCode, OperationError};
@@ -598,14 +599,17 @@ impl<'a> Store<'a> {
         Ok((Some(bytes), lock))
     }
 
-    /// At most one byte more than a lock file may have, which is then refused.
-    fn lock_bytes(&self) -> Result<Option<Vec<u8>>, OperationError> {
+    /// The lock file's bytes, if it is there, or `Some(None)` if they are too many.
+    fn read_lock(&self) -> io::Result<Option<Option<Vec<u8>>>> {
         let path = self.project.join(LOCK_FILE);
-        let read = files::is_there(&path).and_then(|there| match there {
+        match files::is_there(&path)? {
             true => read_at_most(&path, MOST_LOCK_BYTES).map(Some),
             false => Ok(None),
-        });
-        match read {
+        }
+    }
+
+    fn lock_bytes(&self) -> Result<Option<Vec<u8>>, OperationError> {
+        match self.read_lock() {
             Ok(Some(None)) => Err(refused(
                 "broken",
                 format!("{LOCK_FILE} is over {MOST_LOCK_BYTES} bytes, the most it may have"),
@@ -637,11 +641,11 @@ impl<'a> Store<'a> {
         let new = files::Unfinished::new(self.copies.new_name());
         let what = format!("{LOCK_FILE} couldn't be written, so nothing changed");
         files::write_new(new.path(), &text).map_err(|err| failed(&what, &err))?;
-        let same = || Ok::<_, OperationError>(self.lock_bytes()?.as_deref() == before);
-        let replaced = same()?
-            && new
-                .finish_if(&self.project.join(LOCK_FILE), || same().ok())
-                .map_err(|err| failed(&what, &err))?;
+        let expected = before.map(|bytes| Some(bytes.to_vec()));
+        let same = || Ok(self.read_lock()? == expected);
+        let replaced = new
+            .finish_if(&self.project.join(LOCK_FILE), same)
+            .map_err(|err| failed(&what, &err))?;
         if !replaced {
             return Err(OperationError {
                 retriable: true,

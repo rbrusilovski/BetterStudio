@@ -20,14 +20,14 @@ use betterstudio_protocol::{
 };
 use serde_json::{Value, json};
 
-use crate::support::{LogDir, STUDIO, world_config};
+use crate::support::{LogDir, STUDIO, cut_off_config, world_config};
 
 const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
 const LUAU_WRITE: &str = "luau set_properties";
 
 fn adapter(scenario: &str, log: &LogDir) -> StudioAdapter {
-    let mut config = world_config(scenario, log, Duration::from_secs(5));
+    let mut config = cut_off_config(scenario, log);
     config.second_readback_after = Duration::from_millis(100);
     config.settle_after = Duration::from_millis(300);
     config.recovery_budget = Duration::from_secs(10);

@@ -584,3 +584,20 @@ fn a_file_that_another_program_holds_is_waited_for_or_named() {
     drop(held);
     world.open("alpha").unwrap();
 }
+
+/// A program may have the lock file open for writing all the time, and still let others replace it.
+/// Then we can't keep it from writing, and the last attempt goes without. So it does on a disk that
+/// replaces no file we hold.
+#[cfg(windows)]
+#[test]
+fn a_lock_file_that_we_cant_hold_is_still_replaced() {
+    let world = world(&[&make("alpha", "1.0.0"), &make("beta", "1.0.0")]);
+    world.install("alpha").unwrap();
+    // It shares everything, as Rust does unless told otherwise.
+    let held = fs::File::options().write(true).open(world.lock_path());
+    let held = held.unwrap();
+    world.install("beta").unwrap();
+    drop(held);
+    assert_eq!(world.lock().skills.len(), 2);
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+}

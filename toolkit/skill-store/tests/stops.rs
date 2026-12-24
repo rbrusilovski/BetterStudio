@@ -3,8 +3,10 @@
 
 mod support;
 
+use std::cell::Cell;
 use std::path::Path;
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::Barrier;
 
 use betterstudio_skill_store::test_steps::{self, Then};
@@ -196,17 +198,19 @@ fn installs_in_two_projects_at_the_same_time_all_count() {
     });
 }
 
-/// Git, or a person, changes the lock file at each step of installing a skill. Theirs is never
-/// lost, but for one moment: between the last look at the file and its replacement, which no system
-/// can do in one step. That is the last step here.
+/// Another program writes the lock file at each step of installing a skill. Theirs is never lost,
+/// but for one moment: between the last look at the file and its replacement, which is the last step
+/// here. Windows can keep the other program from writing just then, and it is told so.
 #[test]
 fn a_lock_file_that_changes_meanwhile_is_left_alone() {
-    let (mut steps, mut refused, mut lost) = (0, 0, 0);
+    let (mut steps, mut refused, mut kept_out, mut lost) = (0, 0, 0, 0);
     loop {
         let world = before("install");
         let theirs = world.lock_text().unwrap().replace("betterstudio", "folder");
         let (path, text) = (world.lock_path(), theirs.clone());
-        let change = move || std::fs::write(path, text).unwrap();
+        let written = Rc::new(Cell::new(None));
+        let result = Rc::clone(&written);
+        let change = move || result.set(Some(std::fs::write(path, text).is_ok()));
         test_steps::at(steps, Then::Do(Box::new(change)));
         let done = world.install("beta");
         if test_steps::clear() {
@@ -218,8 +222,10 @@ fn a_lock_file_that_changes_meanwhile_is_left_alone() {
                 assert_eq!(reason(&err), "lock_changed");
                 assert!(err.retriable && err.message.contains("Try again"));
                 assert_eq!((now, lost), (theirs, 0));
+                assert_eq!(written.get(), Some(true));
                 refused += 1;
             }
+            Ok(_) if written.get() == Some(false) => kept_out += 1,
             // It came before ours was read, so both are in.
             Ok(_) if now.contains("\"folder\"") => assert_eq!(refused, 0),
             Ok(_) => lost += 1,
@@ -227,7 +233,13 @@ fn a_lock_file_that_changes_meanwhile_is_left_alone() {
         steps += 1;
     }
     assert!(refused > 5);
-    assert_eq!(lost, 1);
+    if cfg!(windows) {
+        // A virus scanner can make us try again, which keeps the other program out once more.
+        assert_eq!(lost, 0);
+        assert!(kept_out >= 1);
+    } else {
+        assert_eq!((kept_out, lost), (0, 1));
+    }
 }
 
 /// A change that hangs doesn't hold up the others for ever.
