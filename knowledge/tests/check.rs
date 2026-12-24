@@ -568,6 +568,18 @@ properties:
       read: None
       write: PluginSecurity
     tags: []
+  - name: Shed.Bell
+    type: string
+    security:
+      read: PluginSecurity
+      write: PluginSecurity
+    tags: []
+  - name: Shed.Run
+    type: string
+    security:
+      read: PluginSecurity
+      write: PluginSecurity
+    tags: []
 ";
 
 const HUT: &str = "\
@@ -584,6 +596,11 @@ properties:
       write: None
     capabilities:
       - PluginOrOpenCloud
+    tags: []
+  - name: Hut.Bell
+    description: |
+      It can only be used on the client.
+    type: string
     tags: []
 ";
 
@@ -1869,10 +1886,51 @@ fn a_name_that_every_class_below_closes_says_so() {
         let says = found.says.contains("Only plugins may set");
         assert_eq!(says, kind != Some(ScriptKind::Plugin), "{found:?}");
     }
-    // One of them can be read by everybody.
-    let reads = "local thing: Thing = ... print(thing.Recipe)";
-    let found = shop.check(reads).findings.remove(0);
-    assert!(!found.says.contains("every script"), "{found:?}");
+    // One of them can be read by everybody, and one is only limited to a side.
+    for open in ["print(thing.Recipe)", "thing.Bell = 1"] {
+        let found = shop.check(&format!("local thing: Thing = ... {open}"));
+        let says = &found.findings[0].says;
+        assert!(!says.contains("every script"), "{says}");
+    }
+    // What is said of both is said once.
+    let both = "local thing: Thing = ... thing.Bell = thing.Bell";
+    let found = shop.check(both).findings;
+    assert_eq!((found.len(), found[0].times), (1, Some(2)), "{found:?}");
+    let both = "local v: Vault = ... v.Keeper = v.Keeper";
+    let found = shop.check(both).findings;
+    assert_eq!((found.len(), found[0].times), (1, Some(2)), "{found:?}");
+}
+
+/// A button can be called `Run`. Then reading it is right, whatever else has that name.
+#[test]
+fn a_child_with_a_closed_name_is_never_called_an_error() {
+    let shop = Shop::new();
+    let start = "local thing: Thing = ... ";
+    for kind in EVERY_KIND {
+        for reads in [
+            "thing.Run.Turned:Connect(print)",
+            "thing['Run'].Label = 1",
+            "thing.Holder.Run:Discard()",
+            "thing:FindFirstChild().Run.Label = 1",
+        ] {
+            let found = shop.check_as(kind, &format!("{start}{reads}")).findings;
+            let found = found.iter().find(|found| found.says.contains("Shed.Run"));
+            let found = found.expect(reads);
+            assert_eq!(found.reason, Reason::MaybeSubclass);
+            for wrong in ["error", "Only plugins", "only right"] {
+                assert!(!found.says.contains(wrong), "{kind:?} {found:?}");
+            }
+            let is_told = found
+                .says
+                .contains("child of the object can have this name");
+            assert_eq!(is_told, kind != Some(ScriptKind::Plugin), "{found:?}");
+        }
+        // No child can be called or set.
+        for uses in ["thing:Run()", "thing.Run()", "thing.Run = 1"] {
+            let found = shop.check_as(kind, &format!("{start}{uses}")).findings;
+            assert!(!found[0].says.contains("child"), "{found:?}");
+        }
+    }
 }
 
 /// Check 5: some names say `None` for their security, and a capability closes them.
@@ -1994,7 +2052,13 @@ fn a_side_that_only_the_text_names_is_unsure() {
     );
     let on_the_client = "only works on the client, and this script runs on the server.";
     assert!(found.says.contains(on_the_client), "{found:?}");
-    assert!(shop.check(knock).findings[0].says.contains("isn't known"));
+    assert!(
+        shop.check(knock).findings[0]
+            .says
+            .contains("Give its `kind`")
+    );
+    let module = shop.check_as(Some(ScriptKind::Module), knock).findings;
+    assert!(!module[0].says.contains("`kind`"), "{module:?}");
     let by_name = KnownKind::of_file(None, "Door.client.luau".as_ref());
     let checked = shop.reader.check(&shop.place, opened, by_name, 0).unwrap();
     let says = &checked.findings[0].says;

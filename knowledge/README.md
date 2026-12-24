@@ -101,7 +101,7 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 | `outdated` | `deprecated` | It has Roblox's `Deprecated` tag. A message alone doesn't count. Roblox's own message, when there is one, is in `roblox_says`. |
 | `unsure` | `unknown_type` | The text doesn't say what this is a member of. |
 | | `maybe_child` | No member has this name, but a child of the object can have it. |
-| | `maybe_subclass` | Classes below this one have it, and the object can be one of those. When none of them has it for every script, `says` tells that too. |
+| | `maybe_subclass` | Classes below this one have it, and the object can be one of those. When none of them has it for every script, `says` tells that too. Where the script only reads it, it can also be a child with that name, and `says` tells that. |
 | | `built_name` | The name is put together while the script runs. |
 | | `maybe_wrong_sign` | A method called with `.`, and its first argument may or may not be what it is called on. |
 | | `type_or_value` | The reference has it on a datatype's values and the script asks the datatype itself, such as `Datatype.Property`, or the other way round. |

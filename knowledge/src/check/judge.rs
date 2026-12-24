@@ -174,12 +174,16 @@ pub(super) enum About {
     Entry(At),
     /// Using or setting something in the reference, which this kind of script may not.
     Use { of: At, sets: bool },
-    /// A name that only classes below this one have.
-    Below {
+    /// A name that only classes below this one have, and none of them for every script.
+    ClosedBelow {
         class: At,
         /// How to ask the lookup for it.
         asked: String,
+        /// The one of them with the least against it.
+        of: At,
         sets: bool,
+        /// Whether it can just as well be a child with that name.
+        maybe_child: bool,
     },
     /// Something the reference can't settle about this member of a type.
     Type {
@@ -1029,6 +1033,23 @@ impl<'a> Judge<'a> {
         Ok(reason)
     }
 
+    /// The one of `all` with the least against it, when none of them is for every script.
+    fn closed_on_all(&mut self, all: &[At], sets: bool) -> Result<Option<At>> {
+        if !self.reports {
+            return Ok(None);
+        }
+        let mut least: Option<(At, Verdict)> = None;
+        for at in all {
+            let Some(reason) = self.against(*at, sets)?.filter(|reason| reason.closes()) else {
+                return Ok(None);
+            };
+            if least.is_none_or(|(_, verdict)| verdict < reason.verdict()) {
+                least = Some((*at, reason.verdict()));
+            }
+        }
+        Ok(least.map(|(at, _)| at))
+    }
+
     fn is_missing(
         &mut self,
         id: NodeId,
@@ -1415,27 +1436,41 @@ impl<'a> Judge<'a> {
             let owner = self.names.get(*at).owner;
             owner != *at && self.above(owner).contains(&class)
         };
-        if !exact && self.names.called(name).iter().any(below) {
-            let sets = usage == Use::Set;
-            let about = About::Below { class, asked, sets };
-            self.report(id, Reason::MaybeSubclass, about, at_text);
-            return Ok(Ty::Unknown);
-        }
+        let mut all_below = match exact {
+            true => Vec::new(),
+            false => self.names.called(name),
+        };
+        all_below.retain(below);
         // An object can have a child with any name, and that is what the name gives then.
         // Everything from the class with this method on can be one.
         let has_children = |at: &At| self.names.has(*at, "FindFirstChild");
         let above = self.above(class);
         let mut line = std::iter::once(class).chain(above.iter().copied());
-        let child = line.rfind(has_children).or_else(|| {
+        let mut child = line.rfind(has_children).or_else(|| {
             // This class has none, but one below it can.
             let owners = self.names.called("FindFirstChild").into_iter();
             let mut owners = owners.map(|at| self.names.get(at).owner);
             owners.find(|at| !exact && self.above(*at).contains(&class))
         });
-        if sign == '.'
-            && usage == Use::Read
-            && let Some(child) = child
-        {
+        // But no child can be set or called.
+        child = child.filter(|_| sign == '.' && usage == Use::Read);
+        if !all_below.is_empty() {
+            let sets = usage == Use::Set;
+            let on = Some(class);
+            let about = match self.closed_on_all(&all_below, sets)? {
+                Some(of) => About::ClosedBelow {
+                    class,
+                    asked,
+                    of,
+                    sets,
+                    maybe_child: child.is_some(),
+                },
+                None => About::Missing { on, asked },
+            };
+            self.report(id, Reason::MaybeSubclass, about, at_text);
+            return Ok(Ty::Unknown);
+        }
+        if let Some(child) = child {
             let on = Some(class);
             self.report(
                 id,

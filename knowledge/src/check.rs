@@ -278,6 +278,14 @@ impl Reason {
         )
     }
 
+    /// Whether it says that a name isn't for this script, or maybe not.
+    fn closes(self) -> bool {
+        matches!(
+            self,
+            Self::PluginOnly | Self::NotForScripts | Self::MaybeNotAllowed
+        )
+    }
+
     fn is_unsure(self) -> bool {
         self.verdict() == Verdict::Unsure
     }
@@ -436,7 +444,12 @@ impl Reference {
                 About::Itself => ends(&text[found.written.clone()]),
                 _ => ("", "", 0),
             };
-            let key = (found.reason, found.about.clone(), itself);
+            let mut about = found.about.clone();
+            // The same is said of setting it.
+            if let (Reason::MaybeWrongSide, About::Use { sets, .. }) = (found.reason, &mut about) {
+                *sets = false;
+            }
+            let key = (found.reason, about, itself);
             let group = *known.entry(key).or_insert_with(|| {
                 groups.push(Group {
                     first: found,
@@ -663,48 +676,34 @@ impl Reference {
                 });
                 self.tell_missing(found.reason, *on, asked, &mut told);
             }
-            About::Below { class, asked, sets } => {
+            About::ClosedBelow {
+                class,
+                asked,
+                of,
+                sets,
+                maybe_child,
+            } => {
                 told.link = Some(self.link(*class)?);
                 self.tell_missing(found.reason, Some(*class), asked, &mut told);
-                if let Some((at, against)) = self.closed_below(asked, *sets, kind)? {
-                    let says = says_not_allowed(&names.ask(at), *sets, kind, &against);
-                    told.says.push_str(" None of them is for every script. ");
-                    told.says.push_str(&says);
-                }
+                let ask = names.ask(*of);
+                let against = access::against(&self.snapshot, names, *of, *sets, kind)?;
+                let Some(against) = against else {
+                    return Err(damaged("an entry changed while it was read"));
+                };
+                told.says.push_str(&match maybe_child {
+                    true => format!(
+                        " A child of the object can have this name too, and then this is right. \
+                         Otherwise not every script may use `{ask}`: {}.",
+                        because(&against.mark)
+                    ),
+                    false => format!(
+                        " None of them is for every script. {}",
+                        says_not_allowed(&ask, *sets, kind, &against)
+                    ),
+                });
             }
         }
         Ok(told)
-    }
-
-    /// What stands against a name that only classes below another have, when something does on each
-    /// of them: on the one with the least against it.
-    fn closed_below(
-        &self,
-        asked: &str,
-        sets: bool,
-        script: KnownKind,
-    ) -> Result<Option<(At, Against)>> {
-        let mut least: Option<(At, Against)> = None;
-        for at in self.names.resolve(asked).on_subclasses {
-            let against = access::against(&self.snapshot, &self.names, at, sets, script)?;
-            let is_closed = |against: &Against| {
-                let closes = [
-                    Reason::PluginOnly,
-                    Reason::NotForScripts,
-                    Reason::MaybeNotAllowed,
-                ];
-                closes.contains(&against.reason)
-            };
-            let Some(against) = against.filter(is_closed) else {
-                return Ok(None);
-            };
-            if (least.as_ref())
-                .is_none_or(|(_, one)| one.reason.verdict() < against.reason.verdict())
-            {
-                least = Some((at, against));
-            }
-        }
-        Ok(least)
     }
 
     /// About a name that is in the reference.
@@ -980,15 +979,23 @@ impl Reference {
     }
 }
 
+fn is_a_level(mark: &str) -> bool {
+    mark == access::NOT_SCRIPTABLE || mark.ends_with("Security")
+}
+
+/// Where the reference says that a name isn't for every script.
+fn because(mark: &str) -> String {
+    match is_a_level(mark) {
+        true => format!("Roblox's reference marks it `{mark}`"),
+        false => format!("by Roblox's reference it needs the capability `{mark}`"),
+    }
+}
+
 /// Says who may use or set `ask`, and what that means for this script.
 fn says_not_allowed(ask: &str, sets: bool, script: KnownKind, against: &Against) -> String {
     let mark = &against.mark;
     let does = if sets { "set" } else { "use" };
-    let is_level = mark == access::NOT_SCRIPTABLE || mark.ends_with("Security");
-    let because = match is_level {
-        true => format!("Roblox's reference marks it `{mark}`"),
-        false => format!("by Roblox's reference it needs the capability `{mark}`"),
-    };
+    let because = because(mark);
     let is_for_plugins = [access::PLUGIN_CAPABILITY, "PluginSecurity"].contains(&mark.as_str());
     match against.reason {
         Reason::PluginOnly => format!(
@@ -1028,12 +1035,12 @@ fn says_not_allowed(ask: &str, sets: bool, script: KnownKind, against: &Against)
                 }
                 (None, None) => {
                     "It isn't known whether this script is part of one. Give its `kind` to settle \
-                     that."
+                     that: `plugin`, `server` or `client`."
                 }
             };
             format!("Only plugins may {does} `{ask}`: {because}. {what_then}")
         }
-        _ if is_level => format!(
+        _ if is_a_level(mark) => format!(
             "A game's scripts may not {does} `{ask}`: {because}. It isn't known whether a plugin's \
              may."
         ),
