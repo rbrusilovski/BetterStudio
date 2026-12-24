@@ -267,7 +267,8 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     map_scripts(&mut env, folder, holder.path());
     let skills = skills_of_our_own(&mut env);
     a_later_version(&skills, "full-fixture", "1.4.0", "1.5.0");
-    let knowledge = Place::at(env.base().join("knowledge")).unwrap();
+    let outside = folder_outside_home();
+    let knowledge = Place::at(outside.path().join("knowledge")).unwrap();
     env.set("BETTERSTUDIO_KNOWLEDGE_DIR", knowledge.root());
     let daemon = Foreground::start(&env);
     let ops = operations(&env);

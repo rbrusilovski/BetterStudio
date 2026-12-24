@@ -1,6 +1,8 @@
 //! `betterstudio knowledge` with the snapshot in its usual folder, inside a home folder where
 //! BetterStudio also keeps what the person approved.
 
+mod support;
+
 use std::fs;
 use std::process::Command;
 
@@ -9,7 +11,7 @@ use betterstudio_knowledge::testing::World;
 
 #[test]
 fn the_usual_folder_works_after_an_approval_but_not_in_a_project() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = support::folder_outside_home();
     let home = dir.path().join("me");
     let (local, usual) = if cfg!(windows) {
         ("AppData/Local", "BetterStudio/knowledge")
@@ -22,14 +24,20 @@ fn the_usual_folder_works_after_an_approval_but_not_in_a_project() {
     World::as_pinned()
         .fetch(&Place::at(local.join(usual)).unwrap())
         .unwrap();
+    // Each system's own name for the home folder. On Windows `HOME` means nothing.
+    let (name, other) = if cfg!(windows) {
+        ("USERPROFILE", "HOME")
+    } else {
+        ("HOME", "USERPROFILE")
+    };
     let status = || {
         Command::new(env!("CARGO_BIN_EXE_betterstudio"))
             .args(["knowledge", "status"])
             .current_dir(dir.path())
             .env_remove("BETTERSTUDIO_KNOWLEDGE_DIR")
             .env_remove("XDG_DATA_HOME")
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
+            .env(name, &home)
+            .env_remove(other)
             .env("LOCALAPPDATA", &local)
             .output()
             .unwrap()

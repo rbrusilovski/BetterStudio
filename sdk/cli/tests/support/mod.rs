@@ -1071,6 +1071,17 @@ pub fn skills_of_our_own(env: &mut Env) -> TempDir {
     dir
 }
 
+/// A folder of the test's own that isn't in the person's home folder, for a knowledge snapshot that
+/// a program with a made-up home folder uses. On Windows the usual folder for temporary files is in
+/// the real home folder. To that program, approvals there look like a project's.
+pub fn folder_outside_home() -> TempDir {
+    #[cfg(windows)]
+    let parent = std::env::var_os("PUBLIC").expect("Windows sets PUBLIC");
+    #[cfg(unix)]
+    let parent = "/tmp";
+    tempfile::tempdir_in(parent).unwrap()
+}
+
 /// Adds a later version of one of [`skills_of_our_own`], before the daemon starts: the same package
 /// with another version number.
 pub fn a_later_version(skills: &TempDir, name: &str, old: &str, new: &str) {
