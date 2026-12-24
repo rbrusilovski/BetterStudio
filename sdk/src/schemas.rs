@@ -18,7 +18,7 @@ use betterstudio_protocol::{
 
 use crate::frontdoor::reports::{
     ConnectReport, DaemonReport, DoctorReport, ErrorReport, KnowledgeLeaksReport, KnowledgeReport,
-    SkillCheckReport, SyncMapReport,
+    SkillCheckReport, SkillsIndexReport, SyncMapReport,
 };
 
 /// File name suffix of every generated schema file.
@@ -135,6 +135,11 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "skill-check-report",
             schema: output_schema::<SkillCheckReport>(),
+        },
+        // What `betterstudio skills index --json` prints.
+        SchemaEntry {
+            name: "skills-index-report",
+            schema: output_schema::<SkillsIndexReport>(),
         },
         // The `details` of every `stale_revision` error (decision 0010 rules 1–5), written by
         // the daemon.

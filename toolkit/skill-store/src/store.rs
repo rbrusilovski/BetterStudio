@@ -10,7 +10,7 @@ use betterstudio_skill_package::{
     Finding, LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, OVERRIDES_FOLDER, Origin, Overrides,
     Package, Pin, Reason, SkillId, SkillVersion, read_at_most,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::approvals::Approvals;
 use crate::computer::{Computer, Offer, ToolChoice};
@@ -20,13 +20,14 @@ use crate::fit::{self, Fit, Member, OwnChanges, Set, names};
 use crate::problem::{failed, missing, of, problem, refused, with};
 use crate::shelf::Shelf;
 
-/// The `details.reason` of the one error after which the lock file may have changed.
+/// The `details.reason` of the one error after which the lock file may have changed, as
+/// [`Store::replace_file`] makes it.
 pub const UNCONFIRMED: &str = "lock_unconfirmed";
 
 /// The skills of one project, on this computer.
 #[derive(Debug)]
 pub struct Store<'a> {
-    project: PathBuf,
+    pub(crate) project: PathBuf,
     pub(crate) copies: Copies,
     pub(crate) shelf: &'a Shelf,
     pub(crate) approvals: Result<Approvals, OperationError>,
@@ -87,6 +88,8 @@ pub struct Skill {
 /// A skill to use, with every skill it requires.
 #[derive(Debug)]
 pub struct Opened {
+    /// The exact version of each, from the lock file.
+    pub pins: BTreeMap<SkillId, Pin>,
     /// The packages, as they were checked. Send these bytes, and don't read the files again.
     pub packages: BTreeMap<SkillId, Package>,
     /// The project's own changes to each of them that has some. Each fits the package here.
@@ -177,6 +180,18 @@ enum Source {
 /// Why a skill can't be read, and in which state that leaves it.
 pub(crate) struct Unusable(pub State, pub OperationError);
 
+/// Why this computer can't give a package.
+pub(crate) enum Lack {
+    /// BetterStudio doesn't come with it, and no person approved it here.
+    Untrusted,
+    /// It is trusted, and isn't here.
+    Gone,
+    /// It isn't what was installed. The error names the files.
+    Changed(OperationError),
+    /// The computer couldn't read it, or whether it is approved.
+    Unreadable(OperationError),
+}
+
 /// The longest file name that is repeated in a message.
 const MOST_NAME: usize = 60;
 
@@ -253,6 +268,7 @@ impl<'a> Store<'a> {
             return Err(OperationError { message, ..stop });
         }
         let mut opened = Opened {
+            pins: BTreeMap::new(),
             packages: BTreeMap::new(),
             changes: BTreeMap::new(),
             gaps: skill.gaps,
@@ -275,6 +291,7 @@ impl<'a> Store<'a> {
             opened
                 .changes
                 .extend(changes.map(|changes| (id.clone(), changes)));
+            opened.pins.insert(id.clone(), pin);
             opened.packages.insert(id, package);
         }
         Ok(opened)
@@ -697,13 +714,31 @@ impl<'a> Store<'a> {
         if dry_run {
             return Ok(text);
         }
+        self.replace_file(LOCK_FILE, "lock", before, &text)?;
+        Ok(text)
+    }
+
+    /// Replaces a file in the project's main folder in one step, or makes it, and reads it back. If
+    /// someone else changed it since `before` was read, nothing is done. `which` starts the reasons
+    /// of its errors.
+    pub(crate) fn replace_file(
+        &self,
+        name: &str,
+        which: &str,
+        before: Option<&[u8]>,
+        text: &[u8],
+    ) -> Result<(), OperationError> {
+        let path = self.project.join(name);
         // The slow part comes before the last look.
         let new = files::Unfinished::new(self.copies.new_name());
-        let what = format!("{LOCK_FILE} couldn't be written, so nothing changed");
-        files::write_new(new.path(), &text).map_err(|err| failed(&what, &err))?;
-        let finish = new
-            .finish_if(&self.project.join(LOCK_FILE), before, &text)
+        let what = format!("{name} couldn't be written, so nothing changed");
+        files::write_new(new.path(), text)
+            .and_then(|()| files::copy_mode(&path, new.path()))
             .map_err(|err| failed(&what, &err))?;
+        let finish = new
+            .finish_if(&path, before, text)
+            .map_err(|err| failed(&what, &err))?;
+        let unconfirmed = format!("{which}_unconfirmed");
         match finish {
             Finish::Done => {}
             Finish::Changed => {
@@ -711,10 +746,10 @@ impl<'a> Store<'a> {
                     retriable: true,
                     ..problem(
                         ErrorCode::Internal,
-                        "lock_changed",
+                        &format!("{which}_changed"),
                         format!(
-                            "{LOCK_FILE} was changed by something else in the meantime, so it was \
-                             left as it is. Try again"
+                            "{name} was changed by something else in the meantime, so it was left \
+                             as it is. Try again"
                         ),
                     )
                 });
@@ -722,10 +757,10 @@ impl<'a> Store<'a> {
             Finish::Unknown(theirs) => {
                 return Err(problem(
                     ErrorCode::Internal,
-                    UNCONFIRMED,
+                    &unconfirmed,
                     format!(
-                        "{LOCK_FILE} was changed by something else at the same moment, so what it \
-                         says now isn't known. Compare it with what the other program wrote and we \
+                        "{name} was changed by something else at the same moment, so what it says \
+                         now isn't known. Compare it with what the other program wrote and we \
                          couldn't leave there, which is kept in {}",
                         theirs
                             .strip_prefix(&self.project)
@@ -735,14 +770,14 @@ impl<'a> Store<'a> {
                 ));
             }
         }
-        match self.lock_bytes() {
-            Ok(Some(after)) if after == text => Ok(after),
+        match read_at_most(&path, text.len()) {
+            Ok(Some(after)) if after == text => Ok(()),
             _ => Err(problem(
                 ErrorCode::Internal,
-                UNCONFIRMED,
+                &unconfirmed,
                 format!(
-                    "{LOCK_FILE} was written, but something else changed it right after, so what \
-                     it says now isn't known. `betterstudio skills list` shows it"
+                    "{name} was written, but something else changed it right after, so what it \
+                     says now isn't known. Look at it before you change it again"
                 ),
             )),
         }
@@ -847,7 +882,26 @@ impl<'a> Store<'a> {
     }
 
     /// The package that `pin` names, if this computer has it, exactly, and it is trusted here. No
-    /// file of an untrusted one is opened. `command` is what a person runs to bring it back.
+    /// file of an untrusted one is opened.
+    pub(crate) fn find(&self, id: &SkillId, pin: &Pin) -> Result<Package, Lack> {
+        let shipped = self.shelf.exact(id, pin);
+        if shipped.is_none() {
+            let approvals = self.approvals.as_ref().map_err(Clone::clone);
+            let approved = approvals.and_then(|approvals| approvals.has(&pin.sha256));
+            if !approved.map_err(Lack::Unreadable)? {
+                return Err(Lack::Untrusted);
+            }
+        }
+        match self.copies.read(id, pin, shipped) {
+            Ok(package) => Ok(package),
+            Err(Bad::Gone) => shipped.cloned().ok_or(Lack::Gone),
+            Err(Bad::Changed(err)) => Err(Lack::Changed(err)),
+            Err(Bad::Unreadable(err)) => Err(Lack::Unreadable(err)),
+        }
+    }
+
+    /// The same for a skill of the project, with what to do if it can't be used. `command` is what a
+    /// person runs to bring it back.
     pub(crate) fn trusted(
         &self,
         id: &SkillId,
@@ -855,67 +909,49 @@ impl<'a> Store<'a> {
         command: &str,
     ) -> Result<Package, Unusable> {
         let which = format!("`{id}` {} with the checksum {}", pin.version, pin.sha256);
-        let give = |state, error| {
-            let more = json!({
-                "id": id.as_str(), "version": pin.version.to_string(), "sha256": pin.sha256,
-            });
-            Unusable(state, with(error, more))
-        };
         let folder = format!("in a terminal: {command}");
-        let shipped = self.shelf.exact(id, pin);
-        if shipped.is_none() {
-            let approvals = self.approvals.as_ref().map_err(Clone::clone);
-            let approved = approvals.and_then(|approvals| approvals.has(&pin.sha256));
-            if !approved.map_err(|err| give(State::Unreadable, err))? {
-                return Err(match pin.from {
-                    Origin::Betterstudio => give(
-                        State::NotHere,
-                        missing(
-                            "not_here",
-                            format!(
-                                "this BetterStudio doesn't have {which}: update BetterStudio. If \
-                                 the newest one doesn't have it either, {LOCK_FILE} is wrong"
-                            ),
-                        ),
-                    ),
-                    Origin::Folder => give(
-                        State::NeedsApproval,
-                        problem(
-                            ErrorCode::ApprovalRequired,
-                            "needs_approval",
-                            format!(
-                                "{which} is from a folder, and no person has approved it on this \
-                                 computer. Ask the person for its folder and to install it from \
-                                 there, {folder}"
-                            ),
-                        ),
-                    ),
-                });
-            }
-        }
-        let again = match shipped {
-            Some(_) => format!("`betterstudio skills install {id}` puts it back"),
-            None => format!("a person can put it back, {folder}"),
-        };
-        match self.copies.read(id, pin, shipped) {
-            Ok(package) => Ok(package),
-            Err(Bad::Gone) => shipped.cloned().ok_or_else(|| {
-                let text = format!(
-                    "{which} isn't on this computer: ask the person for its folder, and they can \
-                     install it {folder}"
-                );
-                give(State::NotHere, missing("not_here", text))
-            }),
-            Err(Bad::Changed(err)) => Err(give(
-                State::Changed,
-                OperationError {
-                    message: format!("{}\nNothing was repaired: {again}", err.message),
-                    ..err
-                },
-            )),
-            Err(Bad::Unreadable(err)) => Err(give(State::Unreadable, err)),
-        }
+        self.find(id, pin).map_err(|lack| {
+            let (state, error) = match lack {
+                Lack::Untrusted if pin.from == Origin::Betterstudio => {
+                    let text = format!(
+                        "this BetterStudio doesn't have {which}: update BetterStudio. If the newest \
+                         one doesn't have it either, {LOCK_FILE} is wrong"
+                    );
+                    (State::NotHere, missing("not_here", text))
+                }
+                Lack::Untrusted => {
+                    let text = format!(
+                        "{which} is from a folder, and no person has approved it on this computer. \
+                         Ask the person for its folder and to install it from there, {folder}"
+                    );
+                    let error = problem(ErrorCode::ApprovalRequired, "needs_approval", text);
+                    (State::NeedsApproval, error)
+                }
+                Lack::Gone => {
+                    let text = format!(
+                        "{which} isn't on this computer: ask the person for its folder, and they \
+                         can install it {folder}"
+                    );
+                    (State::NotHere, missing("not_here", text))
+                }
+                Lack::Changed(err) => {
+                    let again = match self.shelf.exact(id, pin) {
+                        Some(_) => format!("`betterstudio skills install {id}` puts it back"),
+                        None => format!("a person can put it back, {folder}"),
+                    };
+                    let message = format!("{}\nNothing was repaired: {again}", err.message);
+                    (State::Changed, OperationError { message, ..err })
+                }
+                Lack::Unreadable(err) => (State::Unreadable, err),
+            };
+            Unusable(state, with(error, about_pin(id, pin)))
+        })
     }
+}
+
+/// Which package an error is about, for programs.
+pub(crate) fn about_pin(id: &SkillId, pin: &Pin) -> Value {
+    json!({ "id": id.as_str(), "version": pin.version.to_string(), "sha256": pin.sha256 })
 }
 
 pub(crate) fn not_in_project(id: &SkillId) -> OperationError {

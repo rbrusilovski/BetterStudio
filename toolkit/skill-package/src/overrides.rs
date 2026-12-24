@@ -29,6 +29,7 @@ pub const NOTES_TOKENS: usize = 300;
 /// A project's own changes to one skill, for every version of it.
 #[derive(Debug, Clone)]
 pub struct Overrides {
+    source: String,
     notes: Option<String>,
     replace: Vec<Replacement>,
     places: Places,
@@ -69,7 +70,22 @@ impl Overrides {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             read => read.map_err(|err| unreadable(&err))?,
         };
-        Self::parse(&file, id, bytes).map(Some).map_err(|mut err| {
+        Self::parse(&file, id, bytes).map(Some)
+    }
+
+    /// The changes to the skill `id` from the text of such a file, as [`Overrides::source`] gave it.
+    pub fn from_text(id: &SkillId, text: &str) -> Result<Self, Refused> {
+        let bytes = (text.len() <= 2 * MOST_FILE_BYTES).then(|| text.as_bytes().to_vec());
+        Self::parse(&format!("{OVERRIDES_FOLDER}/{id}.toml"), id, bytes)
+    }
+
+    /// The text of the file they are from, with plain line endings.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    fn parse(file: &str, id: &SkillId, bytes: Option<Vec<u8>>) -> Result<Self, Refused> {
+        Self::parse_file(file, id, bytes).map_err(|mut err| {
             // It is the project's own file, not one of a package.
             for finding in &mut err.findings {
                 finding.named_by_package = false;
@@ -79,12 +95,13 @@ impl Overrides {
     }
 
     /// No bytes mean that there were too many.
-    fn parse(file: &str, id: &SkillId, bytes: Option<Vec<u8>>) -> Result<Self, Refused> {
+    fn parse_file(file: &str, id: &SkillId, bytes: Option<Vec<u8>>) -> Result<Self, Refused> {
         let mut found = Findings::default();
-        let text = text(file, bytes, LineEndings::Folder, &mut found);
+        let source = text(file, bytes, LineEndings::Folder, &mut found);
         found.done()?;
+        let source = source.unwrap_or_default();
         let mut found = Findings::default();
-        let document = Document::from_toml(file, &text.unwrap_or_default())?;
+        let document = Document::from_toml(file, &source)?;
         let (reader, mut top) = document.open(&mut found)?;
         let skill = top.take(&reader, "skill", &mut found);
         let skill = skill.and_then(|item| skill_id(&reader, item, &mut found));
@@ -117,6 +134,7 @@ impl Overrides {
         }
         found.done()?;
         Ok(Self {
+            source,
             notes,
             replace,
             places: reader.into_places(),

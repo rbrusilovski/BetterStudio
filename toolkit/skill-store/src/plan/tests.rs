@@ -320,7 +320,7 @@ fn what_goes_with_an_update_works() {
                 ..Aim::default()
             };
             let steps =
-                Planner::new(&fit::view(&before), &NONE_WAITING, &shelf, &[], None).way(&aim);
+                Planner::new(&fit::view(&before), &NONE_WAITING, &shelf, &[], None, None).way(&aim);
             let Ok(steps) = steps else {
                 none += 1;
                 continue;
@@ -334,4 +334,33 @@ fn what_goes_with_an_update_works() {
         alone > 100 && with > 50 && none > 50,
         "{alone} {with} {none}"
     );
+}
+
+/// Git may leave a project whose skills don't go together. What is said of a skill that can't be
+/// installed there works as well, and never updates that skill, which isn't there yet.
+#[test]
+fn what_an_install_into_a_merged_project_is_told_works() {
+    let (mut told, mut said) = (0, 0);
+    // In two of these, the new skill once was among those to update.
+    for seed in 750..850 {
+        let mut dice = Dice(seed);
+        let shelf = shelf(&mut dice);
+        let mut merged = project(&mut dice, &shelf, &mut Count::default());
+        merged.extend(project(&mut dice, &shelf, &mut Count::default()));
+        let gone = merged.keys().nth(dice.below(6) as usize).cloned();
+        gone.map(|id| merged.remove(&id));
+        for package in shelf.ids().into_iter().flat_map(|id| shelf.of(id)) {
+            if merged.contains_key(&package.manifest().id) {
+                continue;
+            }
+            if let Err(err) = install(&mut merged.clone(), &shelf, package) {
+                said += 1;
+                // Each line is about another problem, and starts from the project as it is.
+                for line in err.message.lines() {
+                    told += follow(&mut merged.clone(), &shelf, line);
+                }
+            }
+        }
+    }
+    assert!(told > 20 && said > 100, "{told} {said}");
 }
