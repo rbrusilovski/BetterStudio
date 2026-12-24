@@ -6,7 +6,7 @@ So far it holds:
 
 - `process::run`, in this folder's own crate: runs another program with a limit on its time and memory, and stops everything that program started.
 - `blend`, in the same crate: reads `.blend` files itself, and makes the clean copies that Blender is given.
-- `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it.
+- `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it, in a sandbox where the system has one.
 - `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells a picture that shows something from one flat colour, or one that is mostly exactly one colour.
 - `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
@@ -76,7 +76,23 @@ A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,
 
 **Disk space has no guard, only a sum.** The copies for one run may take 4 GB together, counting the file and all it links to, but what is being written when that is reached comes on top. Allow about 8 GB of free space in the temporary folder for a run at its worst; an ordinary one needs a few times the size of its files. If the disk is full, the run fails (`no_private_copy`, or `program_failed` if it was Blender that couldn't write). Where the temporary folder is kept in memory, as on some Linuxes, the copies use memory that the limits above don't count.
 
-**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Blender isn't in a sandbox yet; that is a later stage. Until then, treat a `.blend` from a stranger with the care you would take before opening it yourself.
+**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Until there is a sandbox around it (below), treat a `.blend` from a stranger with the care you would take before opening it yourself.
+
+**The sandbox around Blender (stage 2I) isn't switched on yet, on any system.** Every answer says so, and so does every error of a run that started Blender on a file. Asking Blender only its version doesn't count.
+
+| `sandbox`, in the answer or in an error's `details` | Means |
+|---|---|
+| `{ "on": true }` | Blender was in a sandbox, and a check from inside showed that it holds. No system has this yet |
+| `{ "on": false, "reason": "not_on_this_system" }` | There was none. A warning says what that means |
+| `{ "on": false, "reason": "not_confirmed" }` | It was started in one, but the check got through or never said anything. Only ever in an error |
+
+An answer made without the sandbox is never given again for a run with it. What is ready for macOS and Windows, and tested with stand-ins:
+
+- **It can't be turned off.** Which sandbox a system has is decided in `src/blender/sandbox/`, with a file for each system. No input, project file, setting or environment variable has a say.
+- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). If Blender ends before it said anything, that is `sandbox_not_confirmed`, and the file isn't to blame.
+- **If it can't start, Blender doesn't run** (`capability_unavailable`, `sandbox_not_started`). The message says why and what to do.
+
+**What Blender leaves in its folder is taken for a trap.** BetterStudio itself is in no sandbox, so it follows no link there, neither to read the result nor to delete the folder. It reads only an ordinary file with no second name, up to its limit, and never waits for a pipe. Even so, a broken Blender can give a false answer.
 
 **Which Blender runs** is the choice of the person at the computer, never of the input, a project file or an environment variable:
 
@@ -286,6 +302,7 @@ What the tool must do itself:
 - **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.
+- **Run Blender on a file only with `ToolRun::blender`.** It uses the system's sandbox, labels errors and warns when there is no sandbox. Put the label it gives in the answer as `sandbox`, and `Found::depends_on` in the key of an answer that is kept. For an answer given again, call `ToolRun::is_from_blender`. Read what Blender left with `blender::result`, never by path.
 - **Never give Blender a `.blend` as it is.** Use `blend::Blend::write_clean`, as `core/src/tools/blend_files.rs` does, which also checks the files it links to. A tool that needs a part that isn't on the list adds that part to it, and says why it is harmless. Try it in a real Blender with wild numbers and wrong links: it crashes on some without a word.
 
 ## What stopping a program promises

@@ -50,7 +50,7 @@ Only the tools that read `.blend` files need it. Install Blender 5.2 or later fr
 betterstudio blender use "<path to the Blender program or app>"
 ```
 
-[`toolkit/README.md`](../toolkit/README.md) says how Blender is chosen and run.
+Blender doesn't run in a sandbox yet, on any system, and each answer says so (`sandbox`). A `.blend` made to break Blender could reach your files and the network, so be careful with files from strangers. [`toolkit/README.md`](../toolkit/README.md) says what is protected, and how Blender is chosen and run.
 
 ## Get the Roblox knowledge
 

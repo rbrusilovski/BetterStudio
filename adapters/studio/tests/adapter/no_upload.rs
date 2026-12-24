@@ -80,7 +80,7 @@ const NOT_IN_RUST: [&str; 12] = [
 
 /// Where the workspace's code starts a program, at how many places, and what for: a program could
 /// upload too.
-const STARTS_PROGRAMS: [(&str, usize, &str); 14] = [
+const STARTS_PROGRAMS: [(&str, usize, &str); 15] = [
     ("adapters/filesystem/src/git.rs", 1, "Git"),
     (
         "adapters/studio/src/connection/mod.rs",
@@ -117,9 +117,14 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 14] = [
         "a test's `mkfifo`",
     ),
     (
+        "toolkit/src/blender/folder.rs",
+        2,
+        "a test's `mkfifo`, and its Windows command",
+    ),
+    (
         "toolkit/src/blender/mod.rs",
         2,
-        "the person's Blender: for its version, and with BLENDER_SCRIPT",
+        "the person's Blender: for its version, and with SCRIPTS",
     ),
     (
         "toolkit/src/process/unix.rs",
@@ -154,12 +159,26 @@ const CURL_OPTIONS: [&str; 12] = [
     "--write-out",
 ];
 
-/// The one script the program runs in Blender. Blender doesn't keep a script from the web, not even with
-/// `--offline-mode`, which is for Blender's own features.
-const BLENDER_SCRIPT: &str = "toolkit/src/blender/mesh_inspect.py";
+/// The modules a script may import, and all it may use of each.
+type Uses = &'static [(&'static str, &'static [&'static str])];
 
-/// The modules that script may import, and all it may use of each.
-const SCRIPT_USES: [(&str, &[&str]); 5] = [
+/// The scripts the program runs in Blender, with what they may use. Blender doesn't keep a script from the
+/// web, not even with `--offline-mode`, which is for Blender's own features. The second one looks from
+/// inside whether the sandbox holds, so it does try to connect: only to this computer.
+const SCRIPTS: [(&str, Uses); 2] = [
+    ("toolkit/src/blender/mesh_inspect.py", SCRIPT_USES),
+    (CHECK_SCRIPT, CHECK_USES),
+];
+
+const CHECK_SCRIPT: &str = "toolkit/src/blender/sandbox/check.py";
+
+const CHECK_USES: Uses = &[
+    ("json", &["dump", "load"]),
+    ("os", &["path.abspath", "path.dirname", "path.join"]),
+    ("socket", &["create_connection"]),
+];
+
+const SCRIPT_USES: Uses = &[
     ("json", &["JSONEncoder", "load"]),
     ("math", &["degrees", "floor", "isfinite"]),
     (
@@ -544,7 +563,7 @@ fn the_one_program_that_reaches_the_web_only_downloads() {
 /// Where a program is started without a turn in `process::one_at_a_time`, at how many places, and why
 /// it can't keep another one's files: on macOS, one that another thread starts at the same moment
 /// could.
-const WITHOUT_A_TURN: [(&str, usize, &str); 7] = [
+const WITHOUT_A_TURN: [(&str, usize, &str); 8] = [
     ("adapters/studio/src/write.rs", 1, "not a program's status"),
     ("core/src/paths.rs", 1, "a test's, for Windows"),
     (
@@ -557,6 +576,11 @@ const WITHOUT_A_TURN: [(&str, usize, &str); 7] = [
         "toolkit/skill-package/src/folder.rs",
         1,
         "a test's `mkfifo`",
+    ),
+    (
+        "toolkit/src/blender/folder.rs",
+        2,
+        "a test's `mkfifo`, and its Windows command",
     ),
     (
         "toolkit/src/process/windows.rs",
@@ -593,20 +617,14 @@ fn has_word(code: &str, name: &str) -> bool {
         .any(|word| word == name)
 }
 
-#[test]
-fn the_script_in_blender_only_measures() {
-    let mut scripts = Vec::new();
-    for part in parts() {
-        files(&part, ".py", &mut scripts);
-    }
-    let paths: Vec<String> = scripts.iter().map(|path| from_root(path)).collect();
-    assert_eq!(paths, [BLENDER_SCRIPT], "look at what a new one does");
-    let code = std::fs::read_to_string(&scripts[0]).unwrap();
-
+/// Asserts that a script imports these modules and uses nothing else of them.
+fn uses_only(code: &str, uses: Uses) {
     let imports: BTreeSet<&str> = code.lines().filter(|l| has_word(l, "import")).collect();
-    let known = SCRIPT_USES.map(|(module, _)| format!("import {module}"));
+    let known: Vec<String> = (uses.iter())
+        .map(|(module, _)| format!("import {module}"))
+        .collect();
     assert_eq!(imports, known.iter().map(String::as_str).collect());
-    for (module, uses) in SCRIPT_USES {
+    for (module, uses) in uses {
         for (at, _) in code.match_indices(module) {
             let in_name = |c: char| c.is_alphanumeric() || c == '_';
             let (before, rest) = (&code[..at], &code[at + module.len()..]);
@@ -624,7 +642,28 @@ fn the_script_in_blender_only_measures() {
         }
     }
     for word in NOT_IN_SCRIPT {
-        assert!(!has_word(&code, word), "it uses {word}");
+        assert!(!has_word(code, word), "it uses {word}");
+    }
+}
+
+#[test]
+fn the_scripts_in_blender_only_measure() {
+    let mut scripts = Vec::new();
+    for part in parts() {
+        files(&part, ".py", &mut scripts);
+    }
+    let paths: Vec<String> = scripts.iter().map(|path| from_root(path)).collect();
+    let known = SCRIPTS.map(|(path, _)| path);
+    assert_eq!(paths, known, "look at what a new one does");
+    for (script, (path, uses)) in scripts.iter().zip(SCRIPTS) {
+        let code = std::fs::read_to_string(script).unwrap();
+        uses_only(&code, uses);
+        if path == CHECK_SCRIPT {
+            let connects =
+                r#"socket.create_connection(("127.0.0.1", port), timeout=CONNECT_SECONDS).close()"#;
+            assert_eq!(code.matches("socket.").count(), 1);
+            assert!(code.contains(connects), "it connects elsewhere, or sends");
+        }
     }
 
     let rust = rust_files();

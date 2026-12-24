@@ -11,15 +11,24 @@
 //! - `crash`: if there, it breaks down instead of giving a result.
 //! - `killed`, `killed_version`: if there, something else ends it with this signal instead, or when it is
 //!   asked its version. Not on Windows.
+//! - `leaves`: if there, what it leaves in its folder in place of its results, as a Blender that a file
+//!   has taken over could. The first line says what, and the second names a file or folder outside.
+//!
+//! In a sandbox (`check.json` is there) it does first what `check.py` does in Blender. `STAND_IN_SANDBOX` says
+//! how the stand-in for a sandbox treats it: `holds` refuses everything, `dies` ends it before it can check,
+//! `hangs` never lets it, and `does nothing` leaves it be.
 //!
 //! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was
-//! given in `given/`, and what it was asked in `asked.json`.
+//! given in `given/`, what it was asked in `asked.json`, and the path of its folder in `folder`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+use serde_json::Value;
 
 fn main() {
     let beside = std::env::current_exe().unwrap();
@@ -55,21 +64,38 @@ fn main() {
         print!("{}", fs::read_to_string(beside.join("version")).unwrap());
         return;
     }
+    // `None` when a test has it stand in for another program, which never ends either.
+    let script = args.iter().rposition(|arg| arg == "--python");
+    let script = script.map(|at| PathBuf::from(&args[at + 1]));
+    if let Some(folder) = script.as_deref().and_then(Path::parent) {
+        fs::write(beside.join("folder"), folder.to_str().unwrap()).unwrap();
+        if folder.join("check.json").exists() {
+            check(folder);
+        }
+    }
     add(beside.join("runs"), "run\n");
     wait_if("wait");
+    let script = script.unwrap();
+    let folder = script.parent().unwrap();
     if let Ok(edited) = fs::read_to_string(beside.join("edit")) {
         add(edited.into(), "x");
     }
-    let script = args.iter().position(|arg| arg == "--python").unwrap() + 1;
-    let script = PathBuf::from(&args[script]);
     let given = beside.join("given");
     let _ = fs::remove_dir_all(&given);
     fs::create_dir(&given).unwrap();
-    for entry in fs::read_dir(script.parent().unwrap()).unwrap() {
+    for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
         // Whatever isn't the script's own is something a Blender could open.
-        if !["script.py", "request.json", "temp"].contains(&name) {
+        let own = [
+            "script.py",
+            "request.json",
+            "temp",
+            "check.py",
+            "check.json",
+            "checked.json",
+        ];
+        if !own.contains(&name) {
             fs::copy(&path, given.join(name)).unwrap();
         }
     }
@@ -82,6 +108,10 @@ fn main() {
         std::process::abort();
     }
     killed_if("killed");
+    if let Ok(leaves) = fs::read_to_string(beside.join("leaves")) {
+        let (what, outside) = leaves.split_once('\n').unwrap();
+        return leave(folder, what, Path::new(outside));
+    }
     let result = script.with_file_name("result.json");
     fs::copy(beside.join("result.json"), result).unwrap();
     if beside.join("names.json").exists() {
@@ -90,6 +120,83 @@ fn main() {
             script.with_file_name("names.json"),
         )
         .unwrap();
+    }
+}
+
+/// What `check.py` does in Blender: tries what the sandbox has to refuse, and ends here if any of it works.
+fn check(folder: &Path) {
+    let held = std::env::var("STAND_IN_SANDBOX").unwrap_or_default();
+    match &*held {
+        "dies" => std::process::abort(),
+        "hangs" => std::thread::sleep(Duration::from_secs(600)),
+        _ => {}
+    }
+    let planted: Value =
+        serde_json::from_slice(&fs::read(folder.join("check.json")).unwrap()).unwrap();
+    let path = |name: &str| planted[name].as_str().unwrap();
+    let port = u16::try_from(planted["connect"].as_u64().unwrap()).unwrap();
+    let mut got_through = Vec::new();
+    if held != "holds" {
+        if fs::read(path("read")).is_ok() {
+            got_through.push("read");
+        }
+        if fs::write(path("write"), "x").is_ok() {
+            got_through.push("write");
+        }
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            got_through.push("connect");
+        }
+    }
+    let said = serde_json::to_vec(&got_through).unwrap();
+    fs::write(folder.join("checked.json"), said).unwrap();
+    if !got_through.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+/// Leaves something in the run's folder that leads out of it or never ends.
+fn leave(folder: &Path, what: &str, outside: &Path) {
+    let results = ["result.json", "names.json"].map(|name| folder.join(name));
+    match what {
+        "second names" => {
+            for result in results {
+                fs::hard_link(outside, result).unwrap();
+            }
+        }
+        "huge files" => {
+            for result in results {
+                fs::File::create(result).unwrap().set_len(1 << 40).unwrap();
+            }
+        }
+        #[cfg(unix)]
+        "links" => {
+            for result in results {
+                std::os::unix::fs::symlink(outside, result).unwrap();
+            }
+        }
+        #[cfg(unix)]
+        "endless pipes" => {
+            let made = Command::new("mkfifo").args(results).status().unwrap();
+            assert!(made.success());
+        }
+        // The one that is linked to holds a `result.json`.
+        #[cfg(unix)]
+        "a link for its folder" => {
+            fs::remove_dir_all(folder).unwrap();
+            std::os::unix::fs::symlink(outside, folder).unwrap();
+        }
+        "links to a folder" => {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(outside, folder.join("temp/linked")).unwrap();
+            #[cfg(windows)]
+            {
+                let mut mklink = Command::new("cmd");
+                mklink.args(["/c", "mklink", "/J"]);
+                let made = mklink.arg(folder.join("temp").join("linked")).arg(outside);
+                assert!(made.output().unwrap().status.success());
+            }
+        }
+        what => panic!("{what}?"),
     }
 }
 

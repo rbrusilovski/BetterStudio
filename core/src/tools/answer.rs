@@ -280,7 +280,15 @@ pub(crate) fn fit(mut result: OperationResult) -> OperationResult {
     }
     if json_bytes(&result) > TOOL_ANSWER_BYTES {
         for error in &mut result.errors {
-            error.details = Some(json!({ "reason": "details_too_big" }));
+            let mut details = json!({ "reason": "details_too_big" });
+            if let Some(sandbox) = error
+                .details
+                .as_mut()
+                .and_then(|all| all.get_mut("sandbox"))
+            {
+                details["sandbox"] = sandbox.take();
+            }
+            error.details = Some(details);
         }
     }
     result
