@@ -88,6 +88,10 @@ pub struct Manifest {
     pub database_sha256: String,
     /// The notices' SHA-256.
     pub notices_sha256: String,
+    /// Whether this computer compared it with the copy it had before, and it answered no worse.
+    /// Nothing sets this yet: stage 2G's check 3 will. A copy made from this one starts without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub passed_comparison: bool,
 }
 
 /// How a snapshot compares with what a fetch would make now.
@@ -114,7 +118,13 @@ impl Manifest {
                 .all(|(pin, source)| pin.name == source.repository && pin.commit == source.commit)
     }
 
-    /// The same, and whether its content is right too.
+    /// Whether anything vouches for its content: this build expects exactly that, or it passed the
+    /// comparison on this computer.
+    pub fn is_checked(&self) -> bool {
+        EXPECTED.contains(&self.content_id.as_str()) || self.passed_comparison
+    }
+
+    /// Whether it is up to date, and whether its content is right too.
     pub fn standing(&self) -> Standing {
         match (self.is_up_to_date(), &self.content_id) {
             (false, _) => Standing::OutOfDate,
@@ -330,6 +340,7 @@ fn finish(db: Connection, folder: &Path, content: Content<'_>, revision: u32) ->
         engine_data: content.engine_data,
         database_sha256: String::new(),
         notices_sha256: sha256_hex(content.notices.as_bytes()),
+        passed_comparison: false,
     };
     db.close().map_err(|(_, err)| unwritable(err))?;
     let path = folder.join(DATABASE);

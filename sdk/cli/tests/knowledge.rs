@@ -123,6 +123,37 @@ fn status_shows_the_sources_and_then_what_is_missing() {
     );
 }
 
+/// Roadmap 2G, check 6, as a person sees it.
+#[test]
+fn every_answer_shows_an_old_and_unchecked_snapshot_and_an_older_finding() {
+    let setup = Setup::new();
+    let mut world = World::new();
+    let version = "content/en-us/reference/engine/STUDIO_VERSION";
+    world.put("docs", version, "9.0.0.1\nversion-0\n");
+    world.publish();
+    world.fetch(&setup.place()).unwrap();
+    setup.write("script.luau", "print(1)");
+    let ours = "Does the Studio MCP server's inspect_instance need a datamodel_type?";
+    for args in [
+        ["lookup", "Widget"],
+        ["search", ours],
+        ["read", "docs:content/en-us/whirring.md"],
+        ["check", "script.luau"],
+    ] {
+        let output = setup.command(&args).output().unwrap();
+        assert_eq!(code(&output), 0, "{output:?}");
+        // Long lines are broken for a terminal.
+        let shown = String::from_utf8(output.stdout).unwrap();
+        let shown: Vec<&str> = shown.split_whitespace().collect();
+        let shown = shown.join(" ");
+        for label in ["is out of date", "is unchecked", "is old"] {
+            assert!(shown.contains(label), "{args:?}: {shown}");
+        }
+        let older = "on an older build than the reference's (9.0.0.1)";
+        assert_eq!(shown.contains(older), args[0] == "search", "{shown}");
+    }
+}
+
 #[test]
 fn without_a_snapshot_every_command_says_how_to_get_one() {
     let setup = Setup::new();
