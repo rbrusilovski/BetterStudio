@@ -39,8 +39,8 @@
 (allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write-data (literal "/dev/null"))
 
-; Facts about the computer, such as its number of processors. Python asks for all of kern.hostname to kern.version at once, so Blender's own scripts fail
-; without the computer's name, which can hold the person's.
+; Facts about the computer, such as its number of processors. Python asks for all of kern.hostname to
+; kern.version at once, so Blender's own scripts fail without the computer's name, which can hold the person's.
 (allow sysctl-read
     (sysctl-name-prefix "hw.")
     (sysctl-name-prefix "kern.os")

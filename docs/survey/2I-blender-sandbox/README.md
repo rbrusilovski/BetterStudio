@@ -7,7 +7,7 @@ Stage 2I, pull request 1. The proposal is in [0020](../../decisions/0020-blender
 | | macOS, GitHub (26.7.3, Apple silicon, a virtual machine) | Windows, GitHub (Server 2025) | Rik's Mac (27.2.1, M5) | Tay's PC (Windows 10 Home) |
 |---|---|---|---|---|
 | Without a sandbox, every attempt works | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| In the sandbox, every attempt is stopped | @MAC@ | **PASS** | NOT RUN | NOT RUN |
+| In the sandbox, every attempt is stopped | being run | **PASS** | NOT RUN | NOT RUN |
 | Three fixtures give the same answers | **PASS** | **PASS** | NOT RUN | NOT RUN |
 | At most 1 second longer | **PASS** | **PASS** plain, **FAIL** less privileged | NOT RUN | NOT RUN |
 | Leaves nothing | nothing to leave | **PASS** | NOT RUN | NOT RUN |
@@ -35,11 +35,25 @@ The same file attempts run in Blender's own folder, where they have to **work** 
 
 ## macOS
 
-[`macos.sb`](../../../core/tests/support/sandbox/macos.sb) is the whole profile, with a reason for each line. Taking a line out shows if it is needed:
+[`macos.sb`](../../../core/tests/support/sandbox/macos.sb) is the whole profile, with a reason for each line. All but the first three rows were tried by taking the line out:
 
-@MACTABLE@
+| What Blender may do | Without it |
+|---|---|
+| Start as itself | not tried: it can't work |
+| Read its app, `/System/Library` and `/usr/lib` | not tried: it can't work |
+| Read and write its run's folder | not tried: it can't work |
+| List the names in `/` | it is killed at the start (code 134) |
+| Follow the path through `/var`, which is a link | it doesn't find its script |
+| Open `/dev/null` and the two sources of random numbers | Python doesn't start |
+| Ask about the processor and memory, the version of macOS and the computer's name | Blender's own scripts fail, because Python asks for all of it at once |
+| Open the graphics processor | 5.2.5 breaks down (code 139); 5.3.0 works |
+| Ask about itself | it is killed at the start (code 133) |
 
-Blender asks for much more, such as services of macOS, and does without. The class name of a real Mac's graphics processor in the profile is a guess until Rik's Mac has run it.
+Blender asks for much more, such as services of macOS, and does without: no service, no network and no second program are allowed.
+
+**"Refuse everything" isn't everything on macOS.** The first profile began with `(deny default)` and refused everything else we tried, but the script could still read another program's arguments. The same call gives its environment, where programs often keep passwords. macOS leaves a few kinds of question open unless a profile refuses them by name. Apple's own profile for Safari's pages [says so](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/com.apple.WebProcess.sb.in): "process-info* defaults to allow; deny it". Ours does now. A second kind asks about the Mac's parts. The profile refuses the serial number and the hardware ID, which was seen to work, and leaves the rest open because Blender breaks down without it. So a broken Blender can still learn the Mac's model, and probably what disks it has. **Pull request 3 should go through the other kinds** before it switches this on.
+
+The class names of a real Mac's graphics processor in the profile are a guess until Rik's Mac has run it.
 
 ## Windows
 
@@ -69,4 +83,4 @@ A killed daemon, eight runs at once, limits on time and memory in the sandbox, a
 
 ## Where it ran
 
-Windows: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991), and with the firewall off [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093). macOS: @MACRUN@. The final code: the "Blender" check of this pull request.
+Windows: [run 51524977991](https://github.com/rbrusilovski/BetterStudio/actions/runs/51524977991), and with the firewall off [run 51521882093](https://github.com/rbrusilovski/BetterStudio/actions/runs/51521882093). macOS: what the profile needs, [run 51534526511](https://github.com/rbrusilovski/BetterStudio/actions/runs/51534526511). The final code: the "Blender" check of this pull request.
