@@ -25,8 +25,9 @@ const SAME: u8 = 8;
 /// 1000 by 700 pixels that is a spot of 26 by 26.
 const SHOWS: u64 = 1000;
 /// A picture is also blank when more than one in this many of its pixels, so more than half, are
-/// exactly one colour. What a 3D view draws is almost never exactly one colour, because of its light
-/// and shade. An empty view is, also when a notice is drawn on it.
+/// exactly one colour. An empty view is, also when a notice is drawn on it, and light and shade keep
+/// a lit scene from it. But a true picture can be like that too: a loading screen, a plain menu, a
+/// dark room. Nothing in the picture tells those apart, so they are blank as well.
 const MOSTLY: u64 = 2;
 
 /// A picture that opens and shows something.
@@ -282,7 +283,9 @@ mod tests {
         }
     }
 
-    /// However much is drawn over it, as long as more than half of the flat colour is left.
+    /// However much is drawn over it, as long as more than half of the flat colour is left. That is a
+    /// hidden view with a notice, but also a true picture of a plain menu or a loading screen: a known
+    /// cost.
     #[test]
     fn mostly_one_exact_colour_is_blank_whatever_is_drawn_on_it() {
         let drawn_on = |rows: u32| {

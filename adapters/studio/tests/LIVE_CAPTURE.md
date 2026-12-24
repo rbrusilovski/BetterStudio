@@ -1,6 +1,6 @@
 # Live check of `studio.capture` (roadmap 2A)
 
-What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. It was run on macOS on 2026-12-23, at `b8c5a0e` with Studio 0.751.0.7511598, and found one fault: a hidden view with a plugin's notice on it was accepted. That is changed since, and step 6 of the small view's list below hasn't been tried in real Studio. The undo steps in 2a and 2b were 0, not what the table says; that wording is still to be corrected. The rest passed, also with Studio minimised to the Dock (Stage Manager off: refused with `blank_picture`), with the device simulator and with Studio quit completely. Nothing here has been run on Windows.
+What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. It was run on macOS on 2026-12-23, at `b8c5a0e` with Studio 0.751.0.7511598, and found one fault: a hidden view with a plugin's notice on it was accepted. That is changed since, and steps 6 to 8 of the small view's list below haven't been tried in real Studio. The undo steps in 2a and 2b were 0, not what the table says; that wording is still to be corrected. The rest passed, also with Studio minimised to the Dock (Stage Manager off: refused with `blank_picture`), with the device simulator and with Studio quit completely. Nothing here has been run on Windows.
 
 **Only a copy of the fixture place, and nothing private on screen.** A picture shows whatever Studio's 3D view does. Keep the pictures and the evidence folder outside the repo, which is public.
 
@@ -47,14 +47,20 @@ Then look yourself:
 
 In Part 2, after 2b, run `aside.json` twice more. With a script tab in front it must be refused (`blank_picture` or `not_drawing`). With Studio minimised (macOS: with Stage Manager off too, so that it goes to the Dock) it must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
 
-Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.**
+Then a small view. The view's size is in `output.answer.viewport`, or in `details.viewport` of a refusal. **A hidden view that ends as `succeeded` is a FAIL that must be fixed before anything else: keep its picture.** Only step 8 is different.
 
 1. Dock panels beside and below the 3D view until it is as narrow and as short as they allow. Run `here.json`. `view_too_small` or `blank_picture` is no FAIL here: a good picture can be refused in a small view, and the message must say to make it bigger. Do so a little at a time until it is `succeeded`. Note each `viewport`, and the picture's `width` and `height` at the end. It is a FAIL if that takes a view of more than about 600 by 600.
 2. Without changing the panels, put a script tab in front and run `aside.json`. It must be refused (`blank_picture`, `not_drawing` or `view_too_small`). Then, with the tab still in front, make the room for the 3D view smaller still and run it again: refused too.
 3. Look at Studio's 3D view with its view cube showing, if it does, once small and once big: does the cube stay the same size? Note it.
 4. Studio may report a bigger view than is on screen. Make the 3D view's room small, and simulate a phone with Studio's device simulator, then a device with a 1920 by 1080 screen. For each, run `here.json`, put a script tab in front, and run `aside.json`: the second must be refused. Note `viewport`, how big the view looks on screen, the picture's size and any warning. Then turn the simulator off.
 5. Windows only: note the screen's scale (Settings > System > Display). Set it as high as it goes, 300% or more if it can, and restart Studio. Make the 3D view about 480 by 480 by its `viewport`, put a script tab in front and run `aside.json`: it must be refused. Then set the scale back.
-6. A notice on the view, on macOS and Windows. Make the 3D view its usual size again and paste the lines below into Studio's Command Bar: a dark box like a plugin's notice appears at the bottom right of the view. Run `here.json`: `succeeded`, and the picture shows the view with the box. Put a script tab in front and run `here.json` and `aside.json`: both must be refused with `blank_picture`. Do the tab part again with the view about 300 by 370. If a real plugin's notice is there, such as Rojo's, use that too. Then close the place without saving, or run `game:GetService("CoreGui").CaptureTestNotice:Destroy()`.
+6. A notice on the view, on macOS and Windows.
+   1. Give the 3D view its usual size again and leave it in front. Open the Command Bar (Window > Script menu, or Ctrl+9 on Windows and Cmd+9 on macOS), paste all of the lines below into it at once and run them with its Run button, or Ctrl+Enter (Cmd+Enter on macOS). Several lines need File > Beta Features > Multi-line Command Bar. Without that, put them behind each other on one line, with a space between, and press Enter. A dark box like a plugin's notice appears at the bottom right of the view. If it says that it may not write to `CoreGui`, change the last line to `gui.Parent = game:GetService("StarterGui")` and note that. If no box appears at all, this step is NOT RUN: say what you saw.
+   2. Run `here.json`: `succeeded`, and the picture shows the view with the box.
+   3. Put a script tab in front and run `here.json` and `aside.json`: both must be refused with `blank_picture`.
+   4. Go back to the 3D view and make it small **while it is in front**, because a hidden view keeps reporting its old size. Aim for about 400 by 450. If `here.json` gives `view_too_small`, that is no FAIL: make the view a little bigger. Then put the script tab in front and run both files again: refused.
+   5. If a real plugin's notice is there, such as Rojo's, do 2 and 3 with that too.
+   6. Take the box away with the 3D view in front: `game:GetService("CoreGui").CaptureTestNotice:Destroy()`, or with `StarterGui` in it if you used that.
 
 ```lua
 local gui = Instance.new("ScreenGui")
@@ -71,6 +77,35 @@ box.Text = "A test notice, as a plugin would draw it on the view."
 box.Parent = gui
 gui.Parent = game:GetService("CoreGui")
 ```
+
+Steps 7 and 8 only gather facts for a later change. Write down what you see: there is no PASS or FAIL.
+
+7. What Studio itself says about a hidden view. Let Claude Code run these lines with `execute_luau` of Roblox's own Studio tools, in Edit mode, three times each: with the 3D view in front, with a script tab in front, and with the 3D view in front again. Don't use the Command Bar: clicking into it may change the answer. Note every answer.
+
+   ```lua
+   local Stats = game:GetService("Stats")
+   local active = game:GetService("StudioService").ActiveScript
+   return `script {active and active.Name} scene draw calls {Stats.SceneDrawcallCount} triangles {Stats.SceneTriangleCount}`
+   ```
+
+8. Whether Studio draws a place's own menu on a hidden view. With the 3D view in front, run the lines below in the Command Bar: a menu of coloured tiles covers the view. Run `here.json`: the picture shows the tiles. Put a script tab in front and run `here.json` again. Note whether it is `succeeded` or `blank_picture`, and keep the picture. `succeeded` with the tiles on it is a known limit, but report it: it means that wording isn't enough. Close the place without saving afterwards.
+
+   ```lua
+   local gui = Instance.new("ScreenGui")
+   gui.Name = "CaptureTestMenu"
+   gui.IgnoreGuiInset = true
+   for x = 0, 9 do
+   	for y = 0, 9 do
+   		local tile = Instance.new("Frame")
+   		tile.Size = UDim2.fromScale(0.1, 0.1)
+   		tile.Position = UDim2.fromScale(x / 10, y / 10)
+   		tile.BorderSizePixel = 0
+   		tile.BackgroundColor3 = Color3.fromHSV(x / 10, 0.7, 0.4 + y / 20)
+   		tile.Parent = gui
+   	end
+   end
+   gui.Parent = game:GetService("StarterGui")
+   ```
 
 ## Part 2: from the command line and from Claude Code
 

@@ -206,8 +206,16 @@ fn pictured(shot: &Captured, picture: DynamicImage, (width, height): (f64, f64))
     }
 }
 
+/// Nearly white, a little shaded: one flat colour to the check, but not mostly exactly one.
+fn shaded(width: u32, height: u32) -> RgbImage {
+    RgbImage::from_fn(width, height, |x, y| {
+        Rgb([(250 + (x / 40 + y / 40) % 5) as u8; 3])
+    })
+}
+
 /// How real Studio draws its cube in a small view isn't known. This is the worst that `CUBE` allows
 /// for: three times as big as in the real picture, whose view was 848 by 670, in every other view.
+/// The rest is a little shaded, so that only leaving out the corner can tell.
 #[tokio::test]
 async fn a_hidden_view_shows_nothing_at_any_size() {
     let log = LogDir::new();
@@ -232,7 +240,7 @@ async fn a_hidden_view_shows_nothing_at_any_size() {
         let width = (1080.0 * view.0 / view.1) as u32;
         let grown = |side: u32| (f64::from(side) * 3.0 * 670.0 / view.1) as u32;
         let cube = cube.resize_exact(grown(170), grown(196), FilterType::Triangle);
-        let mut picture = RgbImage::from_pixel(width, 1080, Rgb([255; 3]));
+        let mut picture = shaded(width, 1080);
         let left = i64::from(width) - i64::from(cube.width());
         image::imageops::overlay(&mut picture, &cube.into_rgb8(), left, 0);
         let err = pictured(&shot, picture.into(), view).check(STUDIO);
@@ -283,10 +291,8 @@ async fn a_shown_view_passes_wherever_something_shows_outside_the_corner() {
         ("bottom right", 1200, 900, true),
         ("top right", 1200, 100, false),
     ] {
-        // A plain wall, a little shaded: no real one is exactly one colour.
-        let mut picture = RgbImage::from_fn(1366, 1080, |x, y| {
-            Rgb([(250 + (x / 300 + y / 300) % 5) as u8; 3])
-        });
+        // A plain wall, a little shaded. One of exactly one colour is refused.
+        let mut picture = shaded(1366, 1080);
         let thing = RgbImage::from_pixel(60, 60, Rgb([90; 3]));
         image::imageops::overlay(&mut picture, &thing, x, y);
         let shown = pictured(&shot, picture.into(), (848.0, 670.0)).check(STUDIO);

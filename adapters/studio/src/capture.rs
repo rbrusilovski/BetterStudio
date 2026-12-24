@@ -200,9 +200,9 @@ impl Captured {
     ///
     /// Plugins and the place can also draw on a hidden view: real Studio gave a dark one with the
     /// cube and a plugin's notice. So a picture of which more than half is exactly one colour shows
-    /// nothing either. Of 92 real pictures of a shown view none was over 13%, and a hidden one with
-    /// the notice was 93% one colour. Something that covers half of a hidden view isn't caught: the
-    /// picture alone can't tell that from a shown one.
+    /// nothing either: that one was 93% one colour. This refuses some true pictures, such as a loading
+    /// screen or a plain menu, and misses a hidden view of which half or more is drawn over. The
+    /// picture alone can't settle those. `toolkit/README.md` has the numbers.
     pub fn check(&self, studio_id: &str) -> Result<Picture, OperationError> {
         let corner = |view: f64| (CUBE / view).max(0.5);
         let (corner_width, corner_height) =
