@@ -18,16 +18,21 @@ said() { sleep 4; sudo log show --start "$S" --style compact --info --debug --pr
 
 APP="$1"; PROGRAM=$APP/Contents/MacOS/Blender
 F=core/tests/support/sandbox/macos.sb
-P=$(cat $F)
-since; try "the profile" "$P"; said 150
-since; try "all sysctl reported" "$P
+PROF=$(cat $F)
+since; try "the profile" "$PROF"; said 150
+since; try "all sysctl reported" "$PROF
 (allow (with report) sysctl-read)"; said 400 | grep -i sysctl
-since; try "all iokit reported" "$P
+since; try "all iokit reported" "$PROF
 (allow (with report) iokit*)"; said 400 | grep -i iokit
-since; try "all of both, reported" "$P
+since; try "all of both, reported" "$PROF
 (allow (with report) sysctl-read) (allow (with report) iokit*)"; said 400 | grep -i "iokit\|sysctl"
 Q=$(grep -v path-ancestors $F)
 try "without path-ancestors" "$Q"
 try "without devices" "$(grep -v /dev/ $F)"
 try "without iokit" "$(python3 -c "s=open('$F').read(); print(s[:s.index('(allow iokit')])")"
 since; try "sysctl, only hw" "$(python3 -c "s=open('$F').read(); a=s.index('    (sysctl-name-prefix \"kern.os\")'); b=s.index('; Open the graphics'); print(s[:a]+')'+s[b:])")"; said 30
+try "without bootargs and lockdown" "$(grep -v 'bootargs\|lockdown' $F | sed 's/(sysctl-name "kern.version")/(sysctl-name "kern.version"))/')"
+try "without /tmp" "$(grep -v '(literal "/tmp")' $F)"
+try "without a readable root" "$(grep -v '(allow file-read\* (literal "/"))' $F)"
+try "without GPU classes but the VM's" "$(grep -v 'AGXDevice' $F)"
+try "without IOSurface" "$(grep -v 'IOSurfaceRoot' $F)"
