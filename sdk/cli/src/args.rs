@@ -400,9 +400,10 @@ pub enum DaemonCommand {
 /// `asset` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum AssetCommand {
-    /// [changes something] Say yes to uploading one version of one .glb file to Roblox, once. Only a
-    /// person can: it shows what is uploaded, asks in a terminal, and has no flag to skip that. It
-    /// uploads nothing. It keeps the file and your yes in .betterstudio/imports/ in your home folder,
+    /// [changes something] Say yes to uploading one version of one .glb file to Roblox, once. It is for
+    /// a person only: it shows what is uploaded, asks in a terminal, and has no flag to skip that. (It
+    /// can't stop an agent that opens a terminal of its own: docs/upload-by-hand.md.) It uploads
+    /// nothing. It keeps the file and your yes in .betterstudio/imports/ in your home folder,
     /// and asset.import_by_hand then gives the steps to import it in Studio yourself.
     ApproveUpload(ApproveUploadArgs),
 }

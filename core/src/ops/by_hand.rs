@@ -10,7 +10,7 @@ pub mod yes;
 
 use std::time::SystemTime;
 
-use betterstudio_adapter_studio::import::arrived::{Arrival, ArrivedResult, cant_import};
+use betterstudio_adapter_studio::import::arrived::{Arrival, ArrivedResult, Sought, cant_import};
 use betterstudio_model_file::{MAX_FILE_BYTES, ModelFile};
 use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError};
@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ops::asset::{NEEDS, unreadable, until_cancelled};
-use crate::tools::{Tool, ToolInfo, ToolRun, refuse_field};
-use steps::{ACCOUNT, SETTINGS, Setting};
-use yes::{Import, Model, Spot, Yes, Yeses};
+use crate::tools::{Tool, ToolInfo, ToolRun, check_file, refuse_field};
+use steps::{ACCOUNT, Setting, settings};
+use yes::{Import, Model, Seen, Spot, Yes, Yeses};
 
 /// What the check can't see, for every answer that has one.
 const NOT_COMPARED: &str = "Not compared: where the parts are and which way they face, what is in the \
@@ -43,17 +43,17 @@ pub struct ByHandRequest {
 pub enum ByHandResult {
     /// The person said yes, and has the steps to do.
     WaitingForPerson,
-    /// The same, and a look found nothing new in the place.
+    /// The same, and a look didn't find this import in the place.
     NothingArrived,
     /// The file is in the place, and what was compared matches. Only this is done.
     Arrived,
-    /// Something else arrived.
+    /// This import arrived, but isn't what is in the file.
     NotThisFile,
     /// Only a part of the file arrived.
     PartlyArrived,
-    /// Something of the right size arrived, but nobody can tell that it is this file.
+    /// Something that fits arrived, but nobody can tell that it is this file.
     CantTell,
-    /// Something had arrived, and isn't in the place any more.
+    /// This import had arrived, and isn't in the place any more.
     Gone,
 }
 
@@ -64,6 +64,8 @@ pub struct ByHandFile {
     pub project_file: String,
     /// The copy to import, which is exactly what the person said yes to.
     pub import_this: String,
+    /// What the model is named in Studio, by which it is known again.
+    pub model_name: String,
     /// Its checksum.
     pub sha256: String,
     /// Its size.
@@ -90,7 +92,7 @@ pub struct ByHandAnswer {
     pub file: ByHandFile,
     /// Where the person sees which account it goes to.
     pub account: &'static str,
-    /// For the person: every click, in order. Only there while the import is waiting for them.
+    /// For the person: every click, in order. Only there until this import was seen in the place.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
     /// Every setting in Studio's import window.
@@ -101,7 +103,7 @@ pub struct ByHandAnswer {
     pub found: Option<Arrival>,
     /// What wasn't compared.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub not_compared: Option<&'static str>,
+    pub not_compared: Option<String>,
 }
 
 /// `asset.import_by_hand`: asks for a person's yes, gives them the steps, and checks what arrived.
@@ -130,7 +132,8 @@ impl Tool for ImportByHand {
             description: "Gets a .glb prop to keep onto Roblox by a person's own import in Studio, and \
                           checks what arrived. It uploads nothing itself. Without the person's yes for \
                           this version of this file it is refused with approval_required, which says \
-                          what to show them; only they can give it, in a terminal. With it, the answer \
+                          what to show them. They give it in a terminal: never give it for them. \
+                          BetterStudio can't enforce that. With it, the answer \
                           has the steps to pass on to them, and waits: end your turn. Run it again \
                           with the same input once they are done. Only `done: true` means that it \
                           arrived.",
@@ -155,28 +158,29 @@ impl Tool for ImportByHand {
         }
     }
 
-    fn files<'i>(&self, input: &'i ByHandRequest) -> Vec<(&'static str, &'i str)> {
-        vec![("file", &input.file)]
-    }
-
+    // `Tool::files` isn't used: once the steps were given, the check is about the approved copy, whatever
+    // became of the file in the project.
     fn run(&self, run: &ToolRun<'_>, input: ByHandRequest) -> Result<ByHandAnswer, OperationError> {
         let ctx = run.ctx();
-        let path = &run.files()[0].path;
-        let model = Model::read(path.path()).map_err(|err| unreadable(&err))?;
-        can_import(&model)?;
-        run.check_time()?;
-        let spot = self.yeses.spot(ctx.project_session()?.project(), path)?;
-        let ask = |reason: &str, why: &str| Err(no_yes(&input.file, &model, reason, why));
-        let Some(yes) = spot.find()? else {
-            return ask("no_yes", "No person has said yes to this file yet.");
+        let checked = check_file(ctx, &self.info(), "file", &input.file);
+        let path = match &checked {
+            Ok(file) => file.path.clone(),
+            Err(err) => (ctx.resolve_path(&input.file)).map_err(|_| err.clone())?,
         };
-        let same = yes.sha256 == model.file.sha256;
-        let waiting = (yes.import.as_ref()).is_some_and(|import| import.arrived.is_none());
-        if !same && !waiting {
-            return ask(
-                "file_changed",
-                "The file has changed since the person said yes, and a yes is for one version of it.",
-            );
+        let spot = self.yeses.spot(ctx.project_session()?.project(), &path)?;
+        let now = checked.and_then(|file| {
+            let model = Model::read(file.path.path()).map_err(|err| unreadable(&err))?;
+            can_import(&model).map(|()| model)
+        });
+        run.check_time()?;
+        let Some(yes) = spot.find()? else {
+            let why = "No person has said yes to this file yet.";
+            return Err(no_yes(&input.file, &now?, "no_yes", why));
+        };
+        let same = matches!(&now, Ok(model) if model.file.sha256 == yes.sha256);
+        if !same && !yes.is_under_way() {
+            let why = "The file has changed since the person said yes, and a yes is for one version of it.";
+            return Err(no_yes(&input.file, &now?, "file_changed", why));
         }
         let approved = spot.model(&yes)?;
         run.check_time()?;
@@ -189,6 +193,12 @@ impl Tool for ImportByHand {
         }
         until_cancelled(ctx, NAME, adapter.refuse_import_early(sid))?;
         let turn = ctx.edit_turn(sid)?;
+        let asked = Asked {
+            input: &input,
+            spot: &spot,
+            yes: &yes,
+            approved: &approved,
+        };
         let answer = match &yes.import {
             None => {
                 let mark = uuid::Uuid::new_v4().to_string();
@@ -199,38 +209,53 @@ impl Tool for ImportByHand {
                     mark,
                     known: before.ids,
                     since: rfc3339(SystemTime::now()),
-                    arrived: None,
+                    seen: None,
                 };
                 note(&spot, &yes, &import)?;
-                waiting_answer(&input, &spot, &yes, &import, ByHandResult::WaitingForPerson)
+                asked.waiting(&import)
             }
             Some(import) => {
-                let look = adapter.arrived(sid, &import.mark, &import.known, &approved);
-                let found = until_cancelled(ctx, NAME, look)?;
-                match (found.result, &import.arrived) {
-                    (ArrivedResult::NothingArrived, None) => {
-                        waiting_answer(&input, &spot, &yes, import, ByHandResult::NothingArrived)
+                let seen = import.seen.as_ref();
+                let sought = Sought {
+                    mark: &import.mark,
+                    known: &import.known,
+                    name: &spot.model_name(&yes),
+                    seen: seen.map_or(&[], |seen| &seen.meshes),
+                    file: &approved.file,
+                };
+                let found = until_cancelled(ctx, NAME, adapter.arrived(sid, sought))
+                    .map_err(|err| still_known(err, import))?;
+                let mut import = import.clone();
+                if found.is_ours {
+                    let seen = import.seen.get_or_insert_with(|| Seen {
+                        at: rfc3339(SystemTime::now()),
+                        whole: false,
+                        meshes: Vec::new(),
+                    });
+                    seen.whole |= found.result == ArrivedResult::Arrived;
+                    for part in &found.parts {
+                        if !seen.meshes.contains(&part.mesh_id) {
+                            seen.meshes.push(part.mesh_id.clone());
+                        }
                     }
-                    (_, None) => {
-                        let mut import = import.clone();
-                        import.arrived = Some(rfc3339(SystemTime::now()));
+                    if yes.import.as_ref() != Some(&import) {
                         note(&spot, &yes, &import)?;
-                        found_answer(&input, &spot, &yes, &import, found)
                     }
-                    (_, Some(_)) => found_answer(&input, &spot, &yes, import, found),
                 }
+                asked.found(&import, found)
             }
         };
         if !same {
             run.warn(
-                "The file in the project has changed since the person said yes. This import is still \
-                 about the version they said yes to, not the new one, which needs a yes of its own.",
+                "The file in the project has changed or can't be read any more since the person said \
+                 yes. This import is still about the version they said yes to. A new version needs a yes \
+                 of its own.",
             );
         }
         if answer.found.as_ref().is_some_and(|found| found.twice) {
             run.warn(
-                "The file is in the place more than once, so it seems to have been uploaded more than \
-                 once. Tell the person.",
+                "The file is in the place more than once, with meshes of its own each time, so it seems \
+                 to have been uploaded more than once. Tell the person.",
             );
         }
         if let Some(warning) = turn.warning() {
@@ -240,16 +265,24 @@ impl Tool for ImportByHand {
     }
 }
 
-/// Refuses a file that isn't a prop, before anyone is asked to upload it.
+/// Refuses a file that isn't a prop, or has a picture that the person can't be shown the truth about,
+/// before anyone is asked to upload it.
 pub fn can_import(model: &Model) -> Result<(), OperationError> {
-    match cant_import(&model.file) {
-        Some(why) => Err(refuse_field(
-            "file",
-            "not_a_prop",
-            &format!(" can't be imported this way: {why}"),
-        )),
-        None => Ok(()),
+    let refused = |reason, why: &str| {
+        let problem = format!(" can't be imported this way: {why}");
+        Err(refuse_field("file", reason, &problem))
+    };
+    if let Some(why) = cant_import(&model.file) {
+        return refused("not_a_prop", why);
     }
+    if let Some(why) = model.picture_trouble() {
+        let why = format!(
+            "{why}. So nobody could say what Studio would upload for it, or check it afterwards. Put \
+             every picture in the file, as PNG or JPEG"
+        );
+        return refused("picture_not_in_file", &why);
+    }
+    Ok(())
 }
 
 /// The command that asks the person for their yes. They paste it in a terminal, so a name with a sign
@@ -278,8 +311,8 @@ fn no_yes(file: &str, model: &Model, reason: &str, why: &str) -> OperationError 
             "{why} Importing it uploads it to Roblox, so ask them first, and show them this. File: \
              {file:?}, {bytes} bytes, SHA-256 {sha256}. Uploaded: {uploads}, and whatever else is in \
              the file. It can't be undone. Account: {ACCOUNT} To say yes, they run `{command}` in a \
-             terminal in the project folder. You can't say yes for them. Nothing was uploaded, and \
-             nothing was changed in Studio."
+             terminal in the project folder. Never run it for them: the yes has to be theirs. This call \
+             uploaded nothing and changed nothing in Studio."
         ),
         resource: None,
         details: Some(json!({
@@ -301,21 +334,54 @@ fn check_studio(import: &Import, studio_id: &str) -> Result<(), OperationError> 
     if import.studio_id == studio_id {
         return Ok(());
     }
-    let mut refused = refuse_field(
-        "studio_id",
-        "another_studio",
-        &format!(
-            " isn't the Studio this import is for. That is {:?}, with the place {:?}. If it was closed, \
-             nobody can tell any more what arrived in it: look on Roblox whether the model was uploaded. \
-             Importing it again is another upload, and needs a new yes from the person",
-            import.studio_id, import.place
-        ),
+    let studio = format!(
+        " isn't the Studio this import is for. That is {:?}, with the place {:?}. If it was closed, ",
+        import.studio_id, import.place
     );
+    let closed = match &import.seen {
+        Some(seen) => was_seen(seen),
+        None => "nobody can tell any more what arrived in it: look on Roblox whether the model was \
+                 uploaded. Importing it again is another upload, and needs a new yes from the person"
+            .into(),
+    };
+    let mut refused = refuse_field("studio_id", "another_studio", &(studio + &closed));
     if let Some(Value::Object(details)) = &mut refused.details {
         details.insert("import_studio_id".into(), json!(import.studio_id));
         details.insert("import_place".into(), json!(import.place));
     }
     Err(refused)
+}
+
+/// What is still known of an import whose place was closed.
+fn was_seen(seen: &Seen) -> String {
+    let how = if seen.whole {
+        "whole"
+    } else {
+        "but never whole"
+    };
+    format!(
+        "it can't be looked at again. This import was seen there, {how}, first at {}. Whether it is \
+         still there isn't known. Importing it again is another upload, and needs a new yes from the \
+         person",
+        seen.at
+    )
+}
+
+/// The adapter doesn't know what was seen before the place was closed.
+fn still_known(mut err: OperationError, import: &Import) -> OperationError {
+    let reason = err
+        .details
+        .as_ref()
+        .and_then(|details| details["reason"].as_str());
+    if reason == Some("place_closed")
+        && let Some(seen) = &import.seen
+    {
+        err.message = format!(
+            "The place was closed since the import, or another one is open now, so {}.",
+            was_seen(seen)
+        );
+    }
+    err
 }
 
 /// Notes what became of the yes, unless somebody else did meanwhile.
@@ -337,125 +403,156 @@ fn note(spot: &Spot, yes: &Yes, import: &Import) -> Result<(), OperationError> {
     })
 }
 
-fn answer(
-    input: &ByHandRequest,
-    spot: &Spot,
-    yes: &Yes,
-    import: &Import,
-    result: ByHandResult,
-    summary: String,
-) -> ByHandAnswer {
-    ByHandAnswer {
-        done: result == ByHandResult::Arrived,
-        result,
-        summary,
-        studio_id: import.studio_id.clone(),
-        place: import.place.clone(),
-        file: ByHandFile {
-            project_file: input.file.clone(),
-            import_this: spot.shown(),
-            sha256: yes.sha256.clone(),
-            bytes: yes.bytes,
-            yes_at: yes.at.clone(),
-        },
-        account: ACCOUNT,
-        steps: Vec::new(),
-        settings: Vec::new(),
-        found: None,
-        not_compared: None,
-    }
+/// What a run is about, for its answer.
+struct Asked<'a> {
+    input: &'a ByHandRequest,
+    spot: &'a Spot,
+    yes: &'a Yes,
+    approved: &'a Model,
 }
 
-/// The steps, and that it is the person's turn.
-fn waiting_answer(
-    input: &ByHandRequest,
-    spot: &Spot,
-    yes: &Yes,
-    import: &Import,
-    result: ByHandResult,
-) -> ByHandAnswer {
-    let summary = if result == ByHandResult::NothingArrived {
-        format!(
-            "Nothing new is in the place since {}, so this still waits for a person. It doesn't show \
-             that nothing was uploaded: ask them first whether they pressed Import. If they did, they \
-             must not do it again: it would be a second upload. If they didn't, the steps are below.",
-            import.since
-        )
-    } else {
-        "Waiting for a person: give them the steps and settings below, word for word, and end your \
-         turn. Don't do the steps yourself. When they say they are done, run this again with the same \
-         input."
-            .into()
-    };
-    let mut answer = answer(input, spot, yes, import, result, summary);
-    answer.steps = steps::steps(&import.place, &spot.shown());
-    answer.settings = SETTINGS.to_vec();
-    answer
-}
+const AGAIN: &str =
+    "Don't import it again without a new yes from the person: that is another upload.";
 
-/// What arrived.
-fn found_answer(
-    input: &ByHandRequest,
-    spot: &Spot,
-    yes: &Yes,
-    import: &Import,
-    found: Arrival,
-) -> ByHandAnswer {
-    const AGAIN: &str =
-        "Don't import it again without a new yes from the person: that is another upload.";
-    let place = match &found.path {
-        Some(path) => format!("{path:?}"),
-        None => "the place, outside any model".into(),
-    };
-    let (matched, all) = (found.parts_matched, found.parts_in_file);
-    let (result, summary) = match found.result {
-        ArrivedResult::Arrived => (
-            ByHandResult::Arrived,
-            format!(
-                "Done: all {all} parts of the file are in {place}, with their meshes and pictures on \
-                 Roblox. The yes is used up."
-            ),
-        ),
-        ArrivedResult::PartlyArrived => (
-            ByHandResult::PartlyArrived,
-            format!(
-                "Only a part of the file arrived in {place}: {matched} of {all} parts were found, and \
-                 `differences` says what is missing. If Studio is still importing, wait and run this \
-                 again. {AGAIN}"
-            ),
-        ),
-        ArrivedResult::NotThisFile => (
-            ByHandResult::NotThisFile,
-            format!(
-                "What arrived in {place} doesn't match this file: {matched} of {all} parts were found, \
-                 and `differences` says what is wrong. It may be another file, another setting, or \
-                 somebody changed it since. Tell the person. {AGAIN}"
-            ),
-        ),
-        ArrivedResult::CantTell => (
-            ByHandResult::CantTell,
-            format!(
-                "Something of the right size arrived in {place}, but under other names, and Studio \
-                 didn't let its triangles be counted. So it may be this file or another. Ask the person \
-                 to look. {AGAIN}"
-            ),
-        ),
-        ArrivedResult::NothingArrived => (
-            ByHandResult::Gone,
-            format!(
-                "Something arrived in this place, first seen at {}, but it isn't in Workspace, \
-                 ServerStorage or ReplicatedStorage any more. Somebody moved or deleted it. It is still \
-                 on Roblox. {AGAIN}",
-                import.arrived.as_deref().unwrap_or("an unknown time")
-            ),
-        ),
-    };
-    let mut answer = answer(input, spot, yes, import, result, summary);
-    if result != ByHandResult::Gone {
-        answer.found = Some(found);
-        answer.not_compared = Some(NOT_COMPARED);
+impl Asked<'_> {
+    fn answer(&self, import: &Import, result: ByHandResult, summary: String) -> ByHandAnswer {
+        ByHandAnswer {
+            done: result == ByHandResult::Arrived,
+            result,
+            summary,
+            studio_id: import.studio_id.clone(),
+            place: import.place.clone(),
+            file: ByHandFile {
+                project_file: self.input.file.clone(),
+                import_this: self.spot.shown(self.yes),
+                model_name: self.spot.model_name(self.yes),
+                sha256: self.yes.sha256.clone(),
+                bytes: self.yes.bytes,
+                yes_at: self.yes.at.clone(),
+            },
+            account: ACCOUNT,
+            steps: Vec::new(),
+            settings: Vec::new(),
+            found: None,
+            not_compared: None,
+        }
     }
-    answer
+
+    fn with_steps(&self, mut answer: ByHandAnswer) -> ByHandAnswer {
+        let file = &answer.file;
+        answer.steps = steps::steps(&answer.place, &file.import_this, &file.sha256);
+        answer.settings = settings(&file.model_name);
+        answer
+    }
+
+    /// The steps, for the first time.
+    fn waiting(&self, import: &Import) -> ByHandAnswer {
+        let summary = "Waiting for a person: give them the steps and settings below, word for word, and \
+                       end your turn. Don't do the steps yourself. When they say they are done, run \
+                       this again with the same input.";
+        let result = ByHandResult::WaitingForPerson;
+        self.with_steps(self.answer(import, result, summary.into()))
+    }
+
+    /// What a look found.
+    fn found(&self, import: &Import, found: Arrival) -> ByHandAnswer {
+        let name = self.spot.model_name(self.yes);
+        let place = match &found.path {
+            Some(path) => format!("{path:?}"),
+            None => "the place, outside any model".into(),
+        };
+        let (matched, all) = (found.parts_matched, found.parts_in_file);
+        let (result, summary) = match (found.result, &import.seen) {
+            (ArrivedResult::NothingArrived, Some(seen)) => (
+                ByHandResult::Gone,
+                format!(
+                    "This import was in the place, first seen at {}, but it can't be found there any \
+                     more. It was deleted, or the import was undone. The meshes that had an asset ID \
+                     are still on Roblox. \
+                     {AGAIN}",
+                    seen.at
+                ),
+            ),
+            (ArrivedResult::NothingArrived, None) => {
+                let others = match found.also_there.is_empty() {
+                    true => "",
+                    false => " What else is new there is in `also_there`, and isn't this import.",
+                };
+                (
+                    ByHandResult::NothingArrived,
+                    format!(
+                        "No model named {name:?} has come into the place since {}, so this still waits \
+                         for a person.{others} It doesn't show that nothing was uploaded: ask them \
+                         first whether they pressed Import. If they did, they must not do it again: it \
+                         would be a second upload. If they didn't, the steps are below.",
+                        import.since
+                    ),
+                )
+            }
+            (ArrivedResult::CantTell, None) => (
+                ByHandResult::CantTell,
+                format!(
+                    "What is new in {place} fits this file, but isn't named {name:?}, so it may be \
+                     another file that looks like it. Ask the person. If they imported this file and \
+                     renamed the model, they name it {name:?} again, and you run this again. If they \
+                     pressed Import for this file, they must not do it again: it would be a second \
+                     upload. Only if they didn't, the steps are below."
+                ),
+            ),
+            (ArrivedResult::Arrived, _) => (
+                ByHandResult::Arrived,
+                format!(
+                    "Done: all {all} parts of the file are in {place}, and each mesh, and each picture \
+                     that was looked for, has a Roblox asset ID. The yes is used up."
+                ),
+            ),
+            (ArrivedResult::PartlyArrived, _) => (
+                ByHandResult::PartlyArrived,
+                format!(
+                    "Only a part of the file arrived in {place}: {matched} of {all} parts were found, \
+                     and `differences` says what is missing. If Studio is still importing, wait and run \
+                     this again. {AGAIN}"
+                ),
+            ),
+            (ArrivedResult::NotThisFile, _) => (
+                ByHandResult::NotThisFile,
+                format!(
+                    "What arrived in {place} doesn't match this file: {matched} of {all} parts were \
+                     found, and `differences` says what is wrong. It may have been imported with other \
+                     settings, or somebody changed it since. Tell the person. {AGAIN}"
+                ),
+            ),
+            (ArrivedResult::CantTell, Some(_)) => (
+                ByHandResult::CantTell,
+                format!(
+                    "The model {place} has the right sizes, but other names inside, and Studio didn't \
+                     let its triangles be counted. So nobody can tell that it is what is in the file. \
+                     Ask the person to look. {AGAIN}"
+                ),
+            ),
+        };
+        let mut answer = self.answer(import, result, summary);
+        if found.path.is_some() || !found.parts.is_empty() || !found.also_there.is_empty() {
+            answer.found = Some(found);
+        }
+        if ![ByHandResult::Gone, ByHandResult::NothingArrived].contains(&result) {
+            answer.not_compared = Some(self.not_compared());
+        }
+        match import.seen {
+            None => self.with_steps(answer),
+            Some(_) => answer,
+        }
+    }
+
+    fn not_compared(&self) -> String {
+        match self.approved.pictures_not_looked_for() {
+            0 => NOT_COMPARED.into(),
+            many => format!(
+                "{NOT_COMPARED} The file also has {many} picture(s) that no part shows as its color, \
+                 normal, roughness or metalness, such as a glow. Whether they were uploaded isn't known."
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,8 @@
 //! (<https://create.roblox.com/docs/studio/importer>, read as updated on 2026-12-18). It wasn't seen on
 //! a screen: the first real import checks these words (`adapters/studio/tests/LIVE.md`).
 
+use std::borrow::Cow;
+
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -13,7 +15,7 @@ pub struct Setting {
     /// Its name.
     pub name: &'static str,
     /// What it has to be.
-    pub set_to: &'static str,
+    pub set_to: Cow<'static, str>,
     /// Why, where that isn't plain.
     #[serde(skip_serializing_if = "str::is_empty")]
     pub why: &'static str,
@@ -28,7 +30,7 @@ const fn setting(
     Setting {
         under,
         name,
-        set_to,
+        set_to: Cow::Borrowed(set_to),
         why,
     }
 }
@@ -37,10 +39,24 @@ const FILE: &str = "File General";
 const OBJECT: &str = "Object General";
 const SHAPE: &str = "Object Geometry";
 
-/// Every setting for a prop, in the order of the window.
-pub const SETTINGS: [Setting; 21] = [
+/// Every setting for a prop that `model` is to be the name of, in the order of the window.
+pub fn settings(model: &str) -> Vec<Setting> {
+    let mut all = SETTINGS.to_vec();
+    let name = all.iter_mut().find(|setting| setting.name == NAME);
+    name.expect("it is in the list").set_to = Cow::Owned(model.into());
+    all
+}
+
+const NAME: &str = "Name";
+
+const SETTINGS: [Setting; 21] = [
     setting("Top of the window", "Preset", "Studio Default", ""),
-    setting(FILE, "Name", "Leave as it is", ""),
+    setting(
+        FILE,
+        NAME,
+        "",
+        "It should be that already. The check afterwards knows the model by it.",
+    ),
     setting(FILE, "Import Only As Model", "On", ""),
     setting(
         FILE,
@@ -92,8 +108,8 @@ pub const ACCOUNT: &str = "The account or group that Studio's import window show
     It starts as the account that is signed in to Studio, which is shown at the top right of Studio. \
     BetterStudio can't see which one that is.";
 
-/// Every click, in order.
-pub fn steps(place: &str, file: &str) -> Vec<String> {
+/// Every click, in order, for the copy at `file`, whose checksum is `sha256`.
+pub fn steps(place: &str, file: &str, sha256: &str) -> Vec<String> {
     let open = if cfg!(windows) {
         format!("In the file window, paste this in the box File name and press Open: {file}")
     } else {
@@ -102,6 +118,10 @@ pub fn steps(place: &str, file: &str) -> Vec<String> {
         )
     };
     let steps = [
+        format!(
+            "You typed a number in your own terminal to say yes to this file, and the SHA-256 shown there began with {}. If you didn't, or it was another, stop here.",
+            &sha256[..12]
+        ),
         format!(
             "In Studio, go to the window with the place {place:?}. Don't start a playtest, open another place or close this one until the check at the end is done."
         ),
@@ -113,7 +133,7 @@ pub fn steps(place: &str, file: &str) -> Vec<String> {
         "Look at Creator once more, and at warnings in the window. If anything looks wrong, close the window: nothing is uploaded yet.".into(),
         "Press Import, once. This uploads, and can't be undone.".into(),
         "Wait until Studio says it is done. If it shows an error, don't press Import again: write down what it says.".into(),
-        "Leave the model as it is, and tell your agent that you are done. It runs asset.import_by_hand again with the same input, which checks what arrived.".into(),
+        "Leave the model and its name as they are, and tell your agent that you are done. It runs asset.import_by_hand again with the same input, which checks what arrived.".into(),
     ];
     let numbered = steps.iter().enumerate();
     numbered

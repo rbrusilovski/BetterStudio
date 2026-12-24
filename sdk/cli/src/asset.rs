@@ -1,6 +1,7 @@
 //! `betterstudio asset approve-upload`: a person says yes to uploading one version of one model file,
 //! once (roadmap 2E). It is no operation, because no agent may say yes: it runs here, asks on the
-//! terminal, and has no option that answers for them. It uploads nothing.
+//! terminal, and has no option that answers for them. It uploads nothing. An agent with a terminal of
+//! its own can still answer it: `docs/upload-by-hand.md`.
 
 use betterstudio_core::ops::asset::unreadable;
 use betterstudio_core::ops::by_hand::can_import;
@@ -50,9 +51,18 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     let earlier = spot.find();
 
     let file = &model.file;
+    // Another folder that the project names can hold a file with the same path.
+    let folder = match path.root_index() {
+        0 => String::new(),
+        _ => format!(
+            "# In a folder outside the usual project folder: {:?}\n",
+            project.roots().spelled(&path)
+        ),
+    };
     out.human(&format!(
         "# Say yes to one upload to Roblox?\n\
          # File: {:?}\n\
+         {folder}\
          # SHA-256: {}\n\
          # Size: {} bytes\n\
          # Uploaded: {}, and whatever else is in the file\n\
@@ -68,8 +78,8 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     if let Ok(Some(yes)) = &earlier
         && let Some(import) = &yes.import
     {
-        let what = match &import.arrived {
-            Some(at) => format!("was imported already, and seen in Studio at {at}"),
+        let what = match &import.seen {
+            Some(seen) => format!("was imported already, and seen in Studio at {}", seen.at),
             None => format!(
                 "got its steps at {}, and may have been imported without BetterStudio seeing it",
                 import.since
@@ -86,7 +96,14 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     }
     let question = "# To say yes, type {number}. Anything else changes nothing: ";
     if !types_the_number(question)? {
-        return Err(no_yes("that wasn't the number, so there is no yes"));
+        return Err(no_yes(match &earlier {
+            Ok(None) => "that wasn't the number, so there is no yes",
+            Ok(Some(yes)) if yes.import.is_none() => {
+                "that wasn't the number, so nothing changed. The yes you gave this file before still \
+                 counts. To take it back, delete .betterstudio/imports/ in your home folder"
+            }
+            _ => "that wasn't the number, so there is no new yes, and nothing changed",
+        }));
     }
     // The very bytes that were shown: the file isn't read again.
     let named = path.relative_string();

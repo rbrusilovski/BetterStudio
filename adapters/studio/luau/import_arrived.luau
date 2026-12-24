@@ -1,10 +1,12 @@
 -- Looks for what a person brought into the place by hand (roadmap 2E). It may wait, and changes
--- nothing in the place. Every mesh that Roblox holds has an asset ID, so what arrived is the parts
--- whose mesh has an ID that wasn't in the place before.
+-- nothing in the place. Every mesh that Roblox holds has an asset ID, so what is new is the parts
+-- whose mesh has an ID that wasn't in the place before. A model with params.tag in its name is the
+-- import that is looked for.
 --
 -- Without params.known it answers with the asset IDs of all the meshes there are now, and leaves
 -- params.mark in Studio's memory, which goes when the place is closed. With params.known, which are
 -- those IDs, it answers with the parts whose ID isn't one of them, a page at a time from params.from.
+-- Each page has every model that holds one, and every model with the tag, whatever it holds.
 -- `shape` lets the reader see that something changed between two pages.
 local AssetService = game:GetService("AssetService")
 
@@ -19,17 +21,32 @@ local function asset_id(text)
 	return string.match(text, "^rbxassetid://(%d+)$") or string.match(text, "roblox%.com/asset/?%?id=(%d+)$")
 end
 
-local services = { workspace, game:GetService("ServerStorage"), game:GetService("ReplicatedStorage") }
+-- Every mesh part and model, wherever it is in the place. Studio keeps some services of its own from
+-- being read. Nobody imports into those, but the usual three have to be read.
+local usual = { workspace, game:GetService("ServerStorage"), game:GetService("ReplicatedStorage") }
+local mesh_parts, all_models = {}, {}
+for _, service in game:GetChildren() do
+	local ok, why = pcall(function()
+		for _, instance in service:GetDescendants() do
+			if instance:IsA("MeshPart") then
+				table.insert(mesh_parts, instance)
+			elseif instance:IsA("Model") then
+				table.insert(all_models, instance)
+			end
+		end
+	end)
+	if not ok and table.find(usual, service) then
+		error(why, 0)
+	end
+end
 
 if params.known == nil then
 	local ids, seen = {}, {}
-	for _, service in services do
-		for _, instance in service:GetDescendants() do
-			local id = instance:IsA("MeshPart") and asset_id(instance.MeshId)
-			if id and not seen[id] then
-				seen[id] = true
-				table.insert(ids, id)
-			end
+	for _, part in mesh_parts do
+		local id = asset_id(part.MeshId)
+		if id and not seen[id] then
+			seen[id] = true
+			table.insert(ids, id)
 		end
 	end
 	if #ids > params.most then
@@ -48,52 +65,80 @@ for _, id in params.known do
 	known[id] = true
 end
 
--- The outermost model a part is in, and the names between the two. That model's own name says nothing:
--- it is the file's.
-local function outermost(part)
-	local top, above, names, between = nil, part.Parent, {}, {}
-	while above and not table.find(services, above) do
-		if above:IsA("Model") then
-			top, between = above, table.clone(names)
+local function has_tag(model)
+	return string.find(model.Name, params.tag, 1, true) ~= nil
+end
+
+-- The outermost model with the tag that `instance` is or is in, or else the outermost model, and the
+-- names between the two. That model's own name says nothing: it is the file's.
+local function outermost(instance)
+	local top, between, tagged, names = nil, {}, false, {}
+	local at = instance
+	while at and at ~= game and at.Parent ~= game do
+		if at:IsA("Model") and (has_tag(at) or not tagged) then
+			top, between, tagged = at, table.clone(names), has_tag(at)
 		end
-		table.insert(names, clean(above.Name))
-		above = above.Parent
+		if at ~= instance then
+			table.insert(names, clean(at.Name))
+		end
+		at = at.Parent
 	end
 	return top, between
 end
 
 local parts, tops, places = {}, {}, {}
+local function place_of(top)
+	if top and not places[top] then
+		table.insert(tops, top)
+		places[top] = #tops
+	end
+	return top and places[top]
+end
 local shape = 5381
-for _, service in services do
-	for _, instance in service:GetDescendants() do
-		local id = instance:IsA("MeshPart") and asset_id(instance.MeshId)
-		if id and not known[id] then
-			local top, names = outermost(instance)
-			if top and not places[top] then
-				table.insert(tops, top)
-				places[top] = #tops
-			end
-			table.insert(parts, { instance = instance, id = id, top = top and places[top], above = names })
-			for _, letter in { string.byte(id .. "/" .. instance:GetFullName(), 1, 300) } do
-				shape = (shape * 33 + letter) % 4294967296
-			end
-		end
+local function shaped(text)
+	for _, letter in { string.byte(text, 1, 300) } do
+		shape = (shape * 33 + letter) % 4294967296
+	end
+end
+for _, part in mesh_parts do
+	local id = asset_id(part.MeshId)
+	if id and not known[id] then
+		local top, names = outermost(part)
+		table.insert(parts, { instance = part, id = id, top = place_of(top), above = names })
+		shaped(id .. "/" .. part:GetFullName())
+	end
+end
+for _, model in all_models do
+	if has_tag(model) then
+		place_of(outermost(model))
+		shaped(model:GetFullName())
 	end
 end
 
--- Each model, with its parts whose mesh has no asset ID: they didn't get to Roblox, or were built here.
+-- Each model, with its parts whose mesh has no asset ID (they didn't get to Roblox, or were built
+-- here), and how many have one that was in the place before.
 local models = {}
 for i, top in tops do
-	local without, first = 0, {}
+	local without, first, old = 0, {}, 0
 	for _, instance in top:GetDescendants() do
-		if instance:IsA("MeshPart") and not asset_id(instance.MeshId) then
+		local id = instance:IsA("MeshPart") and asset_id(instance.MeshId)
+		if id == nil then
 			without += 1
 			if #first < 20 then
 				table.insert(first, clean(instance.Name))
 			end
+		elseif id and known[id] then
+			old += 1
 		end
 	end
-	models[i] = { path = clean(top:GetFullName()), without_id = without, first_without_id = first }
+	models[i] = {
+		name = clean(top.Name),
+		path = clean(top:GetFullName()),
+		has_tag = has_tag(top),
+		without_id = without,
+		first_without_id = first,
+		not_new = old,
+	}
 end
 
 -- The asset IDs of a part's color, normal, roughness and metalness pictures, or "" for none.

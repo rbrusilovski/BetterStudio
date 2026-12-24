@@ -1,9 +1,11 @@
 //! What a person brought into the place by hand, compared with the file (roadmap 2E). BetterStudio
 //! never imports that way itself: Studio's own importer puts the meshes on Roblox, so a person does it.
 //!
-//! What arrived is told by its asset IDs. The IDs in the place are noted before the person gets the
-//! steps, and only a part whose mesh has another one counts afterwards. So nothing that was there
-//! before, and no local build, can be taken for it.
+//! What arrived has to pass two checks. The person imports a copy of the file whose name holds a tag
+//! made for that one import, and Studio names the model after the file: so a model with the tag is this
+//! import, and not one that only looks like it. And the asset IDs in the place are noted before the
+//! person gets the steps, and only a part whose mesh has another one counts afterwards. So nothing that
+//! was there before, and no local build, can be taken for it.
 //!
 //! Studio's importer arranges things its own way: it makes one part for each material, adds models
 //! around them, and changes names. So parts are matched by their size and triangles, and by name only
@@ -46,16 +48,16 @@ pub struct Before {
 /// What became of an import by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrivedResult {
-    /// Every part of the file is there, with its mesh and pictures on Roblox.
+    /// Every part of the file is there, and each mesh and picture that was looked for has an asset ID.
     Arrived,
-    /// No part with a new mesh is in the place.
+    /// The import isn't in the place. Something else that is new may be.
     NothingArrived,
-    /// Something new is there, but not what is in this file.
+    /// The import is there, but isn't what is in the file.
     NotThisFile,
     /// Some of the file is there, and the rest isn't.
     PartlyArrived,
-    /// The sizes are right, but the names aren't, and Studio didn't let the triangles be counted. So
-    /// it may be this file or another.
+    /// It may be this file or another: a new model fits, but doesn't have the tag. Or one has it, and
+    /// the sizes are right, but the names aren't, and Studio didn't let the triangles be counted.
     CantTell,
 }
 
@@ -81,7 +83,7 @@ pub struct ArrivedPart {
 /// What is missing or wrong.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ArrivedDifference {
-    /// `missing`, `unexpected`, `picture_missing` or `no_asset_id`.
+    /// `missing`, `unexpected`, `picture_missing`, `no_asset_id` or `not_new`.
     pub what: String,
     /// The object in the file, or the part in Studio.
     pub name: String,
@@ -95,6 +97,9 @@ pub struct Arrival {
     /// What became of it. An answer says so in its own words.
     #[serde(skip)]
     pub result: ArrivedResult,
+    /// Whether the model below is this import, by its tag or because it was seen before.
+    #[serde(skip)]
+    pub is_ours: bool,
     /// The model it is in. None when nothing arrived, or it is in no model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -110,7 +115,8 @@ pub struct Arrival {
     pub arranged_differently: Vec<String>,
     /// Other new models in the place, which aren't the one above.
     pub also_there: Vec<String>,
-    /// Whether one of those is this file too, so that it was imported more than once.
+    /// Whether one of those is this file too, with meshes of its own, so that it seems to have been
+    /// imported more than once.
     pub twice: bool,
 }
 
@@ -147,9 +153,47 @@ struct Found {
 
 #[derive(Debug, Clone, Deserialize)]
 struct FoundModel {
+    name: String,
     path: String,
+    has_tag: bool,
     without_id: usize,
     first_without_id: Vec<String>,
+    /// How many of its meshes were in the place before.
+    not_new: usize,
+}
+
+/// The import to look for.
+#[derive(Debug, Clone, Copy)]
+pub struct Sought<'a> {
+    /// The mark that [`StudioAdapter::before_import`] left.
+    pub mark: &'a str,
+    /// What it found.
+    pub known: &'a [String],
+    /// The copy's name without `.glb`, which ends in a [`tag`].
+    pub name: &'a str,
+    /// The asset IDs of its meshes, if it was seen before. It is known by them once it was renamed.
+    pub seen: &'a [String],
+    /// What is in it.
+    pub file: &'a ModelFile,
+}
+
+/// What every tag starts with.
+const TAG: &str = "-bs";
+/// How many letters and digits follow.
+const TAG_LETTERS: usize = 8;
+
+/// The tag for one import, for the end of its copy's name: `id` is eight hexadecimal letters that no
+/// other import has.
+pub fn tag(id: &str) -> String {
+    format!("{TAG}{id}")
+}
+
+/// Whether a name holds the tag of an import, whichever it is.
+fn has_some_tag(name: &str) -> bool {
+    name.match_indices(TAG).any(|(at, _)| {
+        let id = name[at + TAG.len()..].chars().take(TAG_LETTERS);
+        id.filter(char::is_ascii_hexdigit).count() == TAG_LETTERS
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,21 +227,20 @@ impl StudioAdapter {
         self.look_for_arrival(studio_id, params).await
     }
 
-    /// Looks for what a person imported since [`StudioAdapter::before_import`] with this `mark`, and
-    /// compares it with `file`.
+    /// Looks for what a person imported since [`StudioAdapter::before_import`], and compares it with
+    /// the file.
     pub async fn arrived(
         &self,
         studio_id: &str,
-        mark: &str,
-        known: &[String],
-        file: &ModelFile,
+        sought: Sought<'_>,
     ) -> Result<Arrival, OperationError> {
+        let tag = &sought.name[sought.name.rfind(TAG).unwrap_or(0)..];
         'again: for _ in 0..READ_TRIES {
             let mut parts: Vec<Found> = Vec::new();
             let mut first = None;
             loop {
                 let params = json!({
-                    "mark": mark, "known": known, "from": parts.len(),
+                    "mark": sought.mark, "known": sought.known, "tag": tag, "from": parts.len(),
                     "page": CALL_NODES, "seconds": CALL_SECONDS,
                 });
                 let page: Page = self.look_for_arrival(studio_id, params).await?;
@@ -208,7 +251,7 @@ impl StudioAdapter {
                 let none = page.parts.is_empty();
                 parts.extend(page.parts);
                 if parts.len() >= page.total || none {
-                    return Ok(compare(file, &page.models, &parts));
+                    return Ok(compare(sought, &page.models, &parts));
                 }
             }
         }
@@ -352,6 +395,32 @@ fn name_fit(wanted: &Wanted<'_>, names: &[String]) -> u8 {
     }
 }
 
+/// How a part's pictures fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PictureFit {
+    Same,
+    /// It has more than the file gives it.
+    Enough,
+    Missing,
+}
+
+/// Whether a part has a color picture, a normal one, and one for roughness or metalness.
+fn pictures_of(part: &Found) -> [bool; 3] {
+    let [color, normal, roughness, metalness] = part.pictures.each_ref().map(|id| !id.is_empty());
+    [color, normal, roughness || metalness]
+}
+
+fn picture_fit(wanted: &Wanted<'_>, part: &Found) -> PictureFit {
+    let there = pictures_of(part);
+    if there == wanted.pictures {
+        PictureFit::Same
+    } else if (0..3).all(|kind| there[kind] || !wanted.pictures[kind]) {
+        PictureFit::Enough
+    } else {
+        PictureFit::Missing
+    }
+}
+
 /// The new parts of one model, matched with the file.
 struct Matched {
     result: ArrivedResult,
@@ -372,7 +441,12 @@ fn match_up(wanted: &[Wanted<'_>], parts: &[&Found], model: Option<&FoundModel>)
     // Longer names go first, so that `Crate` doesn't take what `Crate lid` needs.
     let mut order: Vec<usize> = (0..wanted.len()).collect();
     order.sort_by_key(|at| std::cmp::Reverse(wanted[*at].names[0].len()));
-    for pass in 0..=NO_NAME {
+    // Parts that are alike but for their pictures are told apart by those. So the order in which Studio
+    // lists them makes no difference.
+    for (pictures, pass) in [PictureFit::Same, PictureFit::Enough, PictureFit::Missing]
+        .into_iter()
+        .flat_map(|fit| (0..=NO_NAME).map(move |pass| (fit, pass)))
+    {
         for &at in &order {
             if of[at].is_some() {
                 continue;
@@ -380,6 +454,7 @@ fn match_up(wanted: &[Wanted<'_>], parts: &[&Found], model: Option<&FoundModel>)
             let fits = |i: &usize| {
                 let (want, part) = (&wanted[at], parts[*i]);
                 !taken[*i]
+                    && picture_fit(want, part) == pictures
                     && name_fit(want, &names[*i]) == pass
                     && size_fit(want, part.size) != SizeFit::No
                     // Without a count, the name has to say it.
@@ -421,10 +496,8 @@ fn match_up(wanted: &[Wanted<'_>], parts: &[&Found], model: Option<&FoundModel>)
         let Some(part) = i.map(|i| parts[i]) else {
             continue;
         };
-        let [color, normal, roughness, metalness] =
-            part.pictures.each_ref().map(|id| !id.is_empty());
         let kinds = ["color", "normal", "roughness or metalness"];
-        let there = [color, normal, roughness || metalness];
+        let there = pictures_of(part);
         for (kind, name) in kinds.iter().enumerate() {
             if want.pictures[kind] && !there[kind] {
                 differences.push(ArrivedDifference {
@@ -439,7 +512,17 @@ fn match_up(wanted: &[Wanted<'_>], parts: &[&Found], model: Option<&FoundModel>)
         differences.push(ArrivedDifference {
             what: "no_asset_id".into(),
             name: name.clone(),
-            detail: "its mesh isn't on Roblox".into(),
+            detail: "its mesh has no asset ID, so it was made here or its upload failed".into(),
+        });
+    }
+    if let Some(model) = model.filter(|model| model.not_new > 0) {
+        differences.push(ArrivedDifference {
+            what: "not_new".into(),
+            name: model.path.clone(),
+            detail: format!(
+                "{} of its meshes were in the place before the steps were given, so they don't count",
+                model.not_new
+            ),
         });
     }
     let result = if could_be {
@@ -458,10 +541,28 @@ fn match_up(wanted: &[Wanted<'_>], parts: &[&Found], model: Option<&FoundModel>)
     }
 }
 
-fn compare(file: &ModelFile, models: &[FoundModel], found: &[Found]) -> Arrival {
-    let wanted = wanted(file);
+/// The new parts of one model, or those in none.
+struct Group<'a> {
+    model: Option<&'a FoundModel>,
+    parts: Vec<&'a Found>,
+    /// Whether it is the import that is looked for.
+    is_ours: bool,
+}
+
+impl Group<'_> {
+    fn line(&self) -> String {
+        match self.model {
+            Some(model) => format!("{} ({} new parts)", model.path, self.parts.len()),
+            None => format!("{} new parts in no model", self.parts.len()),
+        }
+    }
+}
+
+fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arrival {
+    let wanted = wanted(sought.file);
     let mut arrival = Arrival {
         result: ArrivedResult::NothingArrived,
+        is_ours: false,
         path: None,
         parts_in_file: wanted.len(),
         parts_matched: 0,
@@ -471,43 +572,92 @@ fn compare(file: &ModelFile, models: &[FoundModel], found: &[Found]) -> Arrival 
         also_there: Vec::new(),
         twice: false,
     };
-    let mut groups: BTreeMap<Option<usize>, Vec<&Found>> = BTreeMap::new();
-    for part in found {
-        groups.entry(part.model).or_default().push(part);
-    }
-    let model_of = |at: Option<usize>| at.and_then(|at| models.get(at.checked_sub(1)?));
-    let mut all: Vec<_> = groups
-        .into_iter()
-        .map(|(at, parts)| {
-            let model = model_of(at);
-            (model, match_up(&wanted, &parts, model), parts)
+    let mut groups: Vec<Group<'_>> = (models.iter().map(Some).chain([None]))
+        .enumerate()
+        .map(|(at, model)| {
+            let is_in = |part: &&Found| part.model.unwrap_or(models.len() + 1) == at + 1;
+            let mut parts: Vec<&Found> = found.iter().filter(is_in).collect();
+            let has_tag = model.is_some_and(|model| model.has_tag);
+            let was_seen = |part: &&Found| sought.seen.contains(&part.mesh_id);
+            let is_ours = has_tag || parts.iter().any(was_seen);
+            if is_ours && !has_tag {
+                // Renamed since. Whatever else is in that model now isn't about this import.
+                parts.retain(was_seen);
+            }
+            Group {
+                model,
+                parts,
+                is_ours,
+            }
+        })
+        .filter(|group| group.is_ours || !group.parts.is_empty())
+        .collect();
+
+    // The first of the best, among those that are this import. If none is, one that looks like it.
+    arrival.is_ours = groups.iter().any(|group| group.is_ours);
+    let all: Vec<Option<Matched>> = (groups.iter())
+        .map(|group| {
+            let of_another = group.model.is_some_and(|model| has_some_tag(&model.name));
+            if arrival.is_ours {
+                (group.is_ours).then(|| match_up(&wanted, &group.parts, group.model))
+            } else {
+                let matched =
+                    (!of_another).then(|| match_up(&wanted, &group.parts, group.model))?;
+                let could_be = [ArrivedResult::Arrived, ArrivedResult::CantTell];
+                could_be.contains(&matched.result).then_some(matched)
+            }
         })
         .collect();
-    let rank = |matched: &Matched| {
+    let rank = |at: &usize| {
+        let matched = all[*at].as_ref()?;
         let whole = matched.result == ArrivedResult::Arrived;
-        (whole, matched.of.iter().flatten().count())
+        Some((whole, matched.of.iter().flatten().count()))
     };
-    // The first of the best.
-    let best = (0..all.len()).rev().max_by_key(|at| rank(&all[*at].1));
-    let Some((model, matched, parts)) = best.map(|at| all.remove(at)) else {
-        return arrival;
+    let best = (0..all.len()).rev().max_by_key(rank);
+    let best = best.filter(|at| all[*at].is_some());
+    let mesh_ids = |at: usize| groups[at].parts.iter().map(|part| &part.mesh_id);
+    let is_whole = |at: usize| {
+        let matched = all[at].as_ref();
+        matched.is_some_and(|matched| matched.result == ArrivedResult::Arrived)
     };
-    arrival.twice = all
-        .iter()
-        .any(|(_, m, _)| m.result == ArrivedResult::Arrived)
-        && matched.result == ArrivedResult::Arrived;
-    arrival.also_there = all
-        .iter()
-        .map(|(model, _, parts)| match model {
-            Some(model) => format!("{} ({} new parts)", model.path, parts.len()),
-            None => format!("{} new parts in no model", parts.len()),
-        })
+    // One made by copying the model in Studio has the same meshes, and was never uploaded.
+    arrival.twice = best.is_some_and(|best| {
+        let is_another = |at: usize| !mesh_ids(at).any(|id| mesh_ids(best).any(|own| own == id));
+        let mut others = (0..all.len()).filter(|at| *at != best);
+        arrival.is_ours && is_whole(best) && others.any(|at| is_whole(at) && is_another(at))
+    });
+    arrival.also_there = (groups.iter().enumerate())
+        .filter(|(at, _)| Some(*at) != best)
+        .map(|(_, group)| group.line())
         .collect();
     cut(&mut arrival.also_there, |more| format!("and {more} more"));
+    let Some(best) = best else {
+        return arrival;
+    };
+    let Group { model, parts, .. } = groups.swap_remove(best);
+    let mut all = all;
+    let mut matched = all.swap_remove(best).expect("the best was compared");
+    if !arrival.is_ours {
+        matched.result = ArrivedResult::CantTell;
+    }
     arrival.result = matched.result;
     arrival.path = model.map(|model| model.path.clone());
     arrival.parts_matched = matched.of.iter().flatten().count();
-    arrival.arranged_differently = arranged(&wanted, &matched, &parts);
+    let renamed = model
+        .filter(|model| model.name != sought.name)
+        .map(|model| {
+            format!(
+                "The file is {:?}, and the model is named {:?}",
+                sought.name, model.name
+            )
+        });
+    arrival.arranged_differently = renamed
+        .into_iter()
+        .chain(arranged(&wanted, &matched, &parts))
+        .collect();
+    cut(&mut arrival.arranged_differently, |more| {
+        format!("And {more} more like these")
+    });
     let without_id = model.map_or(0, |m| m.without_id - m.first_without_id.len());
     let more = matched.differences.len().saturating_sub(MOST_NAMED) + without_id;
     arrival.differences = matched.differences;
@@ -565,7 +715,6 @@ fn arranged(wanted: &[Wanted<'_>], matched: &Matched, parts: &[&Found]) -> Vec<S
             ));
         }
     }
-    cut(&mut notes, |more| format!("And {more} more like these"));
     notes
 }
 

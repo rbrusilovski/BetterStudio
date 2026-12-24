@@ -212,6 +212,15 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     let mode = std::fs::metadata(world.imports()).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o700);
 
+    // A wrong number doesn't take back the yes from before, and says so.
+    let (code, said) = at_a_terminal(&world, |_| "n".into());
+    assert_eq!(code, Some(5));
+    assert!(
+        said.contains("before still counts") && !said.contains("NOTE"),
+        "{said}"
+    );
+    assert_eq!(world.spot().find().unwrap().as_ref(), Some(&yes));
+
     // Asked again for the same file, the person hears that it may be there already.
     use betterstudio_core::ops::by_hand::yes::Import;
     let mut used = yes.clone();
@@ -221,7 +230,7 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         mark: "m".into(),
         known: vec![],
         since: "2026-01-02T03:04:05.000Z".into(),
-        arrived: None,
+        seen: None,
     });
     assert!(world.spot().change(&yes, &used).unwrap());
     let (_, said) = at_a_terminal(&world, |_| "n".into());
@@ -260,8 +269,8 @@ fn faked_by_writing_the_note_itself() {
 }
 
 #[test]
-fn a_yes_in_another_home_folder_doesnt_count_here() {
-    let world = World::new();
+fn faked_with_another_home_folder() {
+    let mut world = World::new();
     let daemon = Foreground::start(&world.env);
     let project = Project::open(world.project.path()).unwrap();
     let path = project.roots().resolve(FILE).unwrap();
@@ -271,5 +280,11 @@ fn a_yes_in_another_home_folder_doesnt_count_here() {
     spot.give(FILE, &Model::read(&fixture("multi_material_prop")).unwrap())
         .unwrap();
     assert!(world.is_refused());
+    daemon.stop();
+    // But an agent can start BetterStudio with that one as its home folder.
+    world.env.set("HOME", elsewhere.path());
+    world.env.set("USERPROFILE", elsewhere.path());
+    let daemon = Foreground::start(&world.env);
+    assert!(!world.is_refused());
     daemon.stop();
 }

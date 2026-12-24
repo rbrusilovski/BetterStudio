@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use betterstudio_adapter_studio::StudioAdapter;
-use betterstudio_adapter_studio::import::arrived::{Arrival, ArrivedResult, Before, cant_import};
+use betterstudio_adapter_studio::import::arrived::{
+    Arrival, ArrivedResult, Before, Sought, cant_import,
+};
 use betterstudio_model_file::{ModelFile, read_bytes, read_file};
 use betterstudio_protocol::{ErrorCode, OperationError};
 
@@ -15,6 +17,8 @@ use crate::mock_studio::MockStudio;
 use crate::support::{LogDir, STUDIO, world_config};
 
 const MARK: &str = "mark-1";
+/// What the copy to import is named, and so the model.
+const NAME: &str = "Prop-bs0123abcd";
 
 fn fixture(name: &str) -> ModelFile {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/glb");
@@ -44,8 +48,24 @@ impl Setup {
     }
 
     async fn look(&self, before: &Before, file: &ModelFile) -> Result<Arrival, OperationError> {
-        let look = self.adapter.arrived(STUDIO, MARK, &before.ids, file);
-        look.await
+        self.look_again(before, file, &[]).await
+    }
+
+    /// A look after the import was seen with these mesh IDs.
+    async fn look_again(
+        &self,
+        before: &Before,
+        file: &ModelFile,
+        seen: &[String],
+    ) -> Result<Arrival, OperationError> {
+        let sought = Sought {
+            mark: MARK,
+            known: &before.ids,
+            name: NAME,
+            seen,
+            file,
+        };
+        self.adapter.arrived(STUDIO, sought).await
     }
 
     fn import(&self, name: &str, pieces: &[Piece]) {
@@ -57,8 +77,10 @@ impl Setup {
 async fn after(file: &ModelFile, pieces: &[Piece]) -> Arrival {
     let s = Setup::new();
     let before = s.before().await;
-    s.import("Prop", pieces);
-    s.look(&before, file).await.unwrap()
+    s.import(NAME, pieces);
+    let found = s.look(&before, file).await.unwrap();
+    assert!(found.is_ours);
+    found
 }
 
 fn whats(arrival: &Arrival) -> Vec<&str> {
@@ -79,7 +101,7 @@ async fn every_fixture_that_is_a_prop_arrives() {
         let all = pieces(&file, 100);
         let found = after(&file, &all).await;
         assert_eq!(found.result, ArrivedResult::Arrived, "{name}: {found:#?}");
-        assert_eq!(found.path.as_deref(), Some("Workspace.Prop"));
+        assert_eq!(found.path.as_deref(), Some("Workspace.Prop-bs0123abcd"));
         assert_eq!(found.parts.len(), all.len());
         assert!(found.parts_in_file == all.len() && found.parts_matched == all.len());
         for (part, made) in found.parts.iter().zip(&all) {
@@ -223,7 +245,7 @@ async fn names_that_changed_and_axes_that_turned_are_listed_and_no_fault() {
     let found = after(&file, &turned).await;
     assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
     let notes = found.arranged_differently.join("\n");
-    assert!(notes.contains("is the part \"Workspace.Prop.Something_Node.Renamed\""));
+    assert!(notes.contains("is the part \"Workspace.Prop-bs0123abcd.Something_Node.Renamed\""));
     assert!(notes.contains("lie another way"), "{notes}");
 }
 
@@ -277,23 +299,152 @@ async fn a_second_import_and_other_new_models_are_named() {
     let s = Setup::new();
     let before = s.before().await;
     s.import("Other", &pieces(&fixture("lopsided_axes"), 300));
-    s.import("Prop", &pieces(&file, 100));
+    s.import(NAME, &pieces(&file, 100));
     let found = s.look(&before, &file).await.unwrap();
     assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
-    assert_eq!(found.path.as_deref(), Some("Workspace.Prop"));
+    assert_eq!(found.path.as_deref(), Some("Workspace.Prop-bs0123abcd"));
     assert!(found.also_there[0].starts_with("Workspace.Other ("));
-    assert!(!found.twice);
-    s.import("Prop", &pieces(&file, 200));
+    // A copy that was made in Studio is no second upload.
+    s.import(NAME, &pieces(&file, 100));
+    assert!(!s.look(&before, &file).await.unwrap().twice);
+    s.import(NAME, &pieces(&file, 200));
     let found = s.look(&before, &file).await.unwrap();
     assert_eq!(found.result, ArrivedResult::Arrived);
     assert!(found.twice, "{found:#?}");
+}
 
-    // Moved, renamed, and out of its model: still found.
-    let code = "for _, c in workspace:GetChildren() do if c:IsA('Model') and c.Name == 'Prop' then \
-                c.Name = 'Mine' c.Parent = game:GetService('ReplicatedStorage') break end end";
-    s.studio.person::<()>(code);
+/// Once it was seen, a person may do with it what they like: its meshes tell what it is.
+#[tokio::test]
+async fn it_is_found_wherever_it_is_and_whatever_its_name() {
+    let file = fixture("multi_material_prop");
+    let s = Setup::new();
+    let before = s.before().await;
+    s.import(NAME, &pieces(&file, 100));
+    s.studio.person::<()>(&format!(
+        "local shelf = Instance.new('Folder') shelf.Name = 'StarterPack' shelf.Parent = game \
+         workspace['{NAME}'].Parent = shelf"
+    ));
     let found = s.look(&before, &file).await.unwrap();
-    assert_eq!(found.result, ArrivedResult::Arrived);
+    assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
+    let seen: Vec<String> = found.parts.iter().map(|p| p.mesh_id.clone()).collect();
+
+    // In a group with another new model, before and after it gets a name of the person's own.
+    s.import("Set", &pieces(&fixture("lopsided_axes"), 300));
+    s.studio.person::<()>(&format!(
+        "game.StarterPack['{NAME}'].Parent = workspace.Set"
+    ));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
+    s.studio
+        .person::<()>(&format!("workspace.Set['{NAME}'].Name = 'Mine'"));
+    let found = s.look_again(&before, &file, &seen).await.unwrap();
+    assert!(found.is_ours);
+    assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
+    assert!(found.arranged_differently[0].contains("is named"));
+    // Without having been seen, it is in a model with other things, under no name of its own.
+    let found = s.look(&before, &file).await.unwrap();
+    assert!(!found.is_ours && found.result != ArrivedResult::Arrived);
+}
+
+/// Two files can differ only in what the check can't see, such as a color.
+#[tokio::test]
+async fn one_that_only_looks_like_it_never_arrived() {
+    let file = fixture("multi_material_prop");
+    let s = Setup::new();
+    let before = s.before().await;
+    // Another prop doesn't fit, and one with the tag of another import isn't this one.
+    s.import("Barrel", &pieces(&fixture("lopsided_axes"), 300));
+    s.import("Prop-bs99999999", &pieces(&file, 100));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::NothingArrived, "{found:#?}");
+    assert!(!found.is_ours && found.path.is_none());
+    assert_eq!(found.also_there.len(), 2);
+    // With no tag at all, nobody can tell.
+    s.import("Prop", &pieces(&file, 200));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::CantTell, "{found:#?}");
+    assert_eq!(found.path.as_deref(), Some("Workspace.Prop"));
+    assert!(found.arranged_differently[0].contains("\"Prop-bs0123abcd\""));
+}
+
+/// What was anywhere in the place before doesn't count, even under the right name.
+#[tokio::test]
+async fn an_old_model_doesnt_count_wherever_it_was() {
+    let file = fixture("multi_material_prop");
+    let s = Setup::new();
+    s.import("Old", &pieces(&file, 500));
+    s.studio.person::<()>(
+        "local shelf = Instance.new('Folder') shelf.Name = 'StarterPack' shelf.Parent = game \
+         workspace.Old.Parent = shelf",
+    );
+    let before = s.before().await;
+    assert_eq!(before.ids.len(), 3);
+    s.studio
+        .person::<()>("game.StarterPack.Old.Parent = workspace");
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::NothingArrived);
+    s.studio
+        .person::<()>(&format!("workspace.Old.Name = '{NAME}'"));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::PartlyArrived, "{found:#?}");
+    assert_eq!(whats(&found).last(), Some(&"not_new"));
+
+    // One that was deleted before the steps, and that undo brings back.
+    let s = Setup::new();
+    s.import("Old", &pieces(&file, 500));
+    s.studio.person::<()>("workspace.Old:Destroy()");
+    let before = s.before().await;
+    assert!(before.ids.is_empty());
+    s.studio.person::<()>("undo()");
+    let found = s.look(&before, &file).await.unwrap();
+    assert_ne!(found.result, ArrivedResult::Arrived, "{found:#?}");
+    assert!(!found.is_ours);
+}
+
+#[tokio::test]
+async fn an_upload_that_failed_whole_is_seen() {
+    let file = fixture("multi_material_prop");
+    let mut all = pieces(&file, 100);
+    for piece in &mut all {
+        piece.mesh_id = None;
+    }
+    let found = after(&file, &all).await;
+    assert_eq!(found.result, ArrivedResult::PartlyArrived, "{found:#?}");
+    let names = ["missing", "missing", "missing"];
+    assert_eq!(whats(&found)[..3], names);
+    assert_eq!(whats(&found)[3], "no_asset_id");
+}
+
+/// Two parts can be alike but for a picture. Studio may list them in any order.
+#[tokio::test]
+async fn the_order_of_the_parts_makes_no_difference() {
+    let mut file = fixture("multi_material_prop");
+    let object = (file.objects.iter()).find_map(|object| object.mesh);
+    let mesh = &mut file.meshes[object.unwrap()];
+    let has_picture =
+        |m: &Option<usize>| m.is_some_and(|m| file.materials[m].color_image.is_some());
+    let painted = mesh
+        .pieces
+        .iter()
+        .find(|piece| has_picture(&piece.material));
+    let painted = painted.expect("a piece with a picture").clone();
+    let mut bare = painted.clone();
+    bare.material = None;
+    for pieces_in_file in [[painted.clone(), bare.clone()], [bare, painted]] {
+        file.meshes[object.unwrap()].pieces = pieces_in_file.to_vec();
+        let mut all = pieces(&file, 100);
+        for _ in 0..2 {
+            let found = after(&file, &all).await;
+            assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
+            all.reverse();
+        }
+        // It still notices that the picture isn't there.
+        for piece in &mut all {
+            piece.maps = [None; 4];
+        }
+        let found = after(&file, &all).await;
+        assert_eq!(whats(&found), ["picture_missing"], "{found:#?}");
+    }
 }
 
 #[tokio::test]
@@ -305,13 +456,16 @@ async fn a_large_model_is_read_in_pages_and_again_if_it_changes() {
     let file = read_bytes(&glb::glb(&objects, &points, &triangles)).unwrap();
     let s = Setup::new();
     let before = s.before().await;
-    s.import("Prop", &pieces(&file, 1000));
+    s.import(NAME, &pieces(&file, 1000));
     // The first call is `before`. The model changes between the first and the second page.
-    s.studio
-        .before("import_arrived", 3, "workspace.Prop.Name = 'Late'");
+    s.studio.before(
+        "import_arrived",
+        3,
+        "workspace['Prop-bs0123abcd'].Name = 'Late-bs0123abcd'",
+    );
     let found = s.look(&before, &file).await.unwrap();
     assert_eq!(found.result, ArrivedResult::Arrived);
-    assert_eq!(found.path.as_deref(), Some("Workspace.Late"));
+    assert_eq!(found.path.as_deref(), Some("Workspace.Late-bs0123abcd"));
     assert_eq!(found.parts.len(), 250);
     assert_eq!(s.studio.count("import_arrived"), 1 + 2 + 3);
     // Names from the file are data, and a long list is cut.

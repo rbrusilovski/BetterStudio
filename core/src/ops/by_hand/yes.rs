@@ -2,17 +2,22 @@
 //!
 //! It is kept in `.betterstudio/imports/` in the person's home folder, outside the project, with a copy
 //! of the very bytes the person said yes to. That copy is what they import, so a file that changes in
-//! the project afterwards changes nothing in what is uploaded.
+//! the project afterwards changes nothing in what is uploaded. The copy's name ends in a tag made for
+//! this one yes. Studio names the model after it, which tells this import from any other.
 //!
 //! This keeps an honest agent honest, and shows a person what they agree to. It can't stop a program
 //! that runs as the person: `docs/upload-by-hand.md` names what one could do.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use betterstudio_model_file::{ItemKind, MAX_FILE_BYTES, ModelFile, ReadError, read_bytes};
+use betterstudio_adapter_studio::import::arrived::tag;
+use betterstudio_model_file::{
+    ItemKind, LeftOut, MAX_FILE_BYTES, ModelFile, ReadError, read_bytes,
+};
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_protocol::time::rfc3339;
@@ -26,7 +31,11 @@ use crate::project::{CONFIG_DIR, Project, write_via_temp};
 
 const FOLDER: &str = "imports";
 const RECORD: &str = "yes.json";
+const ID_LETTERS: usize = 8;
 const FORMAT_VERSION: u32 = 1;
+/// The most letters of the file's own name that the copy keeps. Studio cuts long names, and the tag at
+/// the end must not be lost.
+const MOST_NAME: usize = 60;
 /// Room for thousands of asset IDs.
 const MOST_RECORD_BYTES: usize = 1024 * 1024;
 
@@ -50,6 +59,8 @@ pub struct Yes {
     pub bytes: u64,
     /// When they said it.
     pub at: String,
+    /// Eight hexadecimal letters that no other yes has, for the copy's name.
+    id: String,
     /// The one import it is for, once the steps were given.
     pub import: Option<Import>,
 }
@@ -68,8 +79,20 @@ pub struct Import {
     pub known: Vec<String>,
     /// When the steps were first given.
     pub since: String,
-    /// When something new was first seen there.
-    pub arrived: Option<String>,
+    /// What was seen of it there. Only this import is noted, never another that looks like it.
+    pub seen: Option<Seen>,
+}
+
+/// An import that was found in the place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    /// When it was first found.
+    pub at: String,
+    /// Whether it was ever found whole.
+    pub whole: bool,
+    /// The asset IDs of its meshes.
+    pub meshes: Vec<String>,
 }
 
 /// A model file as it was read, with its bytes.
@@ -85,8 +108,8 @@ pub struct Model {
 pub struct Spot {
     folder: PathBuf,
     key: String,
-    /// The file's own name, which its copy keeps: Studio names the model after it.
-    name: String,
+    /// The file's own name, without `.glb`.
+    stem: String,
 }
 
 fn error(code: ErrorCode, reason: &str, message: impl Into<String>) -> OperationError {
@@ -117,6 +140,30 @@ impl Model {
         Ok(Self { file, bytes })
     }
 
+    /// Why nobody could check afterwards what became of a picture in it, if there is one like that. A
+    /// link is worse: what it leads to would be uploaded without the person having seen it here.
+    pub fn picture_trouble(&self) -> Option<String> {
+        let unread = |item: &&LeftOut| {
+            item.kind == ItemKind::Image && self.file.images.iter().all(|i| i.index != item.index)
+        };
+        // The last entry about a picture says why it couldn't be read. Those before are about extras.
+        let item = self.file.left_out.iter().rfind(unread)?;
+        Some(format!("its picture {:?}: {}", item.name, item.detail))
+    }
+
+    /// How many pictures it has that no part shows as its color, normal, roughness or metalness.
+    pub fn pictures_not_looked_for(&self) -> usize {
+        let file = &self.file;
+        let used: BTreeSet<usize> = (file.objects.iter())
+            .filter_map(|object| object.mesh)
+            .flat_map(|mesh| &file.meshes[mesh].pieces)
+            .filter_map(|piece| piece.material.map(|at| &file.materials[at]))
+            .flat_map(|m| [m.color_image, m.normal_image, m.metallic_roughness_image])
+            .flatten()
+            .collect();
+        file.images.len() - used.len()
+    }
+
     /// What Studio's importer uploads of it, in words.
     pub fn uploads(&self) -> String {
         let count = |many: usize, one: &str| match many {
@@ -125,15 +172,12 @@ impl Model {
         };
         let left_out = |kind: ItemKind| {
             let all = self.file.left_out.iter().filter(|item| item.kind == kind);
-            all.map(|item| item.index)
-                .collect::<std::collections::BTreeSet<_>>()
+            all.map(|item| item.index).collect::<BTreeSet<_>>()
         };
-        let mut pictures = left_out(ItemKind::Image);
-        pictures.extend(self.file.images.iter().map(|image| image.index));
         let meshes = self.file.meshes.iter().map(|mesh| mesh.pieces.len()).sum();
         let mut parts = vec![
             count(meshes, "mesh").replace("meshs", "meshes"),
-            count(pictures.len(), "picture"),
+            count(self.file.images.len(), "picture"),
         ];
         let animations = left_out(ItemKind::Animation).len();
         if animations > 0 {
@@ -197,8 +241,16 @@ impl Yeses {
         Ok(Spot {
             folder: folder.clone(),
             key: sha256_hex(of.as_bytes())[..16].to_string(),
-            name: name.to_string(),
+            stem: name[..name.len() - ".glb".len()].to_string(),
         })
+    }
+}
+
+impl Yes {
+    /// Whether an import by hand is under way with it: the steps were given, and it wasn't seen whole.
+    pub fn is_under_way(&self) -> bool {
+        let import = self.import.as_ref();
+        import.is_some_and(|import| !import.seen.as_ref().is_some_and(|seen| seen.whole))
     }
 }
 
@@ -207,15 +259,25 @@ impl Spot {
         self.folder.join(FOLDER).join(&self.key)
     }
 
+    /// What Studio names the model, if the copy for this yes is imported.
+    pub fn model_name(&self, yes: &Yes) -> String {
+        let stem: String = self.stem.chars().take(MOST_NAME).collect();
+        stem + &tag(&yes.id)
+    }
+
+    fn copy(&self, yes: &Yes) -> String {
+        self.model_name(yes) + ".glb"
+    }
+
     /// The copy to import, as a person can paste it in Studio's file window. It doesn't have the home
     /// folder's name in it, which is often the person's.
-    pub fn shown(&self) -> String {
+    pub fn shown(&self, yes: &Yes) -> String {
         let (home, by) = if cfg!(windows) {
             ("%USERPROFILE%", "\\")
         } else {
             ("~", "/")
         };
-        [home, CONFIG_DIR, FOLDER, &self.key, &self.name].join(by)
+        [home, CONFIG_DIR, FOLDER, &self.key, &self.copy(yes)].join(by)
     }
 
     /// Notes a person's yes to exactly `model`, in place of an earlier one for this file. Never call it
@@ -228,13 +290,19 @@ impl Spot {
             sha256: model.file.sha256.clone(),
             bytes: model.file.bytes,
             at: rfc3339(SystemTime::now()),
+            id: uuid::Uuid::new_v4().simple().to_string()[..ID_LETTERS].to_string(),
             import: None,
         };
         make_private(&self.folder()).map_err(|err| failed(what, &err))?;
         let _turn = self.turn()?;
-        write_via_temp(&self.folder(), &self.name, &model.bytes)
+        let earlier = self.read();
+        write_via_temp(&self.folder(), &self.copy(&yes), &model.bytes)
             .map_err(|err| failed(what, &err))?;
         self.write(&yes)?;
+        if let Ok(earlier) = earlier {
+            // It must not be imported any more. If it can't be deleted, the steps still name the new one.
+            let _ = fs::remove_file(self.folder().join(self.copy(&earlier)));
+        }
         Ok(yes)
     }
 
@@ -258,17 +326,17 @@ impl Spot {
     }
 
     /// The model the person said yes to. Refuses a copy that isn't what they saw.
-    pub fn model(&self, yes: &Yes) -> Result<ModelFile, OperationError> {
+    pub fn model(&self, yes: &Yes) -> Result<Model, OperationError> {
         let _turn = self.turn()?;
-        match Model::read(&self.folder().join(&self.name)) {
-            Ok(model) if model.file.sha256 == yes.sha256 => Ok(model.file),
+        match Model::read(&self.folder().join(self.copy(yes))) {
+            Ok(model) if model.file.sha256 == yes.sha256 => Ok(model),
             _ => Err(error(
                 ErrorCode::ApprovalRequired,
                 "copy_changed",
                 format!(
                     "{} isn't the file the person said yes to any more, so it must not be imported. \
                      Tell them, and ask for a new yes.",
-                    self.shown()
+                    self.shown(yes)
                 ),
             )),
         }
@@ -287,7 +355,9 @@ impl Spot {
         let bytes = read_at_most(&self.folder().join(RECORD), MOST_RECORD_BYTES)
             .map_err(|err| failed("the yes couldn't be read", &err))?;
         let yes = bytes.and_then(|bytes| serde_json::from_slice::<Yes>(&bytes).ok());
-        yes.filter(|yes| yes.format_version == FORMAT_VERSION)
+        // The ID becomes a part of a file's name.
+        let is_id = |id: &str| id.len() == ID_LETTERS && id.bytes().all(|b| b.is_ascii_hexdigit());
+        yes.filter(|yes| yes.format_version == FORMAT_VERSION && is_id(&yes.id))
             .ok_or_else(|| {
                 error(
                     ErrorCode::ApprovalRequired,
@@ -329,7 +399,7 @@ mod tests {
         Spot {
             folder: folder.to_path_buf(),
             key: "key".into(),
-            name: "crate.glb".into(),
+            stem: "crate".into(),
         }
     }
 
@@ -349,16 +419,22 @@ mod tests {
         let first = model("nested_parents.glb");
         let yes = spot.give("props/crate.glb", &first).unwrap();
         assert_eq!(spot.find().unwrap().as_ref(), Some(&yes));
-        assert_eq!(spot.model(&yes).unwrap().sha256, first.file.sha256);
-        assert!(!spot.shown().contains(&dir.path().display().to_string()));
+        assert_eq!(spot.model(&yes).unwrap().file.sha256, first.file.sha256);
+        assert!(!spot.shown(&yes).contains(&dir.path().display().to_string()));
 
         fs::copy(
             Path::new(FIXTURES).join("lopsided_axes.glb"),
-            spot.folder().join("crate.glb"),
+            spot.folder().join(spot.copy(&yes)),
         )
         .unwrap();
         let refused = spot.model(&yes).unwrap_err();
         assert_eq!(refused.details.unwrap()["reason"], "copy_changed");
+
+        // The next yes has a copy of its own, and the earlier one is gone.
+        let next = spot.give("props/crate.glb", &first).unwrap();
+        assert_ne!(spot.model_name(&next), spot.model_name(&yes));
+        assert!(spot.model(&next).is_ok());
+        assert!(!spot.folder().join(spot.copy(&yes)).exists());
     }
 
     #[test]
@@ -373,7 +449,7 @@ mod tests {
                 mark: "m".into(),
                 known: vec![],
                 since: "now".into(),
-                arrived: None,
+                seen: None,
             }),
             ..yes.clone()
         };
@@ -394,12 +470,17 @@ mod tests {
         let yes = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
         let newer = Yes {
             format_version: 2,
+            ..yes.clone()
+        };
+        let elsewhere = Yes {
+            id: "../../ab".into(),
             ..yes
         };
         for text in [
             "{".to_string(),
             "{}".into(),
             serde_json::to_string(&newer).unwrap(),
+            serde_json::to_string(&elsewhere).unwrap(),
         ] {
             fs::write(spot.folder().join(RECORD), text).unwrap();
             let refused = spot.find().unwrap_err();

@@ -278,25 +278,29 @@ permissions for this place, turn off "Publish & manage assets". Keep Auto-Reimpo
 4. Run the command of 2 again. It must say `waiting_for_person` and give steps and settings.
    **Don't do them yet.** Run it once more: `nothing_arrived`.
 5. In Studio, open the Avatar tab and add a block R15 character with Rig Builder. Its meshes are
-   Roblox's own, so this uploads nothing. Run the command again: it must say `not_this_file`. Keep the
-   answer. It shows whether Studio lets a mesh's triangles be counted (`triangles` in `found.parts`).
-6. Delete the character and run it again: `gone`.
+   Roblox's own, so this uploads nothing. Run the command again: it must still say `nothing_arrived`,
+   with the character in `also_there`.
+6. Give the character the name that is in `model_name`, such as `multi_material_prop-bs7f3a91c2`. Run
+   it again: `not_this_file`, with no steps. Keep the answer.
+7. Delete the character and run it again: `gone`.
 
 ### Part B: the real import
 
 Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a small crate of
 4,128 bytes that shows nothing of a game: 3 meshes and 1 picture.
 
-1. Run `approve-upload` again and type the number. This is the yes. Then run the tool for the steps.
+1. Run `approve-upload` again and type the number. This is the yes. If you did part A here, its NOTE
+   says that the file was imported already. That is the character of A6, and expected. Then run the
+   tool for the steps.
 2. Compare each step and setting with what Studio shows. Write down every name that is different, and
    every setting that isn't in the list. If something looks wrong, close the import window: nothing is
    uploaded yet.
 3. Press Import once, wait until it is done, and run the tool again. It must say `arrived` and
-   `done: true`.
+   `done: true`. If it doesn't, don't import again: keep the answer, and write down the model's name.
 4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it
    again: is it still whole?
 
-Send back the answers of A5 and B3, what B2 found, and yes or no for B4.
+Send back the answers of A6 and B3, what B2 found, and yes or no for B4.
 
 ## 8. Clean up and send back
 

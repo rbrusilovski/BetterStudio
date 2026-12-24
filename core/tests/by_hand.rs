@@ -101,9 +101,15 @@ impl Setup {
         answer(&self.run())
     }
 
+    /// What Studio names the model when the copy for the last yes is imported.
+    fn name(&self) -> String {
+        let spot = self.spot();
+        spot.model_name(&spot.find().unwrap().unwrap())
+    }
+
     fn import(&self, name: &str, first_id: u64) {
         let pieces = pieces(&model(name), first_id);
-        self.studio.person::<()>(&import("crate", &pieces));
+        self.studio.person::<()>(&import(&self.name(), &pieces));
     }
 }
 
@@ -117,11 +123,17 @@ fn answer(result: &OperationResult) -> Value {
     assert!(result.changes.is_empty());
     let answer = result.output.as_ref().unwrap()["answer"].clone();
     assert_eq!(answer["done"], answer["result"] == "arrived", "{answer:#}");
-    // The steps are there exactly when it is the person's turn.
-    let waits =
-        ["waiting_for_person", "nothing_arrived"].contains(&answer["result"].as_str().unwrap());
-    assert_eq!(answer.get("steps").is_some(), waits, "{answer:#}");
-    assert_eq!(answer.get("settings").is_some(), waits);
+    // The steps are there until this import was seen, and after the first time with a warning.
+    let result = answer["result"].as_str().unwrap();
+    let waits = ["waiting_for_person", "nothing_arrived"].contains(&result);
+    let seen = ["arrived", "not_this_file", "partly_arrived", "gone"].contains(&result);
+    let has_steps = answer.get("steps").is_some();
+    assert!(waits <= has_steps && !(has_steps && seen), "{answer:#}");
+    assert_eq!(answer.get("settings").is_some(), has_steps);
+    if has_steps && result != "waiting_for_person" {
+        let summary = answer["summary"].as_str().unwrap();
+        assert!(summary.contains("second upload"), "{summary}");
+    }
     answer
 }
 
@@ -205,12 +217,15 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
     let sha256 = model("multi_material_prop").sha256;
     assert_eq!(file["sha256"], sha256.as_str());
     let import_this = file["import_this"].as_str().unwrap();
-    assert!(import_this.ends_with("crate.glb") && import_this.contains("imports"));
+    let name = s.name();
+    assert!(name.starts_with("crate-bs") && file["model_name"] == name.as_str());
+    assert!(import_this.ends_with(&format!("{name}.glb")) && import_this.contains("imports"));
     assert!(!import_this.contains(&s.home.path().display().to_string()));
     let steps = first["steps"].to_string();
     for said in [
         "File menu",
-        "crate.glb",
+        import_this.rsplit(['/', '\\']).next().unwrap(),
+        &sha256[..12],
         "Press Import, once",
         "fixture-run-1.rbxl",
     ] {
@@ -219,6 +234,8 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
     let settings = first["settings"].as_array().unwrap();
     let upload = settings.iter().find(|s| s["name"] == "Upload to Roblox");
     assert_eq!(upload.unwrap()["set_to"], "Off");
+    let named = settings.iter().find(|s| s["name"] == "Name");
+    assert_eq!(named.unwrap()["set_to"], name.as_str());
 
     // The person hasn't done it yet. Another daemon knows as much.
     let s = s.restarted();
@@ -232,7 +249,7 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
     let done = s.answer();
     assert_eq!(done["result"], "arrived", "{done:#}");
     let found = &done["found"];
-    assert_eq!(found["path"], "Workspace.crate");
+    assert_eq!(found["path"], format!("Workspace.{name}"));
     assert_eq!(found["parts"].as_array().unwrap().len(), 3);
     for part in found["parts"].as_array().unwrap() {
         assert!(part["mesh_id"].as_str().unwrap().parse::<u64>().is_ok());
@@ -246,47 +263,84 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
 #[test]
 fn only_the_whole_file_counts_as_done() {
     let whole = pieces(&model("multi_material_prop"), 100);
+    let mut unnamed = whole.clone();
+    for piece in &mut unnamed {
+        piece.triangles = None;
+        (piece.name, piece.object) = ("x".into(), "y".into());
+    }
+    let mut in_another_unit = whole.clone();
+    for piece in &mut in_another_unit {
+        piece.size = piece.size.map(|side| side * 3.57);
+    }
     let cases = [
-        ("partly_arrived", import("crate", &whole[1..])),
-        (
-            "not_this_file",
-            import("crate", &pieces(&model("lopsided_axes"), 100)),
-        ),
-        ("cant_tell", {
-            let mut other = whole.clone();
-            for piece in &mut other {
-                piece.triangles = None;
-                (piece.name, piece.object) = ("x".into(), "y".into());
-            }
-            import("crate", &other)
-        }),
+        ("partly_arrived", whole[1..].to_vec()),
+        ("not_this_file", in_another_unit),
+        ("cant_tell", unnamed),
     ];
-    for (wanted, code) in cases {
+    for (wanted, pieces) in cases {
         let s = Setup::new();
         s.say_yes();
         s.answer();
-        s.studio.person::<()>(&code);
+        let name = s.name();
+        s.studio.person::<()>(&import(&name, &pieces));
         let answer = s.answer();
         assert_eq!(answer["result"], wanted, "{answer:#}");
-        assert!(
-            answer["summary"]
-                .as_str()
-                .unwrap()
-                .contains("another upload")
-        );
+        let summary = answer["summary"].as_str().unwrap();
+        assert!(summary.contains("another upload"));
+        assert!(answer.get("steps").is_none());
         // The model is left alone, and once it is gone, the steps don't come back.
-        let there = "return workspace:FindFirstChild('crate') ~= nil";
-        assert!(s.studio.person::<bool>(there));
-        s.studio.person::<()>("workspace.crate:Destroy()");
+        let there = format!("return workspace:FindFirstChild('{name}') ~= nil");
+        assert!(s.studio.person::<bool>(&there));
+        s.studio
+            .person::<()>(&format!("workspace['{name}']:Destroy()"));
         assert_eq!(s.answer()["result"], "gone");
     }
+}
+
+/// Two files that differ only in color, say. Only the other one is imported.
+#[test]
+fn another_file_is_never_taken_for_this_one() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let look_alike = pieces(&model("multi_material_prop"), 100);
+    let barrel = pieces(&model("lopsided_axes"), 300);
+    s.studio.person::<()>(&import("Barrel", &barrel));
+    s.studio
+        .person::<()>(&import("other-bs00000000", &look_alike));
+    for _ in 0..2 {
+        let answer = s.answer();
+        assert_eq!(answer["result"], "nothing_arrived", "{answer:#}");
+        assert_eq!(answer["found"]["also_there"].as_array().unwrap().len(), 2);
+    }
+    // Under a name that says nothing, it can't be told, and what to ask is said.
+    s.studio
+        .person::<()>("workspace['other-bs00000000'].Name = 'crate'");
+    let answer = s.answer();
+    assert_eq!(answer["result"], "cant_tell", "{answer:#}");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(summary.contains(&s.name()) && summary.contains("Ask the person"));
+    // None of that was this import: it isn't noted as one, and still arrives.
+    let import = |s: &Setup| s.spot().find().unwrap().unwrap().import.unwrap();
+    assert_eq!(import(&s).seen, None);
+    s.studio.person::<()>("workspace.crate:Destroy()");
+    assert_eq!(s.answer()["result"], "nothing_arrived");
+    s.import("multi_material_prop", 200);
+    assert_eq!(s.answer()["result"], "arrived");
+    assert!(import(&s).seen.unwrap().whole);
+    // From now on it is known by its meshes, whatever the person names it.
+    let name = s.name();
+    s.studio
+        .person::<()>(&format!("workspace['{name}'].Name = 'Mine'"));
+    assert_eq!(s.answer()["result"], "arrived");
 }
 
 #[test]
 fn what_was_there_before_the_steps_never_arrived() {
     let s = Setup::new();
     // An import from before, or one that somebody did too early.
-    s.import("multi_material_prop", 100);
+    let old = pieces(&model("multi_material_prop"), 100);
+    s.studio.person::<()>(&import("crate", &old));
     s.say_yes();
     assert_eq!(s.answer()["result"], "waiting_for_person");
     assert_eq!(s.answer()["result"], "nothing_arrived");
@@ -318,13 +372,35 @@ fn a_yes_is_for_one_version_of_the_file() {
     assert_eq!(refused(&s.run()), changed);
 }
 
+/// Until the import was seen whole, the check is about the approved copy.
+#[test]
+fn the_check_goes_on_when_the_projects_file_changes_or_goes_away() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let whole = pieces(&model("multi_material_prop"), 100);
+    s.studio.person::<()>(&import(&s.name(), &whole[1..]));
+    s.put("nested_parents");
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "partly_arrived");
+    assert!(result.warnings[0].message.contains("has changed"));
+    std::fs::remove_file(s.h.folder().join(FILE)).unwrap();
+    let result = s.run();
+    assert_eq!(answer(&result)["result"], "partly_arrived");
+    assert!(result.warnings[0].message.contains("can't be read"));
+    // Without a yes there is nothing to go on with.
+    let result = s.with(json!({ "studio_id": STUDIO, "file": "props/none.glb" }));
+    assert_eq!(refused(&result).1, "not_found");
+}
+
 #[test]
 fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
     let s = Setup::new();
     s.say_yes();
     let imports = s.home.path().join(".betterstudio/imports");
     let folder = std::fs::read_dir(imports).unwrap().next().unwrap().unwrap();
-    std::fs::copy(fixture("nested_parents"), folder.path().join("crate.glb")).unwrap();
+    let copy = folder.path().join(s.name() + ".glb");
+    std::fs::copy(fixture("nested_parents"), copy).unwrap();
     let result = s.run();
     assert_eq!(
         refused_but_for_the_copy(&result),
@@ -385,6 +461,22 @@ fn another_studio_another_place_or_a_playtest_never_counts() {
     s.studio.person::<()>("Studio.edit = true reopen()");
     let closed = refused(&s.run());
     assert_eq!(closed, (ErrorCode::InvalidRequest, "place_closed".into()));
+
+    // What was seen before that is still known.
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 200);
+    assert_eq!(s.answer()["result"], "arrived");
+    s.studio.person::<()>("reopen()");
+    let elsewhere = json!({ "studio_id": "<studio-id-2>", "file": FILE });
+    for (result, reason) in [
+        (s.run(), "place_closed"),
+        (s.with(elsewhere), "another_studio"),
+    ] {
+        assert_eq!(refused(&result).1, reason);
+        let said = &result.errors[0].message;
+        assert!(said.contains("was seen there, whole"), "{said}");
+    }
 }
 
 #[test]
@@ -419,6 +511,29 @@ fn a_file_that_isnt_a_prop_is_refused_before_anyone_is_asked() {
     );
     std::fs::write(s.h.folder().join(FILE), b"glTF, says who").unwrap();
     assert_eq!(refused(&s.run()).1, "not_glb");
+    // A picture that isn't in the file, or that nobody can read.
+    let linked =
+        br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+            "min":[0,0,0],"max":[1,1,0]}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteLength":36}],
+        "buffers":[{"byteLength":36}],"images":[{"name":"Face",IMAGE}]}"#;
+    let linked = String::from_utf8(linked.to_vec()).unwrap();
+    for (image, why) in [
+        ("\"uri\":\"../../Pictures/passport.png\"", "a link"),
+        (
+            "\"bufferView\":1,\"mimeType\":\"image/webp\"",
+            "not a PNG or JPEG",
+        ),
+    ] {
+        let bytes = glb(&linked.replace("IMAGE", image));
+        std::fs::write(s.h.folder().join(FILE), bytes).unwrap();
+        let result = s.run();
+        assert_eq!(refused(&result).1, "picture_not_in_file");
+        let said = &result.errors[0].message;
+        assert!(said.contains("\"Face\"") && said.contains(why), "{said}");
+    }
     // A name that a person couldn't check, or Studio couldn't open.
     for name in ["crate\u{202e}.glb", "crate.txt"] {
         let file = format!("props/{name}");
@@ -439,4 +554,23 @@ fn a_home_folder_inside_the_project_is_refused() {
         let details = refused.unwrap_err().details.unwrap();
         assert_eq!(details["reason"], "home_in_project");
     }
+}
+
+/// A `.glb` with this JSON, and three corners as its data.
+fn glb(json: &str) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let corners = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let data: Vec<u8> = corners.iter().flat_map(|n| n.to_le_bytes()).collect();
+    let mut bytes = b"glTF".to_vec();
+    let whole = 12 + 8 + json.len() + 8 + data.len();
+    for number in [2, whole as u32, json.len() as u32] {
+        bytes.extend(number.to_le_bytes());
+    }
+    bytes.extend(b"JSON");
+    bytes.extend(json);
+    bytes.extend((data.len() as u32).to_le_bytes());
+    bytes.extend(b"BIN\0");
+    bytes.extend(data);
+    bytes
 }
