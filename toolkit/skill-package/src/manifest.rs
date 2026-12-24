@@ -10,7 +10,7 @@ use crate::forms::{SkillId, SkillVersion, is_word, path_problem};
 use crate::tree::{Document, Item, Places, Reader, Table, Value};
 use crate::{ENTRY_FILE, LICENSES_FILE, MANIFEST_FILE};
 
-const SKILL_ID: &str = "a skill's ID: 2 to 40 of `a-z 0-9 -`, starting with a letter, with no `--`, \
+pub(crate) const SKILL_ID: &str = "a skill's ID: 2 to 40 of `a-z 0-9 -`, starting with a letter, with no `--`, \
                         no `-` at the end and no name Windows keeps for itself";
 const VERSION: &str = "a version such as \"1.4.0\": three whole numbers from 0 to 99999, with no \
                        extra zeros in front";
@@ -273,7 +273,7 @@ fn tags(r: &Reader, item: Item, f: &mut Findings) -> Option<Vec<String>> {
 
 /// A list of tables, or none when the field was left out. An entry that can't be read has a
 /// finding, so the whole is refused anyway.
-fn tables<T>(
+pub(crate) fn tables<T>(
     r: &Reader,
     item: Option<Item>,
     f: &mut Findings,

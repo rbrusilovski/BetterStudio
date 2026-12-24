@@ -180,6 +180,24 @@ pub fn inspect(output: &Value) -> String {
         field(output, "sha256")
     );
     text.push_str(&problems(output));
+    let changes = &output["project_changes"];
+    if changes.is_object() {
+        let mut what: Vec<_> = items(&changes["replaces"])
+            .iter()
+            .map(|part| format!("its own text for {}", part.as_str().unwrap_or("?")))
+            .collect();
+        if changes["notes"] == true {
+            what.insert(0, "notes".into());
+        }
+        let what = match what.is_empty() {
+            true => "nothing".into(),
+            false => what.join(", "),
+        };
+        text.push_str(&format!(
+            "  The project's own changes, in {}: {what}\n",
+            field(changes, "file")
+        ));
+    }
     let about = &output["about"];
     if about.is_object() {
         let operations = betterstudio_core::daemon::registry().list();
@@ -455,7 +473,14 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
     }
 
     text.push_str(&ours(""));
-    text.push_str(&ours(&format!("{} {}, in short:", m.id, m.version)));
+    let instead = match &plan.was {
+        Some(was) => format!(" in the place of {}", was.version),
+        None => String::new(),
+    };
+    text.push_str(&ours(&format!(
+        "{} {}{instead}, in short:",
+        m.id, m.version
+    )));
     text.push_str(&in_short);
     let count = |what: &[String], one: &str, more: &str| match what.len() {
         1 => format!("1 {one}"),
@@ -502,6 +527,15 @@ pub fn installed(done: &Done, shown: &Done) -> String {
         What::Installed => format!(
             "Installed {which}. Add {LOCK_FILE} to Git, so others get this exact version.\n"
         ),
+        What::Updated => {
+            let back = match done.can_go_back {
+                true => format!(" To go back: `betterstudio skills rollback {}`", done.id),
+                false => String::new(),
+            };
+            format!(
+                "Updated to {which}. Add {LOCK_FILE} to Git, so others get this exact version.{back}\n"
+            )
+        }
         _ => format!(
             "Approved {which}, and its files are on this computer. The project already had it, so \
              {LOCK_FILE} didn't change.\n"
@@ -705,8 +739,8 @@ mod tests {
                         toml += &format!(
                             "[[tools]]\nname = \"{}.{}_{nth}\"\nversions = [1]\n\
                              optional = true\n",
-                            "y".repeat(20),
-                            "z".repeat(20)
+                            "y".repeat(12),
+                            "z".repeat(12)
                         );
                     }
                     toml + "[[skills]]" + rest

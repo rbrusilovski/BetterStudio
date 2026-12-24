@@ -227,6 +227,7 @@ dependencies = [
  "betterstudio-protocol",
  "betterstudio-skill-package",
  "betterstudio-skill-store",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

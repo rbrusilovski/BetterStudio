@@ -11,7 +11,7 @@ So far it holds:
 - `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 - [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
-- [`skill-store/`](skill-store/README.md): installs and removes a project's skills, and hands out only the exact bytes the lock file names (roadmap 2B).
+- [`skill-store/`](skill-store/README.md): installs, updates, rolls back and removes a project's skills, and hands out only the exact bytes the lock file names (roadmap 2B).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
 
