@@ -50,7 +50,7 @@ The test rigs are ours, so they can't show a mistake in how we think Roblox buil
    betterstudio tool run rig.inspect --input "@rig.json" --json
    ```
 
-Studio builds these rigs with `Character` in its Avatar tab, which older versions call Rig Generator. It can give every rig the same name, so rename each one in the Explorer as the row says, or two have the same path and the tool refuses it (`ambiguous_path`).
+To insert a rig, click `Character` in Studio's Avatar tab. It can give every rig the same name, so rename each one in the Explorer as the row says, or two have the same path and the tool refuses it (`ambiguous_path`).
 
 | # | Do this | `path` | Expect in `output.answer` |
 |---|---|---|---|

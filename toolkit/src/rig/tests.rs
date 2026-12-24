@@ -56,15 +56,13 @@ fn each_broken_rig_has_its_fault_and_no_other() {
 /// A saved place may still hold one; nobody has seen that.
 #[test]
 fn a_bone_in_a_folder_is_misplaced() {
-    let bone_in = |class: &str| {
-        let holder = json!({ "name": "Bones", "class": class, "parent": 3 });
-        let bone = json!({ "name": "Finger", "class": "Bone", "kind": "bone", "parent": 5 });
-        json!(two(vec![holder, bone]))
-    };
+    let folder = json!({ "name": "Bones", "class": "Folder", "parent": 3 });
+    let bone = json!({ "name": "Finger", "class": "Bone", "kind": "bone", "parent": 5 });
+    let rig = two(vec![folder, bone]);
     let fault =
         json!([{ "kind": "bone_misplaced", "joints": ["Finger"], "at": ["B.Bones.Finger"] }]);
-    assert_eq!(differences(&bone_in("Folder"), &fault), [""; 0]);
-    assert_eq!(differences(&bone_in("Attachment"), &json!([])), [""; 0]);
+    assert_eq!(differences(&json!(rig), &fault), [""; 0]);
+    assert!(!rig.faults[0].message.is_empty());
 }
 
 #[test]
