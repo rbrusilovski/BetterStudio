@@ -9,7 +9,7 @@ BetterStudio never uploads a model. A prop you want to keep goes to Roblox when 
 ## How it goes
 
 1. Your agent asks to import a file. Without your yes, BetterStudio refuses and gives it no steps.
-2. You run `betterstudio asset approve-upload <file>` in a terminal, in the project folder. It shows the file, its checksum, what is uploaded and that it can't be undone. If BetterStudio gave the steps for this file before, a NOTE says so, and a list above the question names each yes that got steps, the latest first, with the first and the last time the steps were given, and what is known of its import. The times are in UTC, and the list says what time it is now in UTC. Ask yourself whether you pressed Import **at any time since** the earliest of them, also days later: a yes doesn't run out. **No NOTE is no proof that the file was never imported:** BetterStudio knows only this file, under this name, in this project and on this computer, and only until its note is deleted. An older version of BetterStudio forgets it with the next yes. You type the number it shows. Then it shows the path of the copy to import.
+2. You run `betterstudio asset approve-upload <file>` in a terminal, in the project folder. It shows the file, its checksum, what is uploaded and that it can't be undone. If BetterStudio gave the steps for this file before, a NOTE says so, and a list above the question names each yes that got steps, the latest first, with the first and the last time the steps were given, and what is known of its import. For an import that was seen whole, it names only the time it was seen. The times are in UTC, and the list says what time it is now in UTC. Ask yourself whether you pressed Import **at any time since** the earliest of them, also days later: a yes doesn't run out. **No NOTE is no proof that the file was never imported:** BetterStudio knows only this file, under this name, in this project and on this computer, and only until its note is deleted. An older version of BetterStudio forgets it with the next yes. You type the number it shows. Then it shows the path of the copy to import.
 3. Your agent gives you every click and setting. First do check 1 under "Before you press Import". Then do the clicks in Studio, and check 2 before the last one.
 4. Your agent asks BetterStudio what arrived. Only "arrived" counts as done.
 
@@ -17,12 +17,14 @@ A yes is for one version of one file, and for one import. If the file changes be
 
 A file is refused if it has a link to anything outside it, or a picture that can't be read. What a link leads to could be uploaded without you having seen it.
 
-**A yes doesn't run out.** To take one back, delete its copy: the `.glb` file at the path that your terminal showed. To take back every yes, delete the `.glb` file in every folder in `.betterstudio/imports`. **Leave the `yes.json` files next to them.** They hold what BetterStudio knows of earlier imports, and without them no NOTE can warn you of a second upload. The folder `.betterstudio` is in your home folder, and it is hidden:
+**A yes doesn't run out.** To take one back, run `betterstudio asset approve-upload <file> --take-back` in your terminal. It ends the yes for good and deletes its copy of the file. It keeps what BetterStudio knows of earlier imports, so that a NOTE can still warn you of a second upload. It works too if the file isn't in the project any more. A wrong number at a new question doesn't take back an earlier yes, and says so if there is one that can still be used.
+
+That also ends the check of an import that is still waiting: BetterStudio can't tell any more whether it arrived. So check that first. On a second computer it is a second upload, with a yes of its own.
+
+The yeses are in a hidden folder in your home folder, `.betterstudio/imports`, with a folder for each file. The line `file` in its `yes.json` says which file it is. Don't delete that folder to take back a yes: then nothing can warn you of a second upload. If you delete only a copy, the `.glb` file in there, the yes ends too, but **only once BetterStudio has looked and found it gone**, at your agent's next call or your next wrong number. If somebody puts the same file back before that, the yes still counts. To look in there:
 
 - On a Mac, choose Go > Go to Folder in the Finder, and paste `~/.betterstudio`.
 - On Windows, paste `%USERPROFILE%\.betterstudio` in the address bar of the File Explorer.
-
-That also ends the check of an import that is still waiting: BetterStudio can't tell any more whether it arrived. So check that first. A wrong number at a new question doesn't take back an earlier yes. On a second computer it is a second upload, with a yes of its own.
 
 This works only in a copy of the fixture place, as `asset.import` does.
 
@@ -53,13 +55,14 @@ They aren't proof either. An agent that may write in the project can change your
 |---|---|---|
 | It changes the file in the project **before** your yes. Your yes is then real, but for the wrong file, and both checksums in check 1 agree. Writing in the project is enough for this | Not tried. It follows from how a yes works: it is for the file as it is at that moment | Look at the preview in the import window. If it matters, export the file again yourself, just before you say yes |
 | It opens a terminal of its own, reads the number and types it | Works (on Linux) | Don't let the agent run every command without asking you. Say no to `asset approve-upload` when it asks to run it |
-| It writes the note about your yes into `.betterstudio/imports/` itself, or swaps the copy and the note together | Works | Don't let the agent write outside the project folder |
+| It writes the note about your yes into `.betterstudio/imports/` itself, also for a yes that you took back, or swaps the copy and the note together | Works | Don't let the agent write outside the project folder |
 | It starts BetterStudio with another home folder, where it wrote its own note | Works. The clicks look the same as real ones. The file they name isn't in your own home folder, unless the agent put it there too, so that is no sure sign | The first click asks whether you typed the number, and gives the start of the checksum. If you didn't, stop |
 | It puts a program of its own named `betterstudio` in the project folder, which shows you something untrue | Not tried. On Windows, `cmd.exe` looks in the open folder first | Use PowerShell or the Mac's terminal, which don't |
 | It replaces the installed `betterstudio` itself, or changes your terminal's settings so that another program runs under that name. Then **nothing in your own terminal is proof**: it can show the right file, checksum and size, and then the path of another file | Replacing the program works (on Linux). Changed settings: not tried | BetterStudio can't notice this. Don't let the agent write outside the project folder, or run commands without asking you. Do the two checks under "Before you press Import": they don't use `betterstudio` |
 | It pipes numbers into the command, uses `--json`, or looks for a `--yes` | Refused | Nothing to do |
 | It says yes through a BetterStudio tool or in a tool's input | Refused: no tool takes one | Nothing to do |
 | It changes the file in the project after your yes | Refused before you have the steps. After that, the copy you said yes to is still the one imported | Nothing to do |
+| You deleted a copy by hand to take a yes back, and it puts the same file there again before BetterStudio has looked | Works | Take a yes back with `--take-back`. After that, or once BetterStudio has found the copy gone, no file brings the yes back |
 | It swaps only the copy | Refused at the next check. If it happens after you got the steps, you could import the wrong file | Import soon after your yes |
 | It tells you something else than BetterStudio told it, such as the path of another file. You would upload a file you never approved, and the check can still say "arrived" if the two look alike to it | Works, against our stand-in for Studio | After you typed the number, your own terminal shows the path of the copy to import. Copy it from there into Studio's file window, never from the agent. If the agent names another path, stop. This helps only if your `betterstudio` is the real one: see the row about replacing it |
 

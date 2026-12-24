@@ -39,7 +39,7 @@ fn no_yes(message: &str) -> FrontDoorError {
 fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     if !person_is_here(out) {
         return Err(no_yes(
-            "only a person can say yes to an upload, after seeing what it is: ask them to run this \
+            "only a person can say yes to an upload, after seeing what it is, or take a yes back: ask them to run this \
              command in a terminal, without --json and without sending what it says to a file. No \
              agent may answer for them",
         ));
@@ -49,6 +49,19 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     let path = project.roots().resolve(&args.file);
     let path = path.map_err(|err| failure(err.to_operation_error()))?;
     let spot = Yeses::in_home().spot(&project, &path).map_err(failure)?;
+    if args.take_back {
+        let taken = spot.take_back().map_err(failure)?;
+        out.human(match taken {
+            true => {
+                "Your yes for this file is taken back, and never counts again. What BetterStudio knows of \
+                 earlier imports is kept. If you pressed Import already, that upload stays on Roblox, and \
+                 BetterStudio can't check any more what arrived. If the file is still open in Studio's \
+                 import window, close it and clear the panel Import Queue."
+            }
+            false => "There is no yes for this file that could still be used, so nothing changed.",
+        });
+        return Ok(());
+    }
     let model = Model::read(path.path()).map_err(|err| failure(unreadable(&err)))?;
     can_import(&model).map_err(failure)?;
     let earlier = spot.find();
@@ -74,8 +87,9 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
             each.join("\n#   - ")
         ));
     }
+    let gap = if each.is_empty() { "" } else { "\n" };
     out.human(&format!(
-        "# Say yes to one upload to Roblox?\n\
+        "{gap}# Say yes to one upload to Roblox?\n\
          # File: {:?}\n\
          {folder}\
          # SHA-256: {}\n\
@@ -108,14 +122,13 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     }
     let question = "# To say yes, type {number}. Anything else changes nothing: ";
     if !types_the_number(question)? {
-        return Err(no_yes(&match &earlier {
-            Ok(None) => "that wasn't the number, so there is no yes".to_string(),
-            Ok(Some(yes)) if yes.import.is_none() && spot.model(yes).is_ok() => format!(
-                "that wasn't the number, so nothing changed. The yes you gave this file before still \
-                 counts. To take it back, delete its copy of the file, {}",
-                spot.shown(yes)
-            ),
-            _ => "that wasn't the number, so there is no new yes, and nothing changed".into(),
+        return Err(no_yes(match &earlier {
+            Ok(None) => "that wasn't the number, so there is no yes",
+            Ok(Some(yes)) if yes.is_open() && !matches!(spot.model(yes), Ok(None)) => {
+                "that wasn't the number, so nothing changed. The yes you gave this file before can still \
+                 be used. To take it back, run this command again with --take-back"
+            }
+            _ => "that wasn't the number, so there is no new yes, and nothing changed",
         }));
     }
     // The very bytes that were shown: the file isn't read again.

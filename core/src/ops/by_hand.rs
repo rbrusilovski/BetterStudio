@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use crate::ops::asset::{NEEDS, unreadable, until_cancelled};
 use crate::tools::{Tool, ToolInfo, ToolRun, check_file, refuse_field};
 use steps::{ACCOUNT, Setting, settings};
-use yes::{Import, Model, Seen, Spot, Yes, Yeses};
+use yes::{Import, Model, Seen, Spot, Yes, Yeses, yes_changed};
 
 /// What the check can't see, for every answer that has one.
 const NOT_COMPARED: &str = "Not compared: where the parts are and which way they face, what is in the \
@@ -180,12 +180,20 @@ impl Tool for ImportByHand {
             let why = "No person has said yes to this file yet.";
             return Err(no_yes(&input.file, &now?, "no_yes", why));
         };
+        let ended = |now: &Model| {
+            let why = "The person's yes for this file has ended: they took it back, or its copy of the \
+                       file is gone. It never counts again.";
+            copy_still_known(no_yes(&input.file, now, "yes_ended", why), &yes)
+        };
+        let model = || spot.model(&yes).map_err(|err| copy_still_known(err, &yes));
+        let Some(approved) = model()? else {
+            return Err(ended(&now?));
+        };
         let same = matches!(&now, Ok(model) if model.file.sha256 == yes.sha256);
         if !same && !yes.is_under_way() {
             let why = "The file has changed since the person said yes, and a yes is for one version of it.";
             return Err(no_yes(&input.file, &now?, "file_changed", why));
         }
-        let approved = (spot.model(&yes)).map_err(|err| copy_still_known(err, &yes))?;
         run.check_time()?;
 
         let host = ctx.daemon().studio();
@@ -255,6 +263,10 @@ impl Tool for ImportByHand {
                 asked.found(&import, found)
             }
         };
+        // It may have been taken back while this waited for Studio.
+        if !answer.steps.is_empty() && model()?.is_none() {
+            return Err(ended(&approved));
+        }
         if !same {
             run.warn(
                 "The file in the project has changed or can't be read any more since the person said \
@@ -412,7 +424,7 @@ fn still_known(mut err: OperationError, import: &Import) -> OperationError {
     err
 }
 
-/// The copy alone doesn't tell that it was imported already.
+/// A refused yes or copy alone doesn't tell that the file was imported already.
 fn copy_still_known(mut err: OperationError, yes: &Yes) -> OperationError {
     if let Some(what) = yes.may_be_imported() {
         let each = yes.each_import().join(" ");
@@ -428,16 +440,7 @@ fn note(spot: &Spot, yes: &Yes, import: &Import) -> Result<(), OperationError> {
     if spot.change(yes, &now)? {
         return Ok(());
     }
-    Err(OperationError {
-        code: ErrorCode::CapabilityUnavailable,
-        message:
-            "Another agent used the person's yes for this file or noted what it saw just now, or the \
-                  person gave a new one. Run this again to see where the import stands."
-                .into(),
-        resource: None,
-        details: Some(json!({ "reason": "yes_changed" })),
-        retriable: true,
-    })
+    Err(yes_changed())
 }
 
 /// What a run is about, for its answer.

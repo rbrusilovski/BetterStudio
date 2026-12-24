@@ -305,6 +305,11 @@ Install this version first, from the repo root, or an older one answers:
    window leaves the file there. Nothing was uploaded. If the file stays in the panel, don't press "Start
    Import": close Studio without saving, and look at the panel again before part B. It must be empty.
 
+10. Take the yes of A8 back: `betterstudio asset approve-upload multi_material_prop.glb --take-back`. Run the
+    tool again. It must say `approval_required` and that the yes has ended, and give no steps. Then run
+    `approve-upload` without `--take-back`, and type a wrong number: the list must still name the steps of
+    A4 and A8.
+
 ### Part B: the real import
 
 Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a small crate of
@@ -328,7 +333,7 @@ Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a
 4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it
    again: is it still whole?
 
-Send back the answers of A6, A9 and B3, what A8 and the look at "MCP Permissions" found, and yes or no for
+Send back the answers of A6, A9, A10 and B3, what A8 and the look at "MCP Permissions" found, and yes or no for
 B4.
 
 ## 8. Clean up and send back

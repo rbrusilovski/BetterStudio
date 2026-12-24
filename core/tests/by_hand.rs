@@ -119,6 +119,13 @@ impl Setup {
             .person::<()>(&format!("workspace['{name}']:Destroy()"));
     }
 
+    /// Where the copy for the last yes is.
+    fn copy(&self) -> PathBuf {
+        let imports = self.home.path().join(".betterstudio/imports");
+        let folder = std::fs::read_dir(imports).unwrap().next().unwrap().unwrap();
+        folder.path().join(self.name() + ".glb")
+    }
+
     /// What the person has to name the model when they import the copy for the last yes.
     fn name(&self) -> String {
         let spot = self.spot();
@@ -757,7 +764,11 @@ fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
     s.answer();
     s.import("multi_material_prop", 100);
     assert_eq!(s.answer()["result"], "arrived");
-    std::fs::remove_file(folder.path().join(s.name() + ".glb")).unwrap();
+    std::fs::copy(
+        fixture("nested_parents"),
+        folder.path().join(s.name() + ".glb"),
+    )
+    .unwrap();
     let result = s.run();
     assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
     let heard = s.heard();
@@ -767,26 +778,68 @@ fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
     }
 }
 
-/// A person takes a yes back by deleting its copy. What is known of earlier imports has to stay.
+/// A person took it back, or deleted its copy to do so. Then nothing that comes back at the copy's path
+/// makes it count again, and what is known of earlier imports stays.
 #[test]
-fn a_yes_is_taken_back_and_no_import_is_forgotten() {
+fn a_yes_that_was_taken_back_never_counts_again() {
     let s = Setup::new();
     s.say_yes();
     s.answer();
     s.import("multi_material_prop", 100);
     assert_eq!(s.answer()["result"], "arrived");
-    let heard = s.heard();
+    let is_ended = || {
+        let result = s.run();
+        assert_eq!(
+            refused(&result),
+            (ErrorCode::ApprovalRequired, "yes_ended".into())
+        );
+        let said = &result.errors[0].message;
+        assert!(said.contains("was imported already"), "{said}");
+        // Nothing tells an agent where a file would have to be.
+        assert!(!said.contains(".betterstudio"), "{said}");
+    };
+    for steps_first in [false, true] {
+        for by_hand in [false, true] {
+            s.say_yes();
+            if steps_first {
+                assert_eq!(s.answer()["result"], "waiting_for_person");
+            }
+            let heard = s.heard();
+            let copy = s.copy();
+            if by_hand {
+                std::fs::remove_file(&copy).unwrap();
+                // Until it was noticed, nobody knows.
+                std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+                let yes = s.spot().find().unwrap().unwrap();
+                assert!(s.spot().model(&yes).unwrap().is_some());
+                std::fs::remove_file(&copy).unwrap();
+                is_ended();
+            } else {
+                assert!(s.spot().take_back().unwrap());
+                assert!(!copy.exists());
+            }
+            assert!(!s.spot().take_back().unwrap(), "it has ended");
+            std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+            is_ended();
+            assert_eq!(s.heard(), heard);
+        }
+    }
     s.say_yes();
-    let imports = s.home.path().join(".betterstudio/imports");
-    let folder = std::fs::read_dir(imports).unwrap().next().unwrap().unwrap();
-    std::fs::remove_file(folder.path().join(s.name() + ".glb")).unwrap();
-    let result = s.run();
-    assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
-    assert!(result.errors[0].message.contains("is gone"));
-    assert_eq!(s.heard(), heard);
-    s.say_yes();
-    assert_eq!(s.heard(), heard);
     assert_eq!(s.answer()["result"], "waiting_for_person");
+}
+
+/// The copy is found gone also when the file in the project has changed too.
+#[test]
+fn a_changed_file_hides_no_copy_that_is_gone() {
+    let s = Setup::new();
+    s.say_yes();
+    let copy = s.copy();
+    std::fs::remove_file(&copy).unwrap();
+    s.put("nested_parents");
+    assert_eq!(refused(&s.run()).1, "yes_ended");
+    s.put("multi_material_prop");
+    std::fs::copy(fixture("multi_material_prop"), &copy).unwrap();
+    assert_eq!(refused(&s.run()).1, "yes_ended");
 }
 
 /// `asset approve-upload` shows this right before the person says yes. In real Studio it once called a

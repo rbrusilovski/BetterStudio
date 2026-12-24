@@ -134,10 +134,20 @@ fn a_read_only_agent_is_told_what_to_ask_and_gets_no_step() {
 /// what is typed.
 #[cfg(target_os = "linux")]
 fn at_a_terminal(world: &World, answer: impl Fn(&str) -> String) -> (Option<i32>, String) {
+    at_a_terminal_with(world, "", answer)
+}
+
+/// The same, with one more option.
+#[cfg(target_os = "linux")]
+fn at_a_terminal_with(
+    world: &World,
+    option: &str,
+    answer: impl Fn(&str) -> String,
+) -> (Option<i32>, String) {
     use std::io::{Read, Write};
 
     let command = format!(
-        "'{}' asset approve-upload '{FILE}' --project '{}'",
+        "'{}' asset approve-upload '{FILE}' {option} --project '{}'",
         env!("CARGO_BIN_EXE_betterstudio"),
         arg(world.project.path())
     );
@@ -221,24 +231,14 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     let (code, said) = at_a_terminal(&world, |_| "n".into());
     assert_eq!(code, Some(5));
     assert!(
-        said.contains("before still counts") && !said.contains("NOTE"),
+        said.contains("before can still be used") && !said.contains("NOTE"),
         "{said}"
     );
-    let copy = world.spot().shown(&yes);
     assert!(
-        said.contains(&format!("delete its copy of the file, {copy}")),
+        said.contains("run this command again with --take-back"),
         "{said}"
     );
     assert_eq!(world.spot().find().unwrap().as_ref(), Some(&yes));
-    // Without its copy it counts no more, and nothing says that it does.
-    let copy = world.home.path().join(copy.trim_start_matches("~/"));
-    let bytes = std::fs::read(&copy).unwrap();
-    std::fs::remove_file(&copy).unwrap();
-    assert!(world.is_refused());
-    let (_, said) = at_a_terminal(&world, |_| "n".into());
-    assert!(!said.contains("still counts"), "{said}");
-    std::fs::write(&copy, bytes).unwrap();
-    assert!(!world.is_refused());
 
     // Asked again for the same file, the person hears that it may be there already.
     use betterstudio_core::ops::by_hand::yes::{Import, Seen};
@@ -308,6 +308,10 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         let asked = said.lines().skip(top).take_while(|line| !line.is_empty());
         let rows: usize = asked.map(rows).sum();
         assert!(rows <= 24, "{rows}: {said}");
+        assert_eq!(said.lines().nth(top - 1), Some(""), "{said}");
+        // It can still be used until the import was seen whole.
+        let can_be_used = whole != Some(true);
+        assert_eq!(said.contains("can still be used"), can_be_used, "{said}");
         assert_eq!(
             world.spot().find().unwrap().as_ref(),
             Some(&used),
@@ -315,6 +319,36 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
         );
         was = used;
     }
+    daemon.stop();
+}
+
+/// In one step, without looking for a hidden folder. It needs no file in the project any more.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_person_takes_a_yes_back() {
+    let world = World::new();
+    let daemon = Foreground::start(&world.env);
+    let take_back = || at_a_terminal_with(&world, "--take-back", |_| String::new());
+    let (code, said) = take_back();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("nothing changed"), "{said}");
+    assert!(!world.imports().exists());
+
+    at_a_terminal(&world, the_number);
+    assert!(!world.is_refused());
+    // An agent without a terminal can't.
+    let run = world.cli(&["asset", "approve-upload", FILE, "--take-back"]);
+    assert_eq!(run.code, 5, "{run:?}");
+    assert!(!world.is_refused());
+
+    std::fs::remove_file(world.project.path().join(FILE)).unwrap();
+    let (code, said) = take_back();
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("never counts again"), "{said}");
+    world.put("multi_material_prop");
+    assert!(world.is_refused());
+    let (_, said) = at_a_terminal(&world, |_| "n".into());
+    assert!(!said.contains("can still be used"), "{said}");
     daemon.stop();
 }
 
