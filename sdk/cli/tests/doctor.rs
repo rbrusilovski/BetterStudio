@@ -346,6 +346,22 @@ fn doctor_without_a_usable_choice_still_calls_nothing_in_a_silent_studio_ready()
     daemon.stop();
 }
 
+/// With no Studio chosen, one that answers is still ready for whoever names it.
+#[test]
+fn doctor_with_nothing_chosen_doesnt_call_a_healthy_studio_busy() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_choice")["state"], "not_ready");
+    for name in ["studio.read", "studio.run_tests", "sync.check"] {
+        assert_eq!(operation(&report, name)["status"], "ready", "{name}");
+    }
+    daemon.stop();
+}
+
 /// Studio leaves out whether the place is on Roblox: shown, and nothing a person could do about.
 #[test]
 fn doctor_says_when_studio_doesnt_say_whether_a_copy_is_open() {
@@ -395,6 +411,25 @@ fn doctor_no_studio_open_is_not_ready() {
     let report = run.json();
     assert_eq!(check(&report, "studio_instances")["state"], "not_ready");
     assert_eq!(operation(&report, "studio.read")["status"], "unavailable");
+    every_problem_names_a_next_step(&report);
+    daemon.stop();
+}
+
+/// Studio's server never answers for its list, so the probe's answer comes only when its time is up,
+/// after 30 s. It still arrives.
+#[test]
+fn doctor_waits_for_what_the_probe_says_of_a_list_that_never_came() {
+    let env = Env::with_scenario("normal,never_answer=1:list_roblox_studios");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let args = ["doctor", "--json", "--project", &arg(project.path())];
+    let run = env.cli_within(LONG_TIMEOUT, &args);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_server")["state"], "ok", "{run:?}");
+    let listed = check(&report, "studio_instances");
+    let said = listed["reason"].as_str().unwrap();
+    assert!(said.contains("Studio's MCP server didn't answer"), "{said}");
     every_problem_names_a_next_step(&report);
     daemon.stop();
 }
