@@ -256,7 +256,7 @@ On the command line they are `betterstudio skills list` and so on. It also has `
 **`skills.run`:**
 
 - It gives the tool's own status, errors and warnings, unchanged. Its `output` is `{use, skill: {id, version}, tool: {name, version, tested}, result}`, where `result` is what the tool's `output` would be.
-- 2A's failed runs have no output, so pull request 5 adds this one, without `result`, to runs that failed, timed out or were cancelled. An answer with no status, and a refusal because the use isn't known, can't name the skill.
+- 2A's failed runs have no output, so pull request 5 adds this one, without `result`, to runs that failed, timed out or were cancelled. An answer with no status, and a refusal because the use isn't known, can't name the skill. Nor can one that is cancelled while it still waits for another run of the same use: no tool has started, so it names `skills.run` and has no output.
 - It can be cancelled like any tool. Its descriptor has the `tool` part, with no needs, `saved_answers` as its only change, and the longest limits a tool may have. Its description says that the tool it runs may need more and leave more behind. So [0017](https://github.com/rbrusilovski/BetterStudio/pull/34) applies as it is. Its name keeps it in the family `skills`, not `tools`. `tool list` leaves it out, and no skill can run it. A run ends at the tool's own time limit. One that doesn't end then, or doesn't heed a cancel, is answered for 5 s later, as for the tool itself, with the tool's name and limit and the same `output` without `result`.
 - It is marked read-only, so it runs only read-only tools.
 

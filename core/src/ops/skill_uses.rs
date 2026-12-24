@@ -95,7 +95,7 @@ pub struct SkillsRunInput {
     /// the use is of.
     #[serde(default)]
     pub skill: Option<String>,
-    /// The tool's name, such as `mesh.inspect`.
+    /// The tool's name, as the skill's page gives it.
     pub tool: String,
     /// The tool's own input. `describe_operation` or `betterstudio tool describe` gives its schema.
     pub input: Map<String, Value>,
