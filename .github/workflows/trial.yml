@@ -1,0 +1,30 @@
+name: Trial
+on:
+  push:
+    branches: [claude/project-thread-pq8nua]
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: trial (windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          cd "$RUNNER_TEMP"
+          curl --fail -sS --retry 3 -o download https://download.blender.org/release/Blender5.2/blender-5.2.5-windows-x64.zip
+          echo "1fad54a676c3bb08fdcb5a2ae1eaaf02f8c492af02bd5ca292bcdbb28b6bb29a  download" | sha256sum -c
+          7z x -y -bso0 -bsp0 -ounpacked download
+          mkdir -p "/c/Program Files/Blender Foundation"
+          cp -r unpacked/blender-* "/c/Program Files/Blender Foundation/Blender 5.2"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: trial
+      - run: |
+          BETTERSTUDIO_TEST_BLENDER='C:\Program Files\Blender Foundation\Blender 5.2\blender.exe' cargo test -p betterstudio-core --test blender_sandbox --locked -- --ignored --nocapture --test-threads 1 explore_

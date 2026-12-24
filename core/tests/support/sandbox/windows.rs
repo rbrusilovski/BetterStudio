@@ -317,7 +317,7 @@ fn capability(name: &str) -> PSID {
 
 /// Starts `line` in the AppContainer `sid`, and waits for its exit code.
 fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
-    let (alone, less_privileged) = (kind == PLAIN_ALONE, kind == LESS_PRIVILEGED);
+    let (alone, less_privileged) = (kind == PLAIN_ALONE || kind.contains("!"), kind.starts_with(LESS_PRIVILEGED));
     // Without this one capability, a less privileged one can't even load Blender's libraries.
     let mut capabilities = Vec::new();
     if less_privileged {
@@ -325,6 +325,9 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
             Sid: capability("registryRead"),
             Attributes: SE_GROUP_ENABLED as u32,
         });
+        for name in kind.split('+').skip(1) {
+            capabilities.push(SID_AND_ATTRIBUTES { Sid: capability(name), Attributes: SE_GROUP_ENABLED as u32 });
+        }
     }
     let container = SECURITY_CAPABILITIES {
         AppContainerSid: sid,
@@ -343,7 +346,7 @@ fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
     unsafe {
         let handles: [HANDLE; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
             .map(|which| GetStdHandle(which));
-        let count = if alone || less_privileged { 3 } else { 2 };
+        let count = 2 + u32::from(alone) + u32::from(less_privileged);
         let mut size = 0;
         InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
         let mut buffer = vec![0u64; size.div_ceil(8)];
@@ -500,4 +503,42 @@ fn trial_windows_with_a_less_privileged_appcontainer() {
             THEY_START,
         )
     });
+}
+
+const EXPLORE: &str = "BETTERSTUDIO_TEST_EXPLORE";
+fn explored(blender: Command, script: &Script) -> Command {
+    let kind = std::env::var(EXPLORE).unwrap();
+    if kind == "none" { return blender; }
+    in_an_appcontainer(&kind, blender, script)
+}
+
+#[test]
+#[ignore = "exploring"]
+fn explore_times() {
+    let all = "lpacCom lpacAppExperience lpacInstrumentation lpacCryptoServices lpacIdentityServices lpacServicesManagement lpacSessionManagement lpacMedia lpacPnPNotifications lpacDeviceAccess lpacWebPlatform lpacEnterprisePolicyChangeNotifications lpacPrinting";
+    let mut kinds = vec!["none".to_string(), PLAIN.into(), PLAIN_ALONE.into(), LESS_PRIVILEGED.into(), format!("{LESS_PRIVILEGED}!")];
+    kinds.push(format!("{LESS_PRIVILEGED}+{}", all.replace(' ', "+")));
+    kinds.extend(all.split(' ').map(|one| format!("{LESS_PRIVILEGED}+{one}")));
+    for kind in kinds {
+        // SAFETY: one thread.
+        unsafe { std::env::set_var(EXPLORE, &kind) };
+        for (name, text) in [("empty", ""), ("fixture", betterstudio_toolkit::blender::MESH_INSPECT)] {
+            let mut took = vec![];
+            for _ in 0..4 {
+                let script = betterstudio_toolkit::blender::script(&format!("{}{text}", if name == "empty" { "import time, os\nprint('SCRIPT', time.time())\n" } else { "" })).unwrap();
+                if name == "fixture" {
+                    let copy = script.folder().join("0.blend");
+                    fs::copy(format!("{}/../fixtures/blender/nested_parents.blend", env!("CARGO_MANIFEST_DIR")), &copy).unwrap();
+                    script.ask(&json!({"file": copy, "scene": null, "objects": null, "uv_coordinates": true, "most_bytes": 128 << 20})).unwrap();
+                } else { script.ask(&json!({})).unwrap(); }
+                let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+                let began = std::time::Instant::now();
+                let ran = super::start(&script, explored);
+                let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+                let at = out.lines().find_map(|l| l.strip_prefix("SCRIPT ")).and_then(|t| t.trim().parse::<f64>().ok()).map(|t| t - wall);
+                took.push(format!("{:.2}{}{}", began.elapsed().as_secs_f64(), at.map(|a| format!(" (script at {a:.2})")).unwrap_or_default(), if matches!(ran.ended, super::Ended::Exited(s) if s.success()) { "" } else { " FAILED" }));
+            }
+            println!("TIMES {kind} | {name} | {}", took.join(", "));
+        }
+    }
 }
