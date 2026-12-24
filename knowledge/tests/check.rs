@@ -487,7 +487,26 @@ fn a_misplaced_name_is_a_mistake_that_says_where_it_is() {
             &["1:12 not_a_service yard:Fetch('Gadget')"],
         ),
         ("local a: Finish", &["1:10 misplaced Finish"]),
+        // Whatever the name is elsewhere: an item, a member or a type.
+        ("yard:Matte()", &["1:6 misplaced yard:Matte"]),
+        (
+            "print(Enum.Finish.Turned)",
+            &["1:19 misplaced Enum.Finish.Turned"],
+        ),
+        ("print(Enum.Gadget)", &["1:12 misplaced Enum.Gadget"]),
+        ("local a: Enum.Gadget", &["1:15 misplaced Gadget"]),
+        ("local a: Spin", &["1:10 misplaced Spin"]),
+        (
+            "yard:Fetch('Matte')",
+            &["1:12 misplaced yard:Fetch('Matte')"],
+        ),
     ]);
+    let found = shop.check("yard:Matte()").findings.remove(0);
+    assert!(
+        found.says.contains("`Enum.Finish.Matte (enum_item)`"),
+        "{}",
+        found.says
+    );
     let found = shop.check("Thing.new('Kettle'):Spin()").findings.remove(0);
     assert_eq!(found.verdict, Verdict::Mistake);
     assert!(
@@ -495,6 +514,23 @@ fn a_misplaced_name_is_a_mistake_that_says_where_it_is() {
         "{}",
         found.says
     );
+}
+
+/// The reference tells a datatype's own members from those of its values, but not that the other
+/// side lacks them.
+#[test]
+fn a_datatype_and_its_values_are_told_apart() {
+    let shop = Shop::new();
+    shop.finds(&[
+        ("print(Span.Width)", &["1:12 type_or_value Span.Width"]),
+        ("Span:Stretch()", &["1:6 type_or_value Span:Stretch"]),
+        (
+            "print(Span.none.new)",
+            &["1:17 type_or_value Span.none.new"],
+        ),
+        ("print(Span.none.Width, Span.none:Stretch())", &[]),
+        ("print(bench.ring())", &[]),
+    ]);
 }
 
 /// Check 3.

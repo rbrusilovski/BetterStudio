@@ -127,6 +127,9 @@ pub enum Reason {
     /// Unsure: a method called with `.`, and nobody can say whether its first argument is what it is
     /// called on.
     MaybeWrongSign,
+    /// Unsure: the reference has it on a datatype's values and the script asks the datatype itself,
+    /// or the other way round.
+    TypeOrValue,
     /// Unsure: a global that neither the reference has nor this script sets.
     NotSetHere,
     /// Unsure: the class itself doesn't have it, and what it inherits isn't known.
@@ -148,6 +151,7 @@ impl Reason {
             | Self::MaybeSubclass
             | Self::BuiltName
             | Self::MaybeWrongSign
+            | Self::TypeOrValue
             | Self::NotSetHere
             | Self::InheritanceUnknown => Verdict::Unsure,
         }
@@ -532,6 +536,16 @@ impl Reference {
                     }
                 )
             }
+            Reason::TypeOrValue => match kind.as_str() {
+                "property" | "method" => format!(
+                    "Roblox's reference has `{ask}` on a value of this datatype. It doesn't say \
+                     that the datatype itself has it."
+                ),
+                _ => format!(
+                    "Roblox's reference has `{ask}` on the datatype itself. It doesn't say that a \
+                     value of it has it."
+                ),
+            },
             Reason::MaybeWrongSign => format!(
                 "`{ask}` is called with `.` here. That is only right when its first argument is \
                  what it is called on, and the text doesn't tell."
@@ -555,10 +569,13 @@ impl Reference {
         let names: &Names = &self.names;
         let resolved = names.resolve(asked);
         let labels = |all: &[At]| {
+            let mut all = all.to_vec();
+            // Many enums have an item with an everyday name, so those come last.
+            all.sort_by_key(|at| names.get(*at).kind == "enum_item");
             let mut labels: Vec<String> = Vec::new();
             for at in all {
-                let label = names.label(*at);
-                if names.get(*at).kind != "enum_item" && !labels.contains(&label) {
+                let label = names.label(at);
+                if !labels.contains(&label) {
                     labels.push(label);
                 }
             }

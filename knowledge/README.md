@@ -84,7 +84,7 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 | `verdict` | `reason` | Means |
 |---|---|---|
 | `mistake` | `made_up` | Roblox's reference for this build has the name nowhere. That is no proof that Studio lacks it: a new or beta API can be missing there. |
-| | `misplaced` | The reference has the name, but not there. `says` tells where. |
+| | `misplaced` | The reference has the name, as anything at all, but not there. `says` tells where. |
 | | `wrong_sign` | A method called with `.` and without what it is called on, or a function called with `:`. |
 | | `not_a_method` | `:` calls it, and it is a property, an event or the like. |
 | | `not_a_service` | A class that isn't a service, asked for as one. |
@@ -94,6 +94,7 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 | | `maybe_subclass` | Classes below this one have it, and the object can be one of those. |
 | | `built_name` | The name is put together while the script runs. |
 | | `maybe_wrong_sign` | A method called with `.`, and its first argument may or may not be what it is called on. |
+| | `type_or_value` | The reference has it on a datatype's values and the script asks the datatype itself, such as `Datatype.Property`, or the other way round. |
 | | `not_set_here` | A global that neither the reference has nor the script sets. |
 | | `inheritance_unknown` | Only after `remove-engine-data`: the class itself doesn't have it, and what it inherits isn't known. |
 
@@ -105,7 +106,7 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 - **Without engine data** nothing is called outdated, and members of an object that its own page doesn't have are `unsure`.
 - **What it misses:** old spellings that Studio still takes and the reference leaves out, such as methods in lower case, are called `made_up`. A misspelled member of the script's own tables is nobody's API, so nothing is said about it.
 
-On the 1,818 Luau samples in the accepted sources, 64% of the uses can be judged. The 79 mistakes it finds there were all read. Each is about a name that the pinned reference really doesn't have: beta APIs, one renamed enum item, one property, and types that the sample uses without declaring them.
+On the 1,818 Luau samples in the accepted sources, 64% of the uses can be judged. The 79 mistakes it finds there were all read. Each is right by the pinned reference, which doesn't have these there: beta APIs, one renamed enum item, one property, and types that the sample uses without declaring them.
 
 Reading the text is a library's work ([full_moon](https://github.com/Kampfkarren/full-moon), MPL-2.0). Broken text can make it give up with a panic. It runs on a thread of its own, where that is caught and the script is called unread, and nesting is limited so that the stack can't run out. So a script can't stop the daemon.
 

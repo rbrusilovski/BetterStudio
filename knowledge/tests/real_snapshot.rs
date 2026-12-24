@@ -1325,3 +1325,59 @@ fn no_real_name_is_a_mistake_and_none_misspelled_is_missed() {
     assert!(uses > 8_000, "{uses}");
     assert_eq!(missed, 0);
 }
+
+/// 2F, checks 1 and 2: a real name in the wrong place is never called made up. This one takes a
+/// minute with `--release`, and many without.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn a_real_name_in_the_wrong_place_is_never_called_made_up() {
+    let (place, _snapshot, db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    let mut names: Vec<String> = strings(&db, "SELECT DISTINCT name FROM symbol")
+        .iter()
+        .map(|name| name.rsplit(['.', ':']).next().unwrap().to_string())
+        .filter(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !["and", "or", "not", "end", "nil"].contains(&&**name)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    let places = [
+        "Instance.new('Folder'):%()",
+        "workspace.ChildAdded:%()",
+        "Vector3.zero:%()",
+        "print(math.%)",
+        "print(Enum.PartType.%)",
+        "print(Enum.%)",
+        "local it: Enum.% = nil",
+        "local it: % = nil",
+        "game:GetService('%')",
+        "Instance.new('%')",
+        "print(CFrame.%)",
+        "%.new()",
+    ];
+    let mut counts: BTreeMap<(&str, String), usize> = BTreeMap::new();
+    for place in places {
+        for names in names.chunks(200) {
+            let lines: Vec<String> = names.iter().map(|name| place.replace('%', name)).collect();
+            let (findings, ..) = check(&reference, &lines.join("\n"));
+            for finding in findings {
+                let name = &names[finding.line as usize - 1];
+                assert_ne!(finding.reason, Reason::MadeUp, "{place} with {name}");
+                if finding.reason == Reason::Misplaced {
+                    let says = &finding.says;
+                    assert!(says.contains("elsewhere: `"), "{place} with {name}: {says}");
+                }
+                let key = (place, format!("{:?}", finding.reason));
+                *counts.entry(key).or_default() += 1;
+            }
+        }
+    }
+    println!(
+        "{} names in {} places: {counts:#?}",
+        names.len(),
+        places.len()
+    );
+}

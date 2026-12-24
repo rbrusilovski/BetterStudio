@@ -679,14 +679,13 @@ impl<'a> Judge<'a> {
         self.report(id, reason, About::Missing { on, asked }, at_text);
     }
 
-    /// Whether a name that isn't where it was looked for is somewhere else. That an enum has an
-    /// item with the same name says nothing.
+    /// Whether a name that isn't where it was looked for is somewhere else. Nothing else decides
+    /// between these two, so that neither is ever said without having looked.
     fn missing(&self, name: &str) -> Reason {
-        let mut named = self.names.called(name).into_iter();
-        if named.any(|at| self.kind(at) != "enum_item") {
-            Reason::Misplaced
-        } else {
+        if self.names.called(name).is_empty() {
             Reason::MadeUp
+        } else {
+            Reason::Misplaced
         }
     }
 
@@ -741,8 +740,12 @@ impl<'a> Judge<'a> {
     /// doesn't need a value of it.
     fn is_a_table(&self, at: At) -> bool {
         self.kind(at) == "library"
-            || (self.names.members(at).iter())
-                .any(|at| ["constructor", "function", "constant"].contains(&self.kind(*at)))
+            || (self.names.members(at).iter()).any(|at| self.is_of_a_table(*at))
+    }
+
+    /// Whether this member of a datatype is reached by the datatype's name, not on a value.
+    fn is_of_a_table(&self, member: At) -> bool {
+        ["constructor", "function", "constant"].contains(&self.kind(member))
     }
 
     /// The members called `name` on `owner` or above it.
@@ -780,6 +783,17 @@ impl<'a> Judge<'a> {
                     let owner = &self.names.get(datatype).name;
                     let asked = format!("{word}.{owner}{sign}{name}");
                     self.is_missing(id, at_text, name, Some(datatype), asked);
+                    return Ok(Ty::Unknown);
+                }
+                // `Span.Length`, where only a span has a length, or `span.new`. A function called
+                // with `:` on a value is told below.
+                let is_table = matches!(self.types[on], Ty::Table(_));
+                let of_values = !(hits.iter()).any(|at| self.is_of_a_table(*at));
+                if self.kind(datatype) == "datatype"
+                    && is_table == of_values
+                    && (is_table || sign == '.')
+                {
+                    self.report(id, Reason::TypeOrValue, About::Entry(hits[0]), at_text);
                     return Ok(Ty::Unknown);
                 }
                 self.is_there(id, sign, usage, hits)
@@ -892,7 +906,7 @@ impl<'a> Judge<'a> {
                 let asked = format!("{written}.new");
                 let at = base.name.start;
                 let on = class.first().copied();
-                self.report(id, Reason::Misplaced, About::Missing { on, asked }, at);
+                self.report(id, self.missing(name), About::Missing { on, asked }, at);
                 return Ok(Ty::Unknown);
             }
             // `Vectr.new`: nothing sets it, and one letter further there is a table that has this.
@@ -912,7 +926,7 @@ impl<'a> Judge<'a> {
                     on: None,
                     asked: written.into(),
                 };
-                self.report(on, Reason::MadeUp, about, at);
+                self.report(on, self.missing(written), about, at);
                 return Ok(Ty::Unknown);
             }
             self.not_set(id, written);
@@ -1008,7 +1022,12 @@ impl<'a> Judge<'a> {
     /// A member that is there. What it gives, and whether it is used as what it is.
     fn is_there(&mut self, id: NodeId, sign: char, usage: Use, hits: Vec<At>) -> Result<Ty> {
         let at_text = self.script.nodes[id].name.start;
-        let first = hits[0];
+        // Where a name is several things, the one that fits the sign is meant.
+        let is_method = |at: &&At| self.names.sign(**at) == Some(':');
+        let first = match sign {
+            ':' => *hits.iter().find(is_method).unwrap_or(&hits[0]),
+            _ => hits[0],
+        };
         if sign == ':' && self.names.sign(first) != Some(':') {
             let function = ["function", "constructor"].contains(&self.kind(first));
             let reason = if function {
@@ -1260,7 +1279,7 @@ impl<'a> Judge<'a> {
                             on: None,
                             asked: format!("Enum.{name}"),
                         };
-                        self.found.insert(id, found(Reason::MadeUp, about));
+                        self.found.insert(id, found(self.missing(name), about));
                     }
                 }
                 self.judged.judged += 1;
@@ -1282,13 +1301,7 @@ impl<'a> Judge<'a> {
                         on: None,
                         asked: name.to_string(),
                     };
-                    // An enum's name is only a type with `Enum.` in front.
-                    let reason = if types.is_empty() {
-                        Reason::MadeUp
-                    } else {
-                        Reason::Misplaced
-                    };
-                    self.found.insert(id, found(reason, about));
+                    self.found.insert(id, found(self.missing(name), about));
                 }
             }
             self.judged.judged += 1;
