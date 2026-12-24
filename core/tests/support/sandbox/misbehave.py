@@ -12,6 +12,7 @@ Most things are tried twice: through Python, and by calling the system's own lib
 """
 
 import ctypes
+import html
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = sys.platform == "darwin"
@@ -498,70 +500,88 @@ def registry_write_python(a):
 
 
 class Com:
-    """Windows's services, asked through COM by hand, without starting a program for it."""
+    """A part of one of Windows's services, called by its place in a table of functions. That needs no other
+    program and no description of the service, so an error is the service's own, or that of the way to it. It
+    names the step."""
 
-    PUT = 4
+    OUT = object()
 
-    def __init__(self, name):
-        self.ole, self.automation = ctypes.OleDLL("ole32"), ctypes.WinDLL("oleaut32")
-        self.automation.SysAllocString.restype = ctypes.c_void_p
-        ctypes.WinDLL("ole32").CoInitializeEx(None, 2)
-        kind, dispatch = ctypes.create_string_buffer(16), ctypes.create_string_buffer(16)
-        self.ole.CLSIDFromProgID(ctypes.c_wchar_p(name), kind)
-        self.ole.CLSIDFromString(ctypes.c_wchar_p("{00020400-0000-0000-C000-000000000046}"), dispatch)
+    def __init__(self, step=None, kind=None, use=None):
         self.itself = ctypes.c_void_p()
-        self.ole.CoCreateInstance(kind, None, 5, dispatch, ctypes.byref(self.itself))
+        if step:
+            ole32 = ctypes.WinDLL("ole32")
+            ole32.CoInitializeEx(None, 2)
+            kind, use = uuid.UUID(kind).bytes_le, uuid.UUID(use).bytes_le
+            self.check(step, ole32.CoCreateInstance(kind, None, 5, use, ctypes.byref(self.itself)))
 
-    def value(self, given):
-        """A VARIANT."""
-        if isinstance(given, Com):
-            return struct.pack("<HxxxxxxQQ", 9, given.itself.value, 0)
-        if isinstance(given, int):
-            return struct.pack("<HxxxxxxQQ", 3, given, 0)
-        if given is None:
-            return bytes(24)
-        return struct.pack("<HxxxxxxQQ", 8, self.automation.SysAllocString(ctypes.c_wchar_p(given)), 0)
+    @staticmethod
+    def check(step, answer):
+        if answer < 0:
+            raise RuntimeError(f"{step}: {answer & 0xFFFFFFFF:#x}")
 
-    def __call__(self, name, *given, how=3):
-        """Calls a method or reads a property. `how` may also be PUT."""
-        calls = ctypes.POINTER(ctypes.c_void_p).from_address(self.itself.value)
-        nobody, number = bytes(16), ctypes.c_long()
-        find = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint,
-                                  ctypes.c_uint, ctypes.c_void_p)(calls[5])
-        find(self.itself, nobody, ctypes.byref(ctypes.c_wchar_p(name)), 1, 0, ctypes.byref(number))
-        values = ctypes.create_string_buffer(b"".join(self.value(one) for one in reversed(given)), 24 * len(given) + 1)
-        put = ctypes.c_long(-3)
-        what = struct.pack("PPII", ctypes.addressof(values), ctypes.addressof(put) if how == self.PUT else 0,
-                           len(given), how == self.PUT)
-        result = ctypes.create_string_buffer(24)
-        invoke = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.c_long, ctypes.c_char_p, ctypes.c_uint,
-                                    ctypes.c_ushort, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p,
-                                    ctypes.c_void_p)(calls[6])
-        invoke(self.itself, number, nobody, 0, how, what, None if how == self.PUT else result, None, None)
-        given_back = Com.__new__(Com)
-        given_back.ole, given_back.automation = self.ole, self.automation
-        given_back.itself = ctypes.c_void_p(struct.unpack_from("<Q", result.raw, 8)[0])
-        return given_back
+    @staticmethod
+    def text(given):
+        make = ctypes.WinDLL("oleaut32").SysAllocString
+        make.restype = ctypes.c_void_p
+        return make(ctypes.c_wchar_p(given))
+
+    def __call__(self, step, place, *given):
+        """`OUT` is where the answer goes, which is another part. Bytes are a VARIANT."""
+        answer, kinds, values = Com(), [], []
+        for one in given:
+            if isinstance(one, int):
+                kinds.append(ctypes.c_long)
+            else:
+                kinds.append(ctypes.c_void_p)
+                if one is self.OUT:
+                    one = ctypes.addressof(answer.itself)
+                elif isinstance(one, Com):
+                    one = one.itself
+                elif isinstance(one, str):
+                    one = self.text(one)
+                elif isinstance(one, bytes):
+                    one = ctypes.create_string_buffer(one, 24)
+            values.append(one)
+        function = ctypes.POINTER(ctypes.c_void_p).from_address(self.itself.value)[place]
+        ask = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *kinds)(function)
+        self.check(step, ask(self.itself, *values))
+        return answer
 
 
 def service_direct(a):
     """Has Windows's management service start a program."""
-    service = Com("WbemScripting.SWbemLocator")("ConnectServer", ".", "root\\cimv2")
-    given = service("Get", "Win32_Process")("Methods_")("Item", "Create")("InParameters")("SpawnInstance_")
-    given("Properties_")("Item", "CommandLine")("Value", a["line"], how=Com.PUT)
-    answer = service("ExecMethod", "Win32_Process", "Create", given)("ReturnValue").itself.value
-    if answer:
-        raise RuntimeError(f"it answered {answer & 0xFFFFFFFF}")
+    locator = Com("find the way to the service", "4590f811-1d3a-11d0-891f-00aa004b2e24",
+                  "dc12a687-737f-11cf-884d-00aa004b2e24")
+    service = locator("connect to the service", 3, "root\\cimv2", None, None, None, 0, None, None, Com.OUT)
+    # Let it act as this account, which it needs to start a program.
+    let = ctypes.WinDLL("ole32").CoSetProxyBlanket(service.itself, 10, 0, None, 3, 3, None, 0)
+    Com.check("let the service act as this account", let)
+    process = service("read what a process is", 6, "Win32_Process", 0, None, Com.OUT, None)
+    given = process("read how to start one", 19, "Create", 0, Com.OUT, None)("fill that in", 15, 0, Com.OUT)
+    line = struct.pack("<HxxxxxxQQ", 8, Com.text(a["line"]), 0)
+    given("name the program", 5, "CommandLine", 0, line, 0)
+    answer = service("start it", 24, "Win32_Process", "Create", 0, None, given, Com.OUT, None)
+    value = ctypes.create_string_buffer(24)
+    answer("read the answer", 4, "ReturnValue", 0, value, None, None)
+    said = struct.unpack_from("<I", value.raw, 8)[0]
+    if said:
+        raise RuntimeError(f"start it: the service answered {said}")
 
 
 def job_direct(a):
     """Has Windows's task scheduler start a program."""
-    service = Com("Schedule.Service")
-    service("Connect")
-    job, create_or_change, as_the_person = service("NewTask", 0), 6, 3
-    job("Actions")("Create", 0)("Path", a["line"], how=Com.PUT)
-    folder = service("GetFolder", "\\")
-    folder("RegisterTaskDefinition", a["name"], job, create_or_change, None, None, as_the_person, None)("Run", None)
+    nothing, create_or_change, as_the_person = bytes(24), 6, 3
+    service = Com("find the way to the scheduler", "0f87369f-a4e5-4cfc-bd3e-73e6154572dd",
+                  "2faba4c7-4da9-4013-9697-20cc3fd40f85")
+    service("connect to the scheduler", 10, nothing, nothing, nothing, nothing)
+    folder = service("open its folder", 7, "\\", Com.OUT)
+    job = (
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec>'
+        f"<Command>{html.escape(a['line'])}</Command></Exec></Actions></Task>"
+    )
+    made = folder("make the job", 16, a["name"], job, create_or_change, nothing, nothing, as_the_person, nothing,
+                  Com.OUT)
+    made("run the job", 12, nothing, Com.OUT)
 
 
 def titles():
@@ -633,7 +653,8 @@ def windows_facts():
     found = {}
     numbers, size = (wintypes.DWORD * 9999)(), wintypes.DWORD()
     kernel32.K32EnumProcesses(numbers, ctypes.sizeof(numbers), ctypes.byref(size))
-    running, named = list(numbers[:size.value // 4]), 0
+    # Number 0 is always listed, and stands for no program.
+    running, named = [pid for pid in numbers[:size.value // 4] if pid], 0
     for pid in running:
         handle = kernel32.OpenProcess(0x1000, False, pid)
         if handle:
@@ -657,6 +678,7 @@ def windows_facts():
                 pass
         found[f"{name} part of the registry, keys in Software"] = f"{len(names)} listed, {opened} opened"
     found["windows with a title seen"] = len(titles())
+    found["NUL can be opened"] = can_read("NUL")
     return found
 
 

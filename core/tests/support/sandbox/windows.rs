@@ -337,19 +337,22 @@ fn starts_in_an_appcontainer() {
     let mut sid = ptr::null_mut();
     // SAFETY: the name ends in a zero, no capability is named, and `sid` is a valid place for the result,
     // which is freed once.
-    let made = unsafe {
-        let name = wide_name.as_ptr();
-        let made = CreateAppContainerProfile(name, name, name, ptr::null(), 0, &mut sid);
-        if !sid.is_null() {
-            FreeSid(sid);
-        }
-        made
-    };
-    assert_eq!(made, 0, "no profile: {made:#x}");
+    let none = std::env::var_os("BETTERSTUDIO_TEST_NO_PROFILE").is_some();
+    if !none {
+        let made = unsafe {
+            let name = wide_name.as_ptr();
+            let made = CreateAppContainerProfile(name, name, name, ptr::null(), 0, &mut sid);
+            if !sid.is_null() {
+                FreeSid(sid);
+            }
+            made
+        };
+        assert_eq!(made, 0, "no profile: {made:#x}");
+    }
     let code = with_sid(&name, |sid| start_in(sid, &kind, &line));
     // SAFETY: the name ends in a zero.
     let gone = unsafe { DeleteAppContainerProfile(wide_name.as_ptr()) };
-    assert_eq!(gone, 0, "the profile stays: {gone:#x}");
+    assert!(none || gone == 0, "the profile stays: {gone:#x}");
     match code {
         Ok(code) => std::process::exit(code as i32),
         Err(err) => {
