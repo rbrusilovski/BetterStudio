@@ -60,15 +60,16 @@ impl Tool for RigInspect {
                           `missing_joint`. A machine that only stands beside something anchored is called `not_connected` too: don't weld or anchor it on that alone. It doesn't judge where joints sit, how a mesh is skinned, or \
                           animations.",
             duration: DurationClass::Seconds,
-            cost: "One execute_luau call, which adds one undo waypoint in that Studio and empties its \
-                   Redo. Waits its turn behind the live edits, test runs and captures there.",
+            cost: "One execute_luau call, which empties that Studio's Redo. Waits its turn behind the \
+                   live edits, test runs and captures there.",
             needs: &[(
                 STUDIO,
                 "Roblox Studio with the place open and its MCP server on.",
             )],
             changes: &[(
                 "undo_waypoints",
-                "A step in Studio's undo history that changes nothing, but empties Redo.",
+                "Whatever the person could still Redo in Studio is lost. No undo step was seen on a \
+                 Mac; on Windows nobody has counted.",
             )],
             time_seconds: 60,
             file_bytes: None,

@@ -1,6 +1,6 @@
 # Live check of `studio.capture` (roadmap 2A)
 
-What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. All of it was run on macOS on 2026-12-23 with Studio 0.751.0.7511598, most of it at `b8c5a0e`, and the hidden, small and dark views and the notice again at `8a7bbfb`. No fault is open except the known limit in step 8. The undo steps in 2a and 2b were 0, not what the table says; that wording is still to be corrected. Step 7 of the small view's list is new and hasn't been tried. Nothing here has been run on Windows.
+What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. All of it was run on macOS on 2026-12-23 with Studio 0.751.0.7511598, most of it at `b8c5a0e`, and the hidden, small and dark views and the notice again at `8a7bbfb`. No fault is open except the known limit in step 8. Step 7 of the small view's list is new and hasn't been tried. Nothing here has been run on Windows.
 
 **Only a copy of the fixture place, and nothing private on screen.** A picture shows whatever Studio's 3D view does. Keep the pictures and the evidence folder outside the repo, which is public.
 
@@ -140,8 +140,8 @@ Before 2a, note the newest few steps in Studio's undo history (the arrow beside 
 
 | # | Do this | Expect |
 |---|---|---|
-| 2a | Run it with `here.json` | `succeeded`; the file in `output.answer.picture.file.path` opens and shows the 3D view. Two new undo steps |
-| 2b | Run it with `aside.json` | `succeeded`, from that camera; yours is back. Four new undo steps |
+| 2a | Run it with `here.json` | `succeeded`; the file in `output.answer.picture.file.path` opens and shows the 3D view. No new undo step on macOS; on Windows, note how many |
+| 2b | Run it with `aside.json` | `succeeded`, from that camera; yours is back. Undo steps as in 2a |
 | 2c | Run it with `aside.json` and press Ctrl-C as soon as the view jumps. If it ends first, try again | `cancelled`; your camera is back, or the message says it may not be |
 | 2d | Press Play, then run it with `here.json`, then with `aside.json`. Look at the undo history after you press Stop | First: `mode` is `play`. Say whether undo steps were added. Second: exit 7, `camera_in_playtest`, not retriable, it says to leave out `camera`, and the view doesn't move |
 | 2e | Open a second fixture copy, with another name, in a second Studio window. Turn its camera until its view is clearly different, with part of the place still in it (a view of one flat colour counts as blank). `betterstudio op run studio.probe --json` lists both; make `here.json` with each `studio_id` in turn and run it. Then close the second copy, and make both files again with the first copy's ID | Each answer names its own place, and its picture shows that window's view |
@@ -149,7 +149,7 @@ Before 2a, note the newest few steps in Studio's undo history (the arrow beside 
 | 2g | Run it with `aside.json`, and close the place **without saving** at the same moment | A failure, or a right picture if it was taken before the place closed. Never a picture of something else |
 | 2h | Open the copy again. A reopened place has a new ID: run `betterstudio op run studio.probe --json`, make `here.json` and `aside.json` again with it, and run `betterstudio connect`. Then register the MCP server as step 7 of [`sdk/cli/LIVE.md`](../../../sdk/cli/LIVE.md) says, and ask Claude Code: "Take a picture of the place open in Studio and tell me what it shows". Then quit it and run `claude mcp remove betterstudio` | It runs `studio.capture` through `tools`, opens the file and describes the fixture place |
 | 2i | In the copy, add a `LocalScript` to `StarterPlayer > StarterPlayerScripts` with the lines below the table. Press Play, run it with `here.json`, and look at the Output window before you press Stop | The run says `succeeded` and `mode` is `play`; otherwise nothing was tested: fix that and run it again. Then only `false false`. A `true` means that a game's scripts can reach what BetterStudio keeps: report it as a FAIL |
-| 2j | Close Studio and run it with `here.json` | `not_connected`, exit 7 |
+| 2j | Close Studio and run it with `here.json` | `not_connected` with `details.reason` `studio_not_listed`, exit 7 |
 
 For 2i:
 

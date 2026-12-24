@@ -450,8 +450,8 @@ impl Tool for AssetCheck {
             needs: NEEDS,
             changes: &[(
                 "undo_waypoints",
-                "Studio's undo history gets one step for each call that reads the model. They \
-                 change nothing in the place, but whatever the person could still Redo is lost.",
+                "Whatever the person could still Redo in Studio is lost. No undo step was seen on a \
+                 Mac; on Windows nobody has counted.",
             )],
             time_seconds: 90,
             file_bytes: IMPORT.file_bytes,
