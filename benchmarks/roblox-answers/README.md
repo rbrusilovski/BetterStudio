@@ -29,7 +29,7 @@ Run them from the repository's folder. `check` looks at the format and asks no m
   pages Roblox/creator-docs COMMIT > ~/private/pages.txt
   ```
 
-  Then the same for the other repositories, with `>>`.
+  Then the same for the other repositories, with `>>`, and for `rbrusilovski/BetterStudio main`, whose own findings are linked there.
 - **`--lookup`** is a Claude Code MCP configuration naming one server: the lookup. Use full paths in it. `--lookup-tool` names the tools the model may use, so nothing else that server offers is allowed. (`betterstudio mcp` is that server, and its tool is `knowledge`.) Without it, only the side without the lookup is asked. The configuration is compared when a run goes on, but the snapshot behind it isn't, so **don't update the snapshot during a run**.
 - **Who pays.** It refuses to start unless Claude Code is signed in to a Claude plan. Claude Code gets none of your environment variables except basics such as `PATH`, so an API key, another provider or another effort set there is ignored. Proxy settings are left out too, and so are `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN`: a sign-in that only works through one of those is refused, so sign in with `claude auth login`. A policy your organization manages still applies.
 - **`--max-usd`** has no default and can't be over 100. It counts what the whole run folder has cost, by Claude Code's own estimate. Before a call starts, the most it can cost is set aside and written in the log. If that doesn't fit, the call doesn't start. So the limit holds whatever `--jobs` is, except in the cases below where a call costs more than that.
@@ -80,7 +80,7 @@ One JSON file, UTF-8. Unknown fields are refused.
 - `must_say`: true statements. **All** are needed, so list only what a right answer can't leave out, one fact each.
 - `must_not_say`: optional, for any kind. False statements; making **one** is wrong. Use it for the likely mistake.
 - Write both as full statements that make sense alone ("The method is GetTagged."), since the marker judges each one by itself.
-- `sources`: `https` links to pages in a folder 0016 accepts, or in this repository's `docs/` for our own findings. With `--pages`, each must be on that list. For `made_up`, a folder of the engine reference counts too, such as `.../tree/main/content/en-us/reference/engine/classes`. GitHub links at any commit, `create.roblox.com/docs` and `luau.org` links to the same page count as the same.
+- `sources`: `https` links to pages in a folder 0016 accepts, or, for our own findings, in this repository's `docs/` or an `evidence` folder of `roadmap/plans/`. With `--pages`, each must be on that list. For `made_up`, a folder of the engine reference counts too, such as `.../tree/main/content/en-us/reference/engine/classes`. GitHub links at any commit, `create.roblox.com/docs` and `luau.org` links to the same page count as the same.
 - `practice`: `false` for a private set.
 
 ## How an answer is marked

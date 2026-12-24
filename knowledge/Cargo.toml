@@ -32,6 +32,8 @@ uuid.workspace = true
 yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]
+# Scores answers. A test checks that it takes every link that an answer can give.
+betterstudio-roblox-answers = { path = "../benchmarks/roblox-answers" }
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-knowledge = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
