@@ -200,6 +200,8 @@ pub(super) enum About {
 #[derive(Debug, Clone)]
 pub(super) struct Found {
     pub reason: Reason,
+    /// The same, but for a [`Reason::WrittenType`] what it is if that type is true.
+    pub why: Reason,
     pub about: About,
     /// Where the name starts.
     pub at: usize,
@@ -276,6 +278,8 @@ pub(super) fn judge(
         writes: Writes::default(),
         known_writes: Writes::default(),
         lists_unsure: false,
+        fitting: Vec::new(),
+        on_trust: Vec::new(),
         covered: HashMap::new(),
     };
     judge.same_variables();
@@ -298,6 +302,7 @@ pub(super) fn judge(
         judge.sweep(false)?;
         judge.sweep(false)?;
     }
+    judge.on_trust = judge.rest_on_written_types()?;
     judge.sweep(true)?;
     judge.type_names()?;
     let mut judged = judge.judged;
@@ -308,7 +313,7 @@ pub(super) fn judge(
 /// Up to where a script can be judged that can't be read at `at`: the beginning of that line, because
 /// that is all an answer says of the place. A line that doesn't begin with a word can go on with the
 /// one before, such as `(f or g)()`, and then what that one means isn't certain either.
-fn readable_until(text: &str, at: usize) -> usize {
+pub(super) fn readable_until(text: &str, at: usize) -> usize {
     let line_of = |at: usize| text[..at].rfind('\n').map_or(0, |end| end + 1);
     let mut line = line_of(at);
     while line > 0
@@ -363,6 +368,10 @@ struct Judge<'a> {
     known_writes: Writes,
     /// Whether nothing is known about what is in a list, because the types never settled.
     lists_unsure: bool,
+    /// What the script puts into the lists of variables without changing what is known of them.
+    fitting: Vec<(VarId, NodeId)>,
+    /// For each expression, whether what it is rests on a type that can be untrue.
+    on_trust: Vec<bool>,
     /// What isn't told, because a finding further on in the same expression says enough.
     covered: HashMap<NodeId, Found>,
 }
@@ -379,6 +388,7 @@ impl<'a> Judge<'a> {
     fn sweep(&mut self, reports: bool) -> Result<bool> {
         let script = self.script;
         let before = std::mem::take(&mut self.types);
+        self.fitting.clear();
         for id in &script.stored {
             self.gives_away(*id);
         }
@@ -461,7 +471,7 @@ impl<'a> Judge<'a> {
     }
 
     /// Remembers that the script writes into `list`, and what: `None` for what can't be told.
-    fn writes_into(&mut self, list: NodeId, value: Option<NodeId>, before: &[Ty]) {
+    fn writes_into(&mut self, list: NodeId, from: Option<NodeId>, before: &[Ty]) {
         let Ty::List { of, .. } = self.types[list].clone() else {
             // Where nobody knows what it is, it can be the list of another variable.
             if let Kind::Local { var, .. } = self.script.nodes[list].kind
@@ -471,8 +481,11 @@ impl<'a> Judge<'a> {
             }
             return;
         };
-        let value = value.map_or(Ty::Unknown, |value| self.known(value, before));
+        let value = from.map_or(Ty::Unknown, |from| self.known(from, before));
         if self.fits(&value, &of) {
+            if let (Kind::Local { var, .. }, Some(from)) = (&self.script.nodes[list].kind, from) {
+                self.fitting.push((self.same[*var], from));
+            }
             return;
         }
         match self.script.nodes[list].kind {
@@ -539,9 +552,8 @@ impl<'a> Judge<'a> {
                 fact,
                 elsewhere,
             } => {
-                let variable = &self.script.vars[*var];
-                let holds = !variable.is_set_again || !(variable.is_set_elsewhere || *elsewhere);
-                self.local(*var, fact.filter(|_| holds), before)?
+                let classes = self.classes_by_is_a(*var, *fact, *elsewhere);
+                self.local(*var, classes, before)?
             }
             Kind::Global => self.global(id, self.slice(&node.name))?,
             Kind::Member { on, sign, usage } => {
@@ -569,7 +581,7 @@ impl<'a> Judge<'a> {
                 let all: Vec<Ty> = all.iter().map(|id| self.types[*id].clone()).collect();
                 self.one_of(all)
             }
-            Kind::Cast(of) => self.script_type(of)?,
+            Kind::Cast(_, of) => self.script_type(of)?,
         })
     }
 
@@ -603,7 +615,24 @@ impl<'a> Judge<'a> {
         one
     }
 
-    fn local(&mut self, var: VarId, fact: Option<usize>, before: &[Ty]) -> Result<Ty> {
+    /// The classes that the `IsA`s around a use of this variable say, from the innermost out.
+    fn classes_by_is_a(&self, var: VarId, fact: Option<usize>, elsewhere: bool) -> Vec<&'a str> {
+        let script = self.script;
+        let variable = &script.vars[var];
+        let holds = !variable.is_set_again || !(variable.is_set_elsewhere || elsewhere);
+        let mut fact = fact.filter(|_| holds);
+        let mut classes = Vec::new();
+        while let Some(at) = fact {
+            let fact_here = &script.facts[at];
+            if !fact_here.spoiled {
+                classes.push(self.slice(&fact_here.class));
+            }
+            fact = fact_here.outer;
+        }
+        classes
+    }
+
+    fn local(&mut self, var: VarId, classes: Vec<&str>, before: &[Ty]) -> Result<Ty> {
         let script = self.script;
         let variable = &script.vars[var];
         let mut of = match &variable.annotation {
@@ -634,15 +663,6 @@ impl<'a> Judge<'a> {
             **item = Ty::Unknown;
         }
         // From the outermost `IsA` to the innermost.
-        let mut classes = Vec::new();
-        let mut fact = fact;
-        while let Some(at) = fact {
-            let fact_here = &script.facts[at];
-            if !fact_here.spoiled {
-                classes.push(self.slice(&fact_here.class));
-            }
-            fact = fact_here.outer;
-        }
         for name in classes.into_iter().rev() {
             let Some(&class) = self.names.types(Some("class"), name).first() else {
                 return Ok(Ty::Unknown);
@@ -909,6 +929,123 @@ impl<'a> Judge<'a> {
 
     // Judging.
 
+    /// Which expressions are only what they are because of a type that can be untrue in code that
+    /// works. Luau takes the script's word for a cast, and that is also how something else gets into
+    /// a variable with a type: `local mock: Widget = {} :: any`. Any other type that is written counts:
+    /// of a parameter, or of a variable where the text doesn't show what its value is. And nothing
+    /// rests on a type that the text bears out too, such as `Instance.new("Widget") :: Widget`, or
+    /// what is in an `IsA` for that class.
+    fn rest_on_written_types(&mut self) -> Result<Vec<bool>> {
+        let script = self.script;
+        // Variables come after the expressions, and after those the lists that variables share.
+        let of_var = |var: VarId| script.nodes.len() + var;
+        let of_list = |var: VarId| of_var(script.vars.len()) + var;
+        let mut resting = Vec::new();
+        // What the second one is rests on what the first one is.
+        let mut links: Vec<(usize, usize)> = Vec::new();
+        for (id, node) in script.nodes.iter().enumerate() {
+            match &node.kind {
+                Kind::Local {
+                    var,
+                    fact,
+                    elsewhere,
+                } => {
+                    let classes = self.classes_by_is_a(*var, *fact, *elsewhere);
+                    if !self.is_shown(&self.types[id], &classes) {
+                        links.push((of_var(*var), id));
+                    }
+                }
+                Kind::Member { on, .. } | Kind::Element { on, .. } => links.push((*on, id)),
+                Kind::Call { callee, .. } => links.push((*callee, id)),
+                Kind::Binary {
+                    operator,
+                    left,
+                    right,
+                } => match operator {
+                    Operator::And => links.push((*right, id)),
+                    Operator::Or | Operator::Math(_) => links.extend([(*left, id), (*right, id)]),
+                    Operator::Join | Operator::Compare => {}
+                },
+                Kind::Minus(of) => links.push((*of, id)),
+                Kind::OneOf(all) => links.extend(all.iter().map(|one| (*one, id))),
+                Kind::Cast(value, _) => {
+                    if self.bears_out(&self.types[*value], &self.types[id]) {
+                        links.push((*value, id));
+                    } else {
+                        resting.push(id);
+                    }
+                }
+                Kind::Nil
+                | Kind::Plain
+                | Kind::Text(_)
+                | Kind::Table
+                | Kind::Global
+                | Kind::Unknown => {}
+            }
+        }
+        for (var, variable) in script.vars.iter().enumerate() {
+            let written = match &variable.annotation {
+                Some(of) => Some(self.script_type(of)?),
+                None => None,
+            };
+            links.push((of_list(self.same[var]), of_var(var)));
+            for def in &variable.defs {
+                let from = match def {
+                    Def::Value(id) | Def::Index(id) | Def::Item(id) => *id,
+                    // A parameter's type counts, whatever the event gives.
+                    Def::Event(id, _) | Def::Itself(id) if written.is_none() => *id,
+                    Def::Event(..) | Def::Itself(_) | Def::Nil | Def::Unknown => continue,
+                };
+                links.push((from, of_var(var)));
+                if let Some(written) = &written {
+                    let value = self.definition(def, &[])?;
+                    if value != Ty::Unknown && !self.bears_out(&value, written) {
+                        resting.push(of_var(var));
+                    }
+                }
+            }
+        }
+        let fitting = self.fitting.iter();
+        links.extend(fitting.map(|(var, value)| (*value, of_list(*var))));
+        links.sort_unstable();
+        let mut on_trust = vec![false; of_list(script.vars.len())];
+        while let Some(at) = resting.pop() {
+            if std::mem::replace(&mut on_trust[at], true) {
+                continue;
+            }
+            let first = links.partition_point(|(from, _)| *from < at);
+            let from_here = links[first..].iter().take_while(|(from, _)| *from == at);
+            resting.extend(from_here.map(|(_, to)| *to));
+        }
+        on_trust.truncate(script.nodes.len());
+        Ok(on_trust)
+    }
+
+    /// Whether one of the `IsA`s around it says that it is `of`.
+    fn is_shown(&self, of: &Ty, classes: &[&str]) -> bool {
+        let Ty::Object { class, .. } = of else {
+            return false;
+        };
+        (classes.iter()).any(|name| self.names.types(Some("class"), name).first() == Some(class))
+    }
+
+    /// Whether `written` is true of something that is `value`.
+    fn bears_out(&self, value: &Ty, written: &Ty) -> bool {
+        match (value, written) {
+            (Ty::List { of: value, .. }, Ty::List { of: written, .. }) => {
+                self.bears_out(value, written)
+            }
+            (Ty::Child(class), written) => {
+                let value = Ty::Object {
+                    class: *class,
+                    exact: false,
+                };
+                self.fits(&value, written)
+            }
+            _ => self.fits(value, written),
+        }
+    }
+
     fn right(&mut self) {
         if self.reports {
             self.judged.judged += 1;
@@ -922,8 +1059,14 @@ impl<'a> Judge<'a> {
         }
         let node = &self.script.nodes[id];
         let end = self.closed(id).max(at);
+        let why = reason;
+        let reason = match why.verdict() {
+            Verdict::Mistake if self.on_trust[id] => Reason::WrittenType,
+            _ => why,
+        };
         let found = Found {
             reason,
+            why,
             about,
             at,
             written: node.start.min(at)..end,
@@ -934,9 +1077,8 @@ impl<'a> Judge<'a> {
             if let Kind::Member { on, .. } | Kind::Element { on, .. } = node.kind
                 && let Some(before) = self.found.get(&self.behind(on))
                 && before.reason.is_unsure()
-                // With these it is known what the names are.
-                && !before.reason.is_about_use()
-                && !reason.is_about_use()
+                && !before.reason.knows_the_name()
+                && !reason.knows_the_name()
             {
                 let covered = self.behind(on);
                 let before = self.found.remove(&covered).expect("it was there just now");
@@ -944,6 +1086,7 @@ impl<'a> Judge<'a> {
                 let both = Found {
                     // What came first is why nobody knows what comes after.
                     reason: before.reason,
+                    why: before.why,
                     about: before.about,
                     ..found
                 };
@@ -1348,7 +1491,7 @@ impl<'a> Judge<'a> {
         }
         // `Enum.Finsh.Matte`: the first name is wrong, and that says it all.
         let before = self.found.get(&self.behind(on));
-        if before.is_some_and(|before| before.reason.verdict() == Verdict::Mistake) {
+        if before.is_some_and(|before| before.why.verdict() == Verdict::Mistake) {
             return Ok(Ty::Unknown);
         }
         let base = &self.script.nodes[on];
@@ -1653,7 +1796,10 @@ impl<'a> Judge<'a> {
             && self.names.sign(function) == Some(':')
         {
             let start = node.name.start;
-            match self.is_on_itself(function, args.first()) {
+            // Without a type that can be untrue, nobody knows what the argument is.
+            let rests = self.reports && args.first().is_some_and(|first| self.on_trust[*first]);
+            let itself = self.is_on_itself(function, args.first());
+            match itself.filter(|itself| *itself || !rests) {
                 Some(true) => self.in_reference(callee, start, &[function], Use::Called)?,
                 Some(false) => {
                     self.report(callee, Reason::WrongSign, About::Entry(function), start);
@@ -1849,6 +1995,7 @@ impl<'a> Judge<'a> {
             let id = script.nodes.len() + number;
             let found = |reason, about| Found {
                 reason,
+                why: reason,
                 about,
                 at: of.name.start,
                 written: of.name.clone(),

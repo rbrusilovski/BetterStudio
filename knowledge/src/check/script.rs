@@ -109,7 +109,8 @@ pub(super) enum Kind {
     Minus(NodeId),
     /// An `if` expression: one of these.
     OneOf(Vec<NodeId>),
-    Cast(Type),
+    /// `value :: Widget`
+    Cast(NodeId, Type),
     /// `...`, or something this can't read.
     Unknown,
 }
@@ -985,7 +986,7 @@ impl<'a> Reader<'a> {
                 let id = self.expression(expression).id;
                 self.script.stored.push(id);
                 let of = self.type_info(type_assertion.cast_to());
-                self.plain(Kind::Cast(of))
+                self.plain(Kind::Cast(id, of))
             }
             Expression::Var(Target::Name(name)) => self.name(name),
             Expression::Var(Target::Expression(inner)) => {

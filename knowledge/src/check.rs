@@ -238,6 +238,9 @@ pub enum Reason {
     /// Unsure: Roblox's text says that it only works on the client or on the server, and this script
     /// runs on the other side, or nobody knows where.
     MaybeWrongSide,
+    /// Unsure: a mistake if a type that the script writes is true. It is a cast, or the type of a
+    /// variable that gets something else, and nothing else in the text shows that it is true.
+    WrittenType,
 }
 
 impl Reason {
@@ -266,15 +269,17 @@ impl Reason {
             | Self::InheritanceUnknown
             | Self::MaybeNotAllowed
             | Self::MaybeReadOnly
-            | Self::MaybeWrongSide => Verdict::Unsure,
+            | Self::MaybeWrongSide
+            | Self::WrittenType => Verdict::Unsure,
         }
     }
 
-    /// Whether it is unsure who may use a name or where, and not what the name is.
-    fn is_about_use(self) -> bool {
+    /// Whether there is something to say of the name itself: who may use it or where, or what it is
+    /// if the script's type is true.
+    fn knows_the_name(self) -> bool {
         matches!(
             self,
-            Self::MaybeNotAllowed | Self::MaybeReadOnly | Self::MaybeWrongSide
+            Self::MaybeNotAllowed | Self::MaybeReadOnly | Self::MaybeWrongSide | Self::WrittenType
         )
     }
 
@@ -306,7 +311,7 @@ pub struct Checked {
     /// How many couldn't, or can't be told from the script's own.
     pub not_judged: u32,
     /// Where the script couldn't be read. Then only what is before the first of these was looked
-    /// at.
+    /// at, and `says` has the line from which nothing was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<Unread>,
     /// Mistakes first, then what is outdated, then what can't be judged.
@@ -449,7 +454,7 @@ impl Reference {
             if let (Reason::MaybeWrongSide, About::Use { sets, .. }) = (found.reason, &mut about) {
                 *sets = false;
             }
-            let key = (found.reason, about, itself);
+            let key = (found.reason, found.why, about, itself);
             let group = *known.entry(key).or_insert_with(|| {
                 groups.push(Group {
                     first: found,
@@ -482,12 +487,14 @@ impl Reference {
                 why: place.why.into(),
             })
             .collect();
+        let unread_from =
+            (script.unread.first()).map(|place| lines.line(judge::readable_until(text, place.at)));
         let whole = self.whole_reference()?;
         let link = whole.link.clone();
         let of = groups.len();
         let mut answer = Checked {
             snapshot: self.used()?,
-            says: self.sums_up(groups, judged, unsure, &unread),
+            says: self.sums_up(groups, judged, unsure, &unread, unread_from),
             kind: kind.known(),
             judged: number(judged),
             not_judged: number(unsure),
@@ -521,7 +528,14 @@ impl Reference {
     }
 
     /// The result in words. It never says that a script is right.
-    fn sums_up(&self, groups: &[Group], judged: usize, unsure: usize, unread: &[Unread]) -> String {
+    fn sums_up(
+        &self,
+        groups: &[Group],
+        judged: usize,
+        unsure: usize,
+        unread: &[Unread],
+        unread_from: Option<u32>,
+    ) -> String {
         let count = |verdict| -> usize {
             let some = groups.iter();
             some.filter(|group| group.first.reason.verdict() == verdict)
@@ -529,12 +543,18 @@ impl Reference {
                 .sum()
         };
         let mut says = String::new();
-        if let Some(first) = unread.first() {
+        if let (Some(first), Some(from)) = (unread.first(), unread_from) {
             says.push_str(&format!(
-                "This script couldn't be read in full: on line {}, {}. Nothing from there on was \
-                 checked. ",
+                "This script couldn't be read in full: on line {}, {}. ",
                 first.line, first.why
             ));
+            says.push_str(&match from == first.line {
+                true => "Nothing from there on was checked. ".to_string(),
+                false => format!(
+                    "Nothing from line {from} on was checked, because what is there can go on up \
+                     to where it breaks off. "
+                ),
+            });
         }
         let uses = |many: usize| match many {
             1 => "1 use".to_string(),
@@ -632,7 +652,7 @@ impl Reference {
         let mut told = Told::default();
         match &found.about {
             About::Itself => {
-                told.says = match found.reason {
+                told.says = match found.why {
                     Reason::BuiltName => {
                         "The text doesn't have the name itself here, so it can't be looked up."
                     }
@@ -658,7 +678,7 @@ impl Reference {
                 );
                 told.link = Some(self.link(*of)?);
             }
-            About::Entry(at) => self.tell_entry(found.reason, *at, &mut told)?,
+            About::Entry(at) => self.tell_entry(found.why, *at, &mut told)?,
             About::Use { of, sets } if found.reason == Reason::Deprecated => {
                 self.tell_entry(found.reason, *of, &mut told)?;
                 let against = access::against(&self.snapshot, names, *of, *sets, kind)?;
@@ -674,7 +694,7 @@ impl Reference {
                     Some(on) => self.link(*on)?,
                     None => whole.into(),
                 });
-                self.tell_missing(found.reason, *on, asked, &mut told);
+                self.tell_missing(found.why, *on, asked, &mut told);
             }
             About::ClosedBelow {
                 class,
@@ -702,6 +722,12 @@ impl Reference {
                     ),
                 });
             }
+        }
+        if found.reason == Reason::WrittenType {
+            told.says.push_str(
+                " That is only so if the type that the script gives it is true. It comes from a cast \
+                 (`::`), or the variable gets something else, so it can be untrue in code that works.",
+            );
         }
         Ok(told)
     }
@@ -1094,6 +1120,9 @@ fn not_checked(has_engine_data: bool) -> Vec<String> {
     let mut all = vec![
         "whether an object, child or service is there when the script runs",
         "how many arguments a call has, and their types",
+        "names in a text or a table that is given to a call, such as the property for \
+         `GetPropertyChangedSignal` or a tween's goals, except for the class in calls such as \
+         `Instance.new`",
         "whether the code around a use lets it run only where it works",
         "what `require` gives, and other scripts",
         "Luau's own rules, and the script's logic, style and speed",
