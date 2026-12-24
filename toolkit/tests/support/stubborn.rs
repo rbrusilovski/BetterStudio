@@ -3,7 +3,8 @@
 //!
 //! - `say <n>`: writes `n` letters to stdout and exits.
 //! - `hang <pids file>`: ignores every polite request to stop, starts a second program that does
-//!   the same, writes both process IDs to the file, and never ends by itself.
+//!   the same, writes both process IDs to the file, and never ends by itself. Until it exits, each
+//!   holds a lock on `<pids file>.<its ID>.alive`.
 //! - `leave <pids file>`: as `hang`, but it exits at once and leaves the second one running.
 //! - `crash`: complains on stderr and exits 3.
 //! - `flood`: writes to stdout without end.
@@ -82,7 +83,14 @@ fn main() {
             start_second(arg(1));
             print!("left");
         }
-        "wait" => hang(),
+        "wait" => {
+            let _alive = hold_alive(arg(1));
+            // Renamed into place, so a test never reads half of it.
+            let half = format!("{}.half", arg(1));
+            std::fs::write(&half, format!("{} {}", arg(2), std::process::id())).unwrap();
+            std::fs::rename(&half, arg(1)).unwrap();
+            hang();
+        }
         "crash" => {
             eprintln!("it broke");
             exit(3);
@@ -176,16 +184,27 @@ fn deaf(_mode: &str, pids: &str) {
     start_second(pids);
 }
 
-/// Starts the second program, which keeps this one's stdout open, and writes both process IDs.
+/// Starts the second program, which keeps this one's stdout open, and returns once that one has
+/// written both process IDs. By then both hold their locks.
 #[allow(clippy::zombie_processes)] // Leaving it behind is the point.
 fn start_second(pids: &str) {
-    let second = Command::new(std::env::current_exe().unwrap())
-        .arg("wait")
+    // Not closed before this program exits.
+    std::mem::forget(hold_alive(pids));
+    Command::new(std::env::current_exe().unwrap())
+        .args(["wait", pids, &std::process::id().to_string()])
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
-    // Renamed into place, so a test never reads half of it.
-    let half = format!("{pids}.half");
-    std::fs::write(&half, format!("{} {}", std::process::id(), second.id())).unwrap();
-    std::fs::rename(&half, pids).unwrap();
+    while !std::path::Path::new(pids).exists() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Locks this program's `.alive` file for as long as it is open. An ID alone can't tell a program that
+/// runs from one that has finished: Windows can still list it, or have given its ID to another.
+fn hold_alive(pids: &str) -> std::fs::File {
+    let path = format!("{pids}.{}.alive", std::process::id());
+    let file = std::fs::File::create(path).unwrap();
+    file.lock().unwrap();
+    file
 }

@@ -89,6 +89,20 @@ impl World {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+
+    /// Whether the stubborn program with this ID from [`Self::pids`] still runs. It holds a lock on its
+    /// `.alive` file until it exits. The ID alone can't tell on Windows, which may still list a
+    /// finished program for a moment, or have given its ID to a new one. It is asked about as well,
+    /// because Windows may let go of a finished program's lock a little late.
+    fn runs(&self, pid: u32) -> bool {
+        let alive = format!("{}.{pid}.alive", self.pids.display());
+        let alive = std::fs::File::open(alive).expect("the program made its .alive file");
+        match alive.try_lock_shared() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => process_exists(pid),
+            Err(std::fs::TryLockError::Error(err)) => panic!("check the .alive file: {err}"),
+        }
+    }
 }
 
 /// The input of a run that never ends by itself.
@@ -104,7 +118,7 @@ fn tool_call(input: &str, meta: Value) -> Value {
 /// Checks that the programs are gone within [`GONE_WITHIN`] of `since`, and that a next run can
 /// write its own process IDs.
 fn gone(world: &World, pids: &[u32], since: Instant) {
-    while pids.iter().any(|pid| process_exists(*pid)) {
+    while pids.iter().any(|pid| world.runs(*pid)) {
         assert!(since.elapsed() < GONE_WITHIN, "still running: {pids:?}");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -345,7 +359,7 @@ fn both_sides_give_the_same_answer_and_say_how_it_ended() {
             );
             if started {
                 for pid in world.pids() {
-                    assert!(!process_exists(pid), "{input}: {pid} is still running");
+                    assert!(!world.runs(pid), "{input}: {pid} is still running");
                 }
             }
 
@@ -355,7 +369,7 @@ fn both_sides_give_the_same_answer_and_say_how_it_ended() {
             assert_eq!(structured(&result), envelope, "{input}");
             if started {
                 for pid in world.pids() {
-                    assert!(!process_exists(pid), "{input}: {pid} is still running");
+                    assert!(!world.runs(pid), "{input}: {pid} is still running");
                 }
             }
             assert_eq!(result.is_error, Some(ends != "finished"), "{input}");
@@ -684,11 +698,11 @@ fn a_killed_daemon_leaves_no_program_running() {
     std::thread::scope(|scope| {
         let running = scope.spawn(|| world.run(&json!({ "mode": "hang" })));
         let pids = world.pids();
-        assert!(pids.iter().all(|pid| process_exists(*pid)));
+        assert!(pids.iter().all(|pid| world.runs(*pid)));
         let started = Instant::now();
         daemon.kill();
         // At once, not when the guard's own time is up, some seconds after the limit.
-        while pids.iter().any(|pid| process_exists(*pid)) {
+        while pids.iter().any(|pid| world.runs(*pid)) {
             assert!(started.elapsed() < LIMIT, "still running: {pids:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -710,9 +724,9 @@ fn two_agents_run_the_same_tool_at_once() {
         let quick = world.run(&json!({ "mode": "say", "letters": 1 })).json();
         assert_eq!(ending(&quick), "finished", "{quick}");
         assert!(!long.is_finished(), "the long run was still going");
-        assert!(pids.iter().all(|pid| process_exists(*pid)));
+        assert!(pids.iter().all(|pid| world.runs(*pid)));
         assert_eq!(ending(&long.join().unwrap()), "timed out");
-        assert!(!pids.iter().any(|pid| process_exists(*pid)));
+        assert!(!pids.iter().any(|pid| world.runs(*pid)));
     });
 }
 
@@ -873,8 +887,12 @@ fn a_daemon_that_is_told_to_stop_leaves_no_program_running() {
     let asked = Instant::now();
     // Returns once the daemon has exited: by then the programs must be gone.
     daemon.stop();
-    for pid in first.iter().chain(&second) {
-        assert!(!process_exists(*pid), "{pid} outlived the daemon");
+    for (from, pids) in [("command line", &first), ("MCP client", &second)] {
+        let left: Vec<_> = pids.iter().filter(|pid| world.runs(**pid)).collect();
+        assert!(
+            left.is_empty(),
+            "{left:?} of the {from}'s {pids:?} outlived the daemon"
+        );
     }
     assert!(asked.elapsed() < Duration::from_secs(10));
     let run = going.end();
@@ -901,12 +919,12 @@ fn a_cancel_leaves_another_agents_run_alone() {
     let second = world.hang_in(&mut two, 1);
     let cancelled = Instant::now();
     one.notify("notifications/cancelled", json!({ "requestId": 1 }));
-    while first.iter().any(|pid| process_exists(*pid)) {
+    while first.iter().any(|pid| world.runs(*pid)) {
         assert!(cancelled.elapsed() < GONE_WITHIN, "still running");
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_millis(500));
-    assert!(second.iter().all(|pid| process_exists(*pid)), "{second:?}");
+    assert!(second.iter().all(|pid| world.runs(*pid)), "{second:?}");
 }
 
 /// A run of six seconds is heard of once on the way: on stderr, and by the MCP client that asked.
