@@ -260,14 +260,14 @@ Three copies at most: the one in use, one that waits, and the one from before th
 - **Going back gives the same answers, to the letter.** Only what an answer says about the copy's age can differ. When a copy turns old in between, that warning takes room, so in some answers a quote ends a little earlier. `more` or `read_on` gets the rest, as always.
 - **Engine data can't come back that way.** `remove-engine-data` takes it out of the copy from before too, and a copy that still has it is refused.
 - **A `fetch` whose result isn't what the pinned commits give is refused** while a copy that answers is in use.
-- **Nothing is deleted while nobody can tell the copies apart:** when `current.json` is missing or damaged, has an entry that BetterStudio doesn't know, or names a copy that isn't there while a whole one has no name. Then `use`, `back` and `discard` change nothing and say so. Only a `fetch` that finishes deletes the copies without a name, once its new one is in use or waits, and it says so. Until then there can be a fourth copy. `remove-engine-data` deletes them at once, and all copies when it can't tell which one is in use, because each could still have engine data.
-- **A copy that isn't finished never counts.** Its folder has a file `download` until `current.json` names the copy. So a first `fetch` that was stopped leaves "no snapshot yet", and the next command that changes something deletes what it left.
+- **Nothing is deleted while nobody can tell the copies apart:** when `current.json` is missing or damaged, has an entry that BetterStudio doesn't know, or names a copy that isn't there while a whole one without a name could be it. Then `use`, `back` and `discard` change nothing and say so. Only a `fetch` that finishes deletes the copies without a name, once its new one is in use or waits, and it says so. Until then there can be a fourth copy. `remove-engine-data` deletes them at once, and all copies when it can't tell which one is in use, because each could still have engine data.
+- **A copy that isn't finished never counts.** Until `current.json` names the copy, its folder has a file `download` or `current.json` in it, and the rename that gives the copy its name takes the last of them away. So a first `fetch` that was stopped leaves "no snapshot yet", and the next command that changes something deletes what it left.
 - **A copy in use that decision 0016 no longer accepts** keeps answering. `status`, `fetch` and `changes` say so.
 - **One at a time.** While one of these commands changes the copies, another is refused.
 - **Nothing checks yet whether an update makes answers worse.** `changes` says so. That is the last part of roadmap 2G.
 - **An older BetterStudio** answers from the copy in use. It knows nothing of the other two, and its `fetch` and `remove-engine-data` delete them.
 
-If a `fetch` stops for any reason, the copy in use and the one from before stay as they were, and the next one clears up what it left. Only an update that waited can be gone: it is deleted just before the new one is written, so that there are never four copies.
+If a `fetch` stops for any reason, the copy in use and the one from before stay as they were, and the next one clears up what it left. Only an update that waited can be gone: it is deleted just before the new one is written, so that there are never four copies. While `current.json` is missing or damaged, it isn't deleted first, and there can be four until the `fetch` ends (see above).
 
 ## What is in it
 

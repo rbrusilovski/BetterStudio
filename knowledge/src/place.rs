@@ -8,7 +8,7 @@
 //!
 //! An older BetterStudio reads and writes only the name of the one in use, and its fetch deletes
 //! the other two. So a name whose folder is gone is no damage: that copy just isn't there any more.
-//! Only when a whole copy has no name at the same time can the name be wrong: see
+//! Only when a whole copy without a name could be the one it means can the name be wrong: see
 //! [`Place::check_names`].
 //!
 //! The folder can be set by hand, so it may hold other things. [`OURS`] marks one BetterStudio
@@ -38,12 +38,16 @@ const OURS_TEXT: &str = "BetterStudio keeps its copy of outside sources in this 
 const IGNORE: &str = ".gitignore";
 /// What a snapshot's folder is called, before its id.
 const SNAPSHOT: &str = "snapshot-";
-/// The file a fetch downloads to, in the folder it builds in. It stays there, empty, until the new
-/// copy has its name, so a folder with this file was never finished and nobody loses it. An older
-/// BetterStudio knows this name too, so it can delete such a folder.
+/// The file a fetch downloads to, in the folder it builds in. It stays there, empty, until the next
+/// `current.json` is written in the same folder: see [`UNFINISHED`].
 pub(crate) const DOWNLOAD: &str = "download";
 const CURRENT: &str = "current.json";
 const LOCK: &str = "fetch.lock";
+/// A folder with one of these in it never had a name, so nobody loses it. The rename that gives a
+/// copy its name takes `current.json` out of the copy's folder, so there is no moment at which a
+/// copy has both a name and such a file, or neither. An older BetterStudio knows them too, so it can
+/// delete such a folder.
+const UNFINISHED: [&str; 2] = [DOWNLOAD, CURRENT];
 /// Present while row 3b must stay out, so that a later fetch doesn't bring it back.
 const NO_ENGINE_DATA: &str = "no-engine-data";
 /// Everything that can be in a snapshot's folder.
@@ -367,8 +371,9 @@ impl Place {
     }
 
     /// Refuses when nobody can tell which copy is which: `current.json` can't be read, or it names a
-    /// copy that isn't there while a whole one has no name. Then nothing may be deleted, except by a
-    /// fetch, which puts a new copy in place first, and by a removal of the engine data.
+    /// copy that isn't there while a whole one without a name could be it. Then nothing may be
+    /// deleted, except by a fetch, which puts a new copy in place first, and by a removal of the
+    /// engine data.
     pub fn check_names(&self) -> Result<()> {
         if self.names_are_clear()? {
             return Ok(());
@@ -393,11 +398,23 @@ impl Place {
             let Some(named) = &copies else {
                 return Ok(false);
             };
-            let is_there = |id| self.snapshot(id).exists();
-            let a_name_is_lost = named.in_use.is_none() || !named.ids().all(is_there);
-            let is_named = |id| named.ids().any(|named| named == id);
-            let clear = !named.unclear
-                && !(a_name_is_lost && self.whole_copies()?.into_iter().any(|id| !is_named(id)));
+            let is_lost = |id| !self.snapshot(id).exists();
+            let in_use_is_lost = named.in_use.is_none_or(is_lost);
+            let lost: Vec<&Kept> = [&named.before, &named.waiting]
+                .into_iter()
+                .flatten()
+                .filter(|kept| kept.id().is_some_and(is_lost))
+                .collect();
+            // A fetch by an older BetterStudio deletes the other two and changes their names only
+            // when it is done. What it leaves when it is stopped is neither of them.
+            let may_be_lost = |id: Uuid| {
+                let manifest = file_sha256(&self.snapshot(id).join(MANIFEST));
+                in_use_is_lost
+                    || manifest.is_ok_and(|of| lost.iter().any(|kept| kept.manifest_sha256 == of))
+            };
+            let mut nameless = self.whole_copies()?;
+            nameless.retain(|id| !named.ids().any(|named| named == *id));
+            let clear = !named.unclear && !nameless.into_iter().any(may_be_lost);
             // Another command may have changed what is what since the names were read.
             let now = read()?;
             if clear || now == copies {
@@ -408,7 +425,7 @@ impl Place {
         Ok(false)
     }
 
-    /// The snapshots that were built to the end. [`DOWNLOAD`] is still in one that wasn't.
+    /// The snapshots that were built to the end and may have had a name.
     fn whole_copies(&self) -> Result<Vec<Uuid>> {
         let entries = match fs::read_dir(&self.root) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -419,7 +436,7 @@ impl Place {
             .filter_map(|entry| snapshot_id(&entry.file_name().to_string_lossy()));
         let whole = |id: &Uuid| {
             let has = |name| self.snapshot(*id).join(name).exists();
-            has(MANIFEST) && has(DATABASE) && !has(DOWNLOAD)
+            has(MANIFEST) && has(DATABASE) && !UNFINISHED.into_iter().any(has)
         };
         Ok(ids.filter(whole).collect())
     }
@@ -504,15 +521,18 @@ impl Change<'_> {
             Ok(copies) => copies.ids().collect(),
             Err(_) => Vec::new(),
         };
-        for id in &named {
-            // It got its name just before the command stopped, so it is finished.
-            let _ = fs::remove_file(self.place.snapshot(*id).join(DOWNLOAD));
+        // A copy with a name is finished, whatever put such a file there.
+        for (id, name) in named
+            .iter()
+            .flat_map(|id| UNFINISHED.map(|name| (id, name)))
+        {
+            let _ = fs::remove_file(self.place.snapshot(*id).join(name));
         }
         if self.place.check_names().is_ok() {
             let _ = self.delete_unused();
             return;
         }
-        // Whatever the names say, nobody loses a copy that was never finished.
+        // Whatever the names say, nobody loses a copy that never had one.
         for entry in fs::read_dir(&self.place.root)
             .into_iter()
             .flatten()
@@ -520,7 +540,8 @@ impl Change<'_> {
         {
             let id = snapshot_id(&entry.file_name().to_string_lossy());
             let unnamed = id.is_some_and(|id| !named.contains(&id));
-            if unnamed && entry.path().join(DOWNLOAD).exists() {
+            let unfinished = |name| entry.path().join(name).exists();
+            if unnamed && UNFINISHED.into_iter().any(unfinished) {
                 let _ = delete_snapshot(&entry.path());
             }
         }
@@ -537,12 +558,6 @@ impl Change<'_> {
         Ok(building)
     }
 
-    /// `building` has its name now.
-    fn finished(building: Building) {
-        let _ = fs::remove_file(building.folder.join(DOWNLOAD));
-        std::mem::forget(building);
-    }
-
     /// Makes `built` the snapshot in use, in place of the one that is, which is deleted. So is one
     /// that waits. The one from before stays. Returns whether nothing of what was replaced is left
     /// on disk.
@@ -556,8 +571,8 @@ impl Change<'_> {
             before: was.before,
             ..Copies::default()
         };
-        self.switch(&to)?;
-        Self::finished(built);
+        self.switch(&to, &built)?;
+        std::mem::forget(built);
         Ok(self.delete_unused())
     }
 
@@ -573,8 +588,8 @@ impl Change<'_> {
             Spare::Before => to.before = kept,
             Spare::Waiting => to.waiting = kept,
         }
-        self.switch(&to)?;
-        Self::finished(built);
+        self.switch(&to, &built)?;
+        std::mem::forget(built);
         Ok(self.delete_unused())
     }
 
@@ -611,7 +626,7 @@ impl Change<'_> {
             waiting,
             unclear: false,
         };
-        self.switch(&to)?;
+        self.switch(&to, &self.build()?)?;
         Ok(self.delete_unused())
     }
 
@@ -636,14 +651,24 @@ impl Change<'_> {
             }
             _ => true,
         };
-        self.switch(&to)?;
+        self.switch(&to, &self.build()?)?;
         Ok(deleted)
     }
 
-    /// Writes `current.json` in one step: whoever reads it finds what was there or `to`.
-    fn switch(&self, to: &Copies) -> Result<()> {
+    /// Writes `current.json` in one step: whoever reads it finds what was there or `to`. The new
+    /// one is made in the folder of `from`: the copy that gets its name with this, or a folder just
+    /// for this when none does. Not beside `current.json`, because an older BetterStudio refuses a
+    /// folder with a file in it that it doesn't know, and not in a copy that has a name already:
+    /// stopped here, that one would look [`UNFINISHED`].
+    fn switch(&self, to: &Copies, from: &Building) -> Result<()> {
         let id = to.in_use.expect("a copy is in use whenever this is called");
-        let value = |kept: &Option<Kept>| serde_json::json!(kept);
+        // A name that leads nowhere isn't written again. Beside a copy that couldn't be deleted it
+        // would look like that one's.
+        let is_there = |kept: &&Kept| {
+            let folder = kept.id().map(|id| self.place.snapshot(id));
+            folder.is_some_and(|folder| folder.try_exists().unwrap_or(true))
+        };
+        let value = |kept: &Option<Kept>| serde_json::json!(kept.as_ref().filter(is_there));
         let current = Current {
             snapshot: id.to_string(),
             before: value(&to.before),
@@ -651,22 +676,17 @@ impl Change<'_> {
             unknown: serde_json::Map::new(),
         };
         let text = serde_json::to_string(&current).expect("ids always serialize");
-        // Not beside `current.json`: an older BetterStudio refuses a folder with a file in it that
-        // it doesn't know.
-        let folder = self.place.snapshot(id);
+        let folder = &from.folder;
         let new = folder.join(CURRENT);
-        // Gone when somebody deleted it. The copy in use is damaged then, and stays so.
-        let _ = fs::create_dir(&folder);
-        // Left over from a command that was cut off.
-        let _ = fs::remove_file(&new);
         crate::store::write_new(&new, text.as_bytes())?;
+        // From here on `current.json` marks the folder as unfinished.
+        fs::remove_file(folder.join(DOWNLOAD))
+            .map_err(|err| Error::io("finish the new copy", &err))?;
         // What is named must be on disk before its name is, also when the power goes.
-        flush_folder(&folder);
+        flush_folder(folder);
         flush_folder(&self.place.root);
-        replace(&new, &self.place.root.join(CURRENT)).map_err(|err| {
-            let _ = fs::remove_file(&new);
-            Error::io("switch between the copies", &err)
-        })?;
+        replace(&new, &self.place.root.join(CURRENT))
+            .map_err(|err| Error::io("switch between the copies", &err))?;
         flush_folder(&self.place.root);
         Ok(())
     }

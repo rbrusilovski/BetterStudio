@@ -911,18 +911,28 @@ fn crowd(world: &mut World) {
     world.move_to('5', "2026-02-05T00:00:00Z");
 }
 
-/// What a fetch leaves that was stopped after it wrote its whole copy, and before that got its name.
-fn stop_a_fetch_at_the_end(place: &Place) {
+/// What a fetch leaves that was stopped after it wrote its whole copy, and before that got its name:
+/// once with each of the files that say so.
+fn stop_a_fetch_at_the_end(place: &Place, mark: &str) {
     let made = Shop::new();
     let from = made.folder(&made.in_use());
     let change = place.change().unwrap();
     let building = change.build().unwrap();
-    for file in fs::read_dir(from).unwrap() {
-        let file = file.unwrap();
-        fs::copy(file.path(), building.folder().join(file.file_name())).unwrap();
-    }
+    copy_files(&from, building.folder());
+    fs::rename(
+        building.folder().join("download"),
+        building.folder().join(mark),
+    )
+    .unwrap();
     // A program that is stopped deletes nothing any more.
     std::mem::forget(building);
+}
+
+fn copy_files(from: &Path, to: &Path) {
+    for file in fs::read_dir(from).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
 }
 
 /// A first fetch that was stopped is no damage: there is just no copy yet. And however often one is
@@ -932,8 +942,8 @@ fn a_fetch_that_was_stopped_leaves_no_copy_that_counts() {
     let dir = tempfile::tempdir().unwrap();
     let place = Place::at(dir.path().join("knowledge")).unwrap();
     let sources = World::new().sources;
-    for _ in 0..4 {
-        stop_a_fetch_at_the_end(&place);
+    for mark in ["download", "current.json", "download"] {
+        stop_a_fetch_at_the_end(&place, mark);
         assert_eq!(folders(&place).len(), 1);
         place.check_names().unwrap();
         assert_eq!(place.open().unwrap_err().kind, ErrorKind::NoSnapshot);
@@ -943,15 +953,15 @@ fn a_fetch_that_was_stopped_leaves_no_copy_that_counts() {
         |place: &Place, sources: &Sources| use_update(place, sources).map(|_| ()),
         |place: &Place, sources: &Sources| go_back(place, sources).map(|_| ()),
     ] {
-        stop_a_fetch_at_the_end(&place);
+        stop_a_fetch_at_the_end(&place, "current.json");
         let err = command(&place, &sources).unwrap_err();
         assert_eq!(err.kind, ErrorKind::NoSnapshot, "{err}");
         assert_eq!(folders(&place).len(), 0);
     }
-    stop_a_fetch_at_the_end(&place);
+    stop_a_fetch_at_the_end(&place, "current.json");
     assert_eq!(remove_engine_data(&place).unwrap(), Removed::NoSnapshot);
     assert_eq!(folders(&place).len(), 0);
-    stop_a_fetch_at_the_end(&place);
+    stop_a_fetch_at_the_end(&place, "current.json");
     World::new().only_fetch(&place).unwrap();
     assert_eq!(folders(&place).len(), 1);
 
@@ -961,8 +971,8 @@ fn a_fetch_that_was_stopped_leaves_no_copy_that_counts() {
     shop.use_it();
     shop.update('4');
     fs::write(shop.place.root().join("current.json"), "{").unwrap();
-    for _ in 0..3 {
-        stop_a_fetch_at_the_end(&shop.place);
+    for mark in ["download", "current.json", "download"] {
+        stop_a_fetch_at_the_end(&shop.place, mark);
         assert_eq!(folders(&shop.place).len(), 4);
     }
     throw_away(&shop.place).unwrap_err();
@@ -999,6 +1009,106 @@ fn a_copy_is_marked_as_unfinished_until_it_has_its_name() {
     fs::write(shop.folder(&in_use).join("download"), "").unwrap();
     shop.update('4');
     assert_eq!((marked(&shop), shop.in_use()), (0, in_use));
+}
+
+/// A copy never has both a name and a mark that says it was never finished. Otherwise a stop between
+/// the two and then a damaged `current.json` would cost a good copy.
+#[test]
+fn a_copy_gets_its_name_and_loses_its_mark_in_one_step() {
+    let mut shop = Shop::new();
+    shop.update('3');
+    let first = shop.in_use();
+    let made = Shop::new();
+    let from = made.folder(&made.in_use());
+    for aside in [false, true] {
+        let change = shop.place.change().unwrap();
+        let building = change.build().unwrap();
+        copy_files(&from, building.folder());
+        // A mark that can't be taken away, as when another program holds it.
+        let mark = building.folder().join("download");
+        fs::remove_file(&mark).unwrap();
+        fs::create_dir(&mark).unwrap();
+        let folder = building.folder().to_path_buf();
+        let done = if aside {
+            change.put_aside(building, Spare::Waiting)
+        } else {
+            change.put_in_use(building)
+        };
+        let names = fs::read_to_string(shop.place.root().join("current.json")).unwrap();
+        let id = folder.file_name().unwrap().to_str().unwrap();
+        let id = id.strip_prefix("snapshot-").unwrap();
+        assert!(
+            done.is_err() && !names.contains(id),
+            "it has a name and a mark"
+        );
+        assert_eq!(shop.in_use(), first);
+        fs::remove_dir(&mark).unwrap();
+    }
+    shop.use_it();
+    // Naming a copy that is finished already never marks it either: the new `current.json` is
+    // made in a folder of its own.
+    for folder in folders(&shop.place) {
+        for mark in ["download", "current.json"] {
+            assert!(!folder.join(mark).exists(), "{mark}");
+        }
+    }
+}
+
+/// A fetch by an older BetterStudio deletes the two copies it doesn't know, and only at its end
+/// changes their names. Stopped before that, it leaves a whole copy that is neither of them.
+#[test]
+fn a_stopped_fetch_of_an_older_betterstudio_is_no_damage() {
+    let mut shop = Shop::new();
+    shop.update('3');
+    shop.use_it();
+    shop.update('4');
+    let before = shop.answers();
+    let in_use = shop.folder(&shop.in_use());
+    for folder in folders(&shop.place) {
+        if folder != in_use {
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+    let new = "snapshot-00000000-0000-4000-8000-000000000001";
+    let new = shop.place.root().join(new);
+    fs::create_dir(&new).unwrap();
+    let made = Shop::new();
+    copy_files(&made.folder(&made.in_use()), &new);
+    shop.place.check_names().unwrap();
+    let err = throw_away(&shop.place).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NoOther, "{err}");
+    assert_eq!(folders(&shop.place), [in_use]);
+    assert_eq!(shop.answers(), before);
+}
+
+/// A fetch beside a wrong name is stopped right after its switch, or can't delete a copy that is
+/// open on Windows. The wrong name is gone by then, so the next command clears up.
+#[test]
+fn a_finished_fetch_leaves_no_name_that_leads_nowhere() {
+    for which in ["before", "waiting"] {
+        let mut shop = Shop::new();
+        shop.update('3');
+        shop.use_it();
+        shop.update('4');
+        let mut lost = PathBuf::new();
+        write_current(&shop.place, |current| {
+            let id = current[which]["snapshot"].as_str().unwrap();
+            lost = shop.place.root().join(format!("snapshot-{id}"));
+            let other = "00000000-0000-4000-8000-000000000001";
+            current[which]["snapshot"] = json!(other);
+        });
+        let kept = tempfile::tempdir().unwrap();
+        copy_files(&lost, kept.path());
+        shop.place.check_names().unwrap_err();
+        shop.world.move_to('5', "2026-02-05T00:00:00Z");
+        let waits = shop.world.only_fetch(&shop.place).unwrap().manifest;
+        assert!(!lost.exists(), "{which}");
+        fs::create_dir(&lost).unwrap();
+        copy_files(kept.path(), &lost);
+        shop.place.check_names().unwrap();
+        assert_eq!(shop.use_it().now, waits, "{which}");
+        assert_eq!(folders(&shop.place).len(), 2, "{which}");
+    }
 }
 
 /// Going back gives up the copy in use only for a newer one that can be used.
