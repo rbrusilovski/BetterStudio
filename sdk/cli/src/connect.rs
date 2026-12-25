@@ -354,6 +354,7 @@ fn list_ids(studios: &[ListedStudio]) -> String {
         .iter()
         .map(|s| match &s.name {
             Some(name) => format!("{} ({name})", s.studio_id),
+            None if s.state == "starting" => format!("{} (no place open)", s.studio_id),
             None => s.studio_id.clone(),
         })
         .collect::<Vec<_>>()
@@ -364,7 +365,7 @@ fn list_ids(studios: &[ListedStudio]) -> String {
 fn state_note(state: &str) -> &'static str {
     match state {
         "ready" => "",
-        "starting" => "  (still starting)",
+        "starting" => "  (no place open)",
         "not_answering" => "  (not answering now)",
         _ => "  (not ready)",
     }
@@ -405,7 +406,7 @@ mod tests {
     #[test]
     fn only_a_ready_studio_is_listed_without_a_note() {
         assert_eq!(state_note("ready"), "");
-        assert!(state_note("starting").contains("still starting"));
+        assert!(state_note("starting").contains("no place open"));
         assert!(state_note("not_answering").contains("not answering"));
         assert!(state_note("something a newer daemon says").contains("not ready"));
     }

@@ -68,7 +68,8 @@ impl<T> ProbePart<T> {
 pub enum InstanceState {
     /// It has a place open.
     Ready,
-    /// Listed with no name or mode `Unavailable`: still starting (0.2 case B).
+    /// Listed with no name or mode `Unavailable`: no place is open. It sits on its start page, or is
+    /// still loading (0.2 case B).
     Starting,
     /// Listed, but Studio itself doesn't answer: a playtest is just starting there, a place loads,
     /// or it is frozen. What it has open and in which mode isn't known.
@@ -86,7 +87,7 @@ pub struct StudioInstance {
     /// Studio's mode (`Edit`, `Play`, `Unavailable` …), as Studio gave it for the list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// Ready, still starting, or not answering.
+    /// Ready, without a place open, or not answering.
     pub state: InstanceState,
     /// The open file's name, without its folder, when Studio gives one. Not in the probe's output.
     #[serde(skip)]
@@ -613,6 +614,12 @@ mod tests {
         let starting = r#"{"studios":[{"id":"<studio-id-2>","name":null,"mode":"Unavailable"}]}"#;
         assert_eq!(
             parse_studios(starting).unwrap()[0].state,
+            InstanceState::Starting
+        );
+        // One on its start page (a real Mac, 2026-12-24).
+        let start_page = r#"{"studios":[{"id":"<studio-id-1>","mode":"Unavailable","name":null,"state":"Place is not open"}]}"#;
+        assert_eq!(
+            parse_studios(start_page).unwrap()[0].state,
             InstanceState::Starting
         );
         assert_eq!(parse_studios(r#"{"studios":[]}"#).unwrap(), []);

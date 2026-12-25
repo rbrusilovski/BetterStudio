@@ -149,7 +149,8 @@
 //! (the same, and the list doesn't say so: all a run on a frozen Studio showed is that the mode is
 //! missing), `other_silent` (the second of `two_studios` doesn't, with another place open),
 //! `loading` (its place is still opening, as recorded in roadmap 0.2, case B), `other_loading`
-//! (the second's is), `unsaid` (made up: the list leaves out whether the place is on Roblox),
+//! (the second's is), `start_page` (Studio is open with no place, as a real Mac listed it on
+//! 2026-12-24, Studio 0.751), `unsaid` (made up: the list leaves out whether the place is on Roblox),
 //! `other_unsaid` (it does so for the second), `other_in_edit` (the second has a copy open in Edit
 //! mode, whatever the first does), `freezes` (`frozen`, from the second list in this process on),
 //! `person_plays` (a person presses Play right after the probe template answered) and
@@ -1220,6 +1221,14 @@ impl Fake {
             }
             if self.playtest("loading") {
                 *studio = json!({ "id": studio["id"], "name": null, "mode": "Unavailable" });
+            }
+            if self.playtest("start_page") {
+                *studio = json!({
+                    "id": studio["id"],
+                    "mode": "Unavailable",
+                    "name": null,
+                    "state": "Place is not open",
+                });
             }
             if self.options.two_studios {
                 let studios = listed["studios"].as_array_mut().unwrap();

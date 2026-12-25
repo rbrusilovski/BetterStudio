@@ -121,8 +121,9 @@ pub struct ListedStudio {
     /// Studio's mode, as Studio gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// `ready`, `starting` while Studio is still starting, or `not_answering`: it is open, but it
-    /// is busy or frozen. A newer daemon may say something else; only `ready` means ready.
+    /// `ready`, `starting` for one with no place open (it sits on its start page, or is still
+    /// loading), or `not_answering`: it is open, but it is busy or frozen. A newer daemon may say
+    /// something else; only `ready` means ready.
     pub state: String,
 }
 
