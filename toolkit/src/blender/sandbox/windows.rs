@@ -89,7 +89,7 @@ impl Holder for AppContainer {
         };
         let profile = Profile::new().map_err(couldnt("Windows made no profile for it"))?;
         profile.clear_what_others_left();
-        allow(folder, profile.sid.0)
+        allow(folder, profile.sid.0, READ_AND_WRITE)
             .map_err(couldnt("Blender's folder couldn't be opened to it"))?;
         // Out of Blender's reach, so what it says there is the starter's own word.
         let says = private_folder().map_err(couldnt("it got no folder for its word"))?;
@@ -164,15 +164,16 @@ fn why_it_never_ran(finished: &Finished) -> Option<(&'static str, &'static str)>
     }
 }
 
-/// Lets the AppContainer `sid` read, write and delete in `folder` and all that will be in it, but not change
-/// who may.
-fn allow(folder: &Path, sid: PSID) -> io::Result<()> {
+/// To read in a folder.
+const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+/// The same, and write and delete, but not change who may.
+const READ_AND_WRITE: u32 = READ | FILE_GENERIC_WRITE | DELETE;
+
+/// Gives the AppContainer `sid` these rights in `folder` and all that will be in it, and no others.
+fn allow(folder: &Path, sid: PSID, rights: u32) -> io::Result<()> {
     let folder = wide(folder.as_os_str());
     let access = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: FILE_GENERIC_READ
-            | FILE_GENERIC_WRITE
-            | FILE_GENERIC_EXECUTE
-            | DELETE,
+        grfAccessPermissions: rights,
         grfAccessMode: SET_ACCESS,
         grfInheritance: OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
         Trustee: TRUSTEE_W {
@@ -254,18 +255,18 @@ impl Profile {
             all,
             _in_use: in_use,
         };
-        new.keep_open(&new.all.join(&new.name))?;
+        new.only_to_read(&new.all.join(&new.name))?;
         Ok(new)
     }
 
-    /// Windows lets what runs in the AppContainer say who may use its folder, and Blender could close it to
-    /// everybody. Then it couldn't be deleted. So this takes that right away, before Blender runs.
-    fn keep_open(&self, folder: &Path) -> io::Result<()> {
-        allow(folder, self.sid.0)?;
+    /// Lets Blender only read in the profile's folder, before it runs. It could make a folder there that nobody may
+    /// look into, its owner included, and only an administrator could delete that. Blender works without.
+    fn only_to_read(&self, folder: &Path) -> io::Result<()> {
+        allow(folder, self.sid.0, READ)?;
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
-                self.keep_open(&entry.path())?;
+                self.only_to_read(&entry.path())?;
             }
         }
         Ok(())
@@ -409,5 +410,31 @@ mod for_tests {
             .get()
             .cloned()
             .map_or_else(crate::process::this_program, Ok)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blender can't write there, but what else might be left there mustn't keep the profile from going.
+    #[test]
+    fn a_profile_goes_with_whatever_is_in_it() {
+        let profile = Profile::new().unwrap();
+        let folder = profile.all.join(&profile.name);
+        fs::write(folder.join("left"), "x").unwrap();
+        fs::write(folder.join("locked"), "x").unwrap();
+        let mut locked = fs::metadata(folder.join("locked")).unwrap().permissions();
+        locked.set_readonly(true);
+        fs::set_permissions(folder.join("locked"), locked).unwrap();
+        // Windows takes these names only like this.
+        let plain = PathBuf::from(format!(r"\\?\{}", folder.display()));
+        fs::write(plain.join("file."), "x").unwrap();
+        for name in ["folder.", "folder "] {
+            fs::create_dir(plain.join(name)).unwrap();
+            fs::write(plain.join(name).join("inside"), "x").unwrap();
+        }
+        drop(profile);
+        assert!(!folder.exists());
     }
 }

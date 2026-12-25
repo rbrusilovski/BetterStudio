@@ -24,6 +24,7 @@ on:
       - core/tests/support/mod.rs
       - core/tests/support/sandbox/**
       - fixtures/blender/**
+      - sdk/cli/src/lib.rs
 
 permissions:
   contents: read

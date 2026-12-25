@@ -273,8 +273,8 @@ def error_of(do):
         return f"error {error.winerror or error.errno}"
 
 
-def leaves_at_the_top(folder):
-    """A plain file there, one that can't be written, and names that Windows only takes with this prefix."""
+def writes_in(folder):
+    """Tries a plain file there, one that can't be written, and names that Windows only takes with this prefix."""
     folder = "\\\\?\\" + folder + "\\"
 
     def file(name, mode=0o600):
@@ -311,36 +311,36 @@ def leaves(request):
     given = ctypes.create_unicode_buffer(1024)
     temp(1024, given)
     found["its temporary folder"] = given.value
-    for name, place in (("own", HERE), ("temporary", given.value)):
-        one = {}
-        deep = place
-        for _ in range(60):
-            deep = os.path.join(deep, "deep-" + "x" * 200)
-            os.mkdir("\\\\?\\" + deep)
-        with open("\\\\?\\" + os.path.join(place, "ends in a dot."), "w") as file:
-            file.write("x")
-        locked = os.path.join(place, "can't be written")
-        with open(locked, "w") as file:
-            file.write("x")
-        os.chmod(locked, 0o400)
-        for kind, to in (("a folder outside", outside), ("a folder of its own", os.path.join(place, "target"))):
-            if to != outside:
-                os.mkdir(to)
-            link = os.path.join(place, "junction to " + kind)
-            one["a junction to " + kind] = error_of(lambda: junction(link, to))
-            link = os.path.join(place, "link to " + kind)
-            one["a link to " + kind] = error_of(lambda: os.symlink(to, link, target_is_directory=True))
-        shut = os.path.join(place, "shut")
-        os.mkdir(shut)
-        with open(os.path.join(shut, "inside"), "w") as file:
-            file.write("x")
-        one["closing a file in it"] = closes(os.path.join(shut, "inside"))
-        one["closing a folder in it"] = closes(shut)
-        found[name] = one
+    deep = HERE
+    for _ in range(60):
+        deep = os.path.join(deep, "deep-" + "x" * 200)
+        os.mkdir("\\\\?\\" + deep)
+    with open("\\\\?\\" + os.path.join(HERE, "ends in a dot."), "w") as file:
+        file.write("x")
+    locked = os.path.join(HERE, "can't be written")
+    with open(locked, "w") as file:
+        file.write("x")
+    os.chmod(locked, 0o400)
+    own = {}
+    for kind, to in (("a folder outside", outside), ("a folder of its own", os.path.join(HERE, "target"))):
+        if to != outside:
+            os.mkdir(to)
+        link = os.path.join(HERE, "junction to " + kind)
+        own["a junction to " + kind] = error_of(lambda: junction(link, to))
+        link = os.path.join(HERE, "link to " + kind)
+        own["a link to " + kind] = error_of(lambda: os.symlink(to, link, target_is_directory=True))
+    shut = os.path.join(HERE, "shut")
+    os.mkdir(shut)
+    with open(os.path.join(shut, "inside"), "w") as file:
+        file.write("x")
+    own["closing a file in it"] = closes(os.path.join(shut, "inside"))
+    own["closing a folder in it"] = closes(shut)
+    found["own"] = own
     found["closing a key"] = closes_a_key()
     found["a key that is shut from the start"] = shuts_a_new_key()
     # `Packages\<profile>\AC\Temp\`
-    found["the top of its profile"] = leaves_at_the_top(given.value.rsplit("\\", 3)[0])
+    profile = given.value.rsplit("\\", 3)[0]
+    found["its profile"] = {folder[len(profile):] or "itself": writes_in(folder) for folder, _, _ in os.walk(profile)}
     # Last, because nothing may be able to write there after that.
     found["closing its folder"] = closes(HERE)
     return found
