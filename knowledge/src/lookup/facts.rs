@@ -22,7 +22,7 @@ pub(super) struct Facts {
     pub stated: Stated,
 }
 
-/// The facts of one entry that an answer or a script's check rests on, each by its name.
+/// The facts of one entry that an answer rests on, each by its name.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stated {
     /// Every value of each. A blank one is given, but doesn't say anything.
@@ -30,6 +30,7 @@ pub(crate) struct Stated {
     tags: Vec<String>,
 }
 
+const SECURITY: &str = "security";
 /// How the reference writes that something needs no security.
 const NO_SECURITY: &str = "None";
 
@@ -52,6 +53,25 @@ impl Stated {
             gone.push("tags");
         }
         gone
+    }
+
+    /// What `new` warns of and this doesn't: that nobody should use it any more, or that not every
+    /// script can.
+    pub fn warned_in(&self, new: &Self) -> Vec<&'static str> {
+        let mut warned = Vec::new();
+        let is_deprecated = |of: &Self| of.tags.iter().any(|tag| tag == "Deprecated");
+        if is_deprecated(new) && !is_deprecated(self) {
+            warned.push("is deprecated there");
+        }
+        let closed = |(old, new): (&String, &String)| {
+            old == NO_SECURITY && new != NO_SECURITY && !new.trim().is_empty()
+        };
+        let mut both = self.facts.iter().zip(&new.facts);
+        if both.any(|((name, old), (_, new))| *name == SECURITY && old.iter().zip(new).any(closed))
+        {
+            warned.push("isn't open to every script there");
+        }
+        warned
     }
 }
 
@@ -367,7 +387,7 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
             ),
             ("superclasses", inherits.clone()),
             (
-                "security",
+                SECURITY,
                 match &security {
                     Some(Security::Both(both)) => vec![both.clone(); 2],
                     Some(Security::Split(split)) => vec![split.read.clone(), split.write.clone()],

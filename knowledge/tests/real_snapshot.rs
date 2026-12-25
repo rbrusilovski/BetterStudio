@@ -44,7 +44,7 @@ fn strings(db: &Connection, sql: &str) -> Vec<String> {
 /// What an update is asked about has to be right in today's copy, or a loss there isn't noticed.
 #[test]
 #[ignore = "needs the real knowledge snapshot"]
-fn every_exact_name_is_found_and_no_right_use_is_called_wrong() {
+fn every_exact_name_is_found() {
     let (_place, snapshot, _db) = snapshot();
     let changes = compare(&snapshot, &snapshot, &Findings::ours()).unwrap();
     let judged = judge(&snapshot, &snapshot, &changes, &RightLosses::default()).unwrap();

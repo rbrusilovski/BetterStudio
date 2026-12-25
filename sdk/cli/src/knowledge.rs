@@ -471,11 +471,11 @@ fn changes_text(changes: &Changes, judged: &Judged, all: bool) -> Vec<String> {
     lines.iter().map(|line| escape_invisible(line)).collect()
 }
 
-/// Whether the update makes answers worse, and all of our own words that it loses. The names and
-/// pages are in the lists of what is gone.
-/// How many of the exact names and uses that got worse are shown without `--all`.
+/// How many of the exact names that got worse are shown without `--all`.
 const MOST_SHOWN: usize = 10;
 
+/// Whether the update makes answers worse, and all of our own words that it loses. The names and
+/// pages are in the lists of what is gone.
 fn answers_text(judged: &Judged, all: bool) -> Vec<String> {
     let reasons = judged.reasons();
     let mut lines = Vec::new();
@@ -509,7 +509,7 @@ fn answers_text(judged: &Judged, all: bool) -> Vec<String> {
     ));
     lines.extend(judged.ours_lost.iter().map(lost));
     lines.push(counted(
-        "Exact names found and right uses in scripts",
+        "Exact names found, with what was said of them",
         judged.exact,
     ));
     let shown = if all { usize::MAX } else { MOST_SHOWN };

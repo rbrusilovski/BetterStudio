@@ -10,9 +10,9 @@
 //! - more than [`MOST_GONE`] percent of the names, or of the pages, are gone. A page that lost more
 //!   than half of its text counts as gone: its path and title are still found, and the questions
 //!   look at nothing else
-//! - more than [`MOST_EXACT`] of a fixed set of exact lookups and uses in right scripts get worse: a
-//!   name isn't found any more, also where a class inherits it, nothing says its type, tags or
-//!   security any more, or the script check calls a right use wrong or outdated
+//! - more than [`MOST_EXACT`] of a fixed set of exact lookups get worse: a name isn't found any more,
+//!   also where a class inherits it, nothing says its type, tags or security any more, or it is now
+//!   deprecated or closed to ordinary scripts. What the script check says isn't compared
 //!
 //! What a source was right to remove doesn't count once a person has written it beside the pins, in
 //! `sources.json`.
@@ -26,7 +26,7 @@ use serde::Deserialize;
 
 use crate::compare::Changes;
 use crate::error::Result;
-use crate::exact::Exact;
+use crate::exact::{Exact, NAMES};
 use crate::lookup::Reference;
 use crate::search::{Findings, Fits, Question};
 use crate::sources::RightLosses;
@@ -36,9 +36,10 @@ use crate::store::Snapshot;
 pub const MOST_QUESTIONS: usize = 2;
 /// How many of a hundred names, or pages, may be gone.
 pub const MOST_GONE: usize = 2;
-/// How many exact lookups and uses in scripts may get worse.
+/// How many exact lookups may get worse.
 pub const MOST_EXACT: usize = 2;
-/// How many names, pages or exact lookups a refusal names. `betterstudio knowledge changes --all` has all of them.
+/// How many names, pages or exact lookups a refusal names. `betterstudio knowledge changes --all`
+/// has all of them.
 const MOST_NAMED: usize = 10;
 
 /// The practice questions of the search. Never the scored ones: those aren't in the repository.
@@ -99,8 +100,7 @@ pub struct Judged {
     pub pages: usize,
     /// Those that are gone or lost more than half of their text, without the ones that are right to.
     pub pages_lost: Vec<String>,
-    /// Exact names that are found and uses in our scripts that are right, without those that are
-    /// right to be lost.
+    /// Exact names that are found and say what they said, but for those that are right not to.
     pub exact: Count,
     /// Each of those that got worse, with how.
     pub exact_lost: Vec<String>,
@@ -128,10 +128,9 @@ pub fn judge(
     let (old, new) = (old?, new?);
     let exact_lost = (old.exact).worse_in(&new.exact, |of| right.names.contains(of));
     let exact = Count {
-        before: old.exact.right(),
-        // The update can know a use that the copy in use took for none of Roblox's, and call it wrong.
-        after: old.exact.right().saturating_sub(exact_lost.len()),
-        of: old.exact.asked(),
+        before: old.exact.found(),
+        after: old.exact.found() - exact_lost.len(),
+        of: NAMES.len(),
     };
     let mut judged = Judged {
         names: changes.names,
@@ -288,7 +287,7 @@ impl Judged {
         }
         if self.exact_lost.len() > MOST_EXACT {
             let says = format!(
-                "{} exact lookups and uses in right scripts get worse, and at most {MOST_EXACT} may",
+                "{} exact lookups get worse, and at most {MOST_EXACT} may",
                 self.exact_lost.len()
             );
             broken.push((says, Lost::Exact(&self.exact_lost)));

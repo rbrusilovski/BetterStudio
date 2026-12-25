@@ -734,26 +734,15 @@ fn with_crate(crate_: &str, part: &str) -> Shop {
     let mut shop = Shop::new();
     put_crate(&mut shop, CRATE, PART);
     shop.update('4');
-    // It has only a few of the names in our scripts, so it calls most of their uses wrong.
-    shop.use_whatever_it_is();
+    shop.use_it();
     put_crate(&mut shop, crate_, part);
     shop.update('5');
     shop
 }
 
 fn put_crate(shop: &mut Shop, crate_: &str, part: &str) {
-    // With what makes objects, a script's own objects have a class.
-    let new = "name: Instance\ntype: datatype\nconstructors:\n  - name: Instance.new\n    parameters: []\n";
-    for (of, text) in [
-        ("classes/Crate", crate_),
-        ("classes/Part", part),
-        (
-            "classes/Instance",
-            "name: Instance\ntype: class\ninherits: []\n",
-        ),
-        ("datatypes/Instance", new),
-    ] {
-        let path = format!("{ENGINE}/{of}.yaml");
+    for (name, text) in [("Crate", crate_), ("Part", part)] {
+        let path = format!("{ENGINE}/classes/{name}.yaml");
         shop.world.put("creator-docs", &path, text);
     }
 }
@@ -761,7 +750,7 @@ fn put_crate(shop: &mut Shop, crate_: &str, part: &str) {
 /// Every name is still there, so nothing else notices it.
 #[test]
 fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
-    let cases: [(&str, String, String, &str); 9] = [
+    let cases: [(&str, String, String, &str); 10] = [
         (
             "a renamed field",
             CRATE.into(),
@@ -814,19 +803,23 @@ fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
             "`Part.Position: no longer says its capabilities`",
         ),
         (
-            "everything outdated",
-            CRATE
-                .replace("tags: [Light]", "tags: [Light, Deprecated]")
-                .replace("tags: [Heavy]", "tags: [Heavy, Deprecated]"),
+            "everything deprecated",
+            CRATE.replace("[Heavy]", "[Heavy, Deprecated]"),
             PART.into(),
-            "a right use is called wrong or outdated (server script, line ",
+            "`Part.Position: is deprecated there`",
+        ),
+        (
+            "closed to ordinary scripts",
+            CRATE.replace("read: None", "read: WorkshopSecurity"),
+            PART.into(),
+            "`Part.Position: isn't open to every script there`",
         ),
     ];
     for (what, crate_, part, says) in cases {
         let shop = with_crate(&crate_, &part);
         let refusal = shop.refusal();
         assert!(
-            refusal.contains(" exact lookups and uses in right scripts get worse"),
+            refusal.contains(" exact lookups get worse"),
             "{what}: {refusal}"
         );
         assert!(refusal.contains(says), "{what}: {refusal}");
@@ -844,7 +837,15 @@ fn lookups_that_say_something_else_or_are_two_or_are_allowed_stop_nothing() {
         .replace("type: Rope", "type: ''")
         .replace("type: Label", "type: ''");
     let more = CRATE.replace("[Light]", "[Light, Shy]");
-    for (what, crate_) in [("other", other), ("two", two), ("more", more)] {
+    // `Crate.Size` isn't asked about, and of the others two are.
+    let warned = CRATE.replacen("[Heavy]", "[Heavy, Deprecated]", 2);
+    let warned = warned.replace("[Light]", "[Light, Deprecated]");
+    for (what, crate_) in [
+        ("other", other),
+        ("two", two),
+        ("more", more),
+        ("warned", warned),
+    ] {
         let shop = with_crate(&crate_, PART);
         assert!(shop.use_it().compared, "{what}");
         assert!(shop.is_checked(), "{what}");
@@ -857,9 +858,16 @@ fn lookups_that_say_something_else_or_are_two_or_are_allowed_stop_nothing() {
     assert!(shop.refusal().contains("3 exact lookups"));
     // As `changes --all` writes the name, or as the refusal does.
     for allowed in ["Crate.Position (property)", "Part.Anchored"] {
-        let mut shop = with_crate(&CRATE.replace("WorkshopSecurity", "None"), PART);
-        let right = &mut shop.world.sources.right_losses.names;
-        right.insert(allowed.into());
-        shop.use_it();
+        for (old, new) in [
+            ("WorkshopSecurity", "None"),
+            ("[Heavy]", "[Heavy, Deprecated]"),
+            ("read: None", "read: WorkshopSecurity"),
+        ] {
+            let mut shop = with_crate(&CRATE.replace(old, new), PART);
+            assert!(shop.refusal().contains("3 exact lookups"), "{new}");
+            let right = &mut shop.world.sources.right_losses.names;
+            right.insert(allowed.into());
+            shop.use_it();
+        }
     }
 }

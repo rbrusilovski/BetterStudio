@@ -75,11 +75,11 @@
       "type": "object",
       "properties": {
         "exact": {
-          "description": "Of a fixed set of exact names and of uses in right scripts: those that are found, or not\ncalled wrong or outdated.",
+          "description": "Of a fixed set of exact names: those that are found, and that still say what was said of them.",
           "$ref": "#/$defs/KnowledgeCount"
         },
         "exact_lost": {
-          "description": "Those that got worse, each with how.",
+          "description": "The names that got worse, each with how.",
           "$ref": "#/$defs/KnowledgeList"
         },
         "findings": {

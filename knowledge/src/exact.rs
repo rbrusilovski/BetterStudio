@@ -1,22 +1,21 @@
 //! What a copy says about exact names, for comparing it with another copy ([`crate::worse`]): it is
-//! asked a fixed set of lookups, and to check a few right scripts.
+//! asked a fixed set of lookups.
 //!
 //! The rule that reads this is in [`crate::worse`]. Questions and counts can't see that a name is
 //! still there and no longer found on a class that inherits it, or that nothing says any more who may
 //! use it.
 //!
-//! The names and the scripts were chosen before any update was judged by them: well-known ones, over
-//! as many kinds and branches of classes as there are. A copy is never compared with an expected
+//! The names were chosen before any update was judged by them: well-known ones, over as many kinds
+//! and branches of classes as there are. A copy is never compared with an expected
 //! answer, only with another copy.
 
-use std::collections::BTreeMap;
-
-use crate::check::ScriptKind;
 use crate::error::Result;
 use crate::lookup::{Reference, Stated, Status};
 
 /// Asked with `.` throughout: the lookup finds a method that way too.
-const NAMES: [&str; 164] = [
+/// The Studio adapter's test `only_the_templates_are_sent_as_luau` forbids a few names in Rust files,
+/// such as the calls that reach the web. Those can't be here.
+pub(crate) const NAMES: [&str; 164] = [
     // Members that a class inherits, on classes in different branches.
     "Part.Position",
     "Part.Anchored",
@@ -88,7 +87,7 @@ const NAMES: [&str; 164] = [
     "MarketplaceService.PromptProductPurchase",
     "TeleportService.TeleportAsync",
     "HttpService.JSONDecode",
-    "HttpService.RequestAsync",
+    "HttpService.GenerateGUID",
     "CollectionService.GetTagged",
     "PathfindingService.CreatePath",
     "Path.ComputeAsync",
@@ -104,7 +103,7 @@ const NAMES: [&str; 164] = [
     "ScreenGui.ResetOnSpawn",
     "MessagingService.PublishAsync",
     "Debris.AddItem",
-    "ServiceProvider.GetService",
+    "Workspace.GetServerTimeNow",
     // Classes, by what they inherit and their tags.
     "Part",
     "Humanoid",
@@ -190,14 +189,6 @@ const NAMES: [&str; 164] = [
     "Enum.PartType.Ball",
 ];
 
-/// Scripts of our own without a mistake or anything outdated. No use in them is hidden behind a type
-/// that the text doesn't say.
-const SCRIPTS: [(ScriptKind, &str); 3] = [
-    (ScriptKind::Server, include_str!("exact/server.luau")),
-    (ScriptKind::Client, include_str!("exact/client.luau")),
-    (ScriptKind::Plugin, include_str!("exact/plugin.luau")),
-];
-
 /// One name as one copy has it.
 struct Looked {
     status: Status,
@@ -206,18 +197,9 @@ struct Looked {
     stated: Vec<Stated>,
 }
 
-/// One script as one copy judges it.
-struct Judged {
-    /// The uses that it calls mistakes or outdated: where each is, and what the script has there.
-    wrong: BTreeMap<usize, String>,
-    /// How many uses there are, also those that it can't judge.
-    uses: usize,
-}
-
 /// What one copy says.
 pub(crate) struct Exact {
     names: Vec<Looked>,
-    scripts: Vec<Judged>,
     /// Without the engine data nobody can tell what a class inherits, or a name's type.
     has_engine_data: bool,
 }
@@ -232,31 +214,15 @@ impl Exact {
                 stated,
             })
         };
-        let judge = |(kind, script): &(ScriptKind, &str)| {
-            let (wrong, uses) = reference.wrong_uses(script, *kind)?;
-            Ok(Judged { wrong, uses })
-        };
         Ok(Self {
             names: NAMES.iter().map(look).collect::<Result<_>>()?,
-            scripts: SCRIPTS.iter().map(judge).collect::<Result<_>>()?,
             has_engine_data: reference.snapshot().manifest().engine_data,
         })
     }
 
-    /// How many names and uses it was asked about.
-    pub fn asked(&self) -> usize {
-        let uses: usize = self.scripts.iter().map(|of| of.uses).sum();
-        self.names.len() + uses
-    }
-
-    /// How many names are found and uses aren't called wrong.
-    pub fn right(&self) -> usize {
-        let found = self.names.iter().filter(|name| name.is_found()).count();
-        let right = self
-            .scripts
-            .iter()
-            .map(|of| of.uses.saturating_sub(of.wrong.len()));
-        found + right.sum::<usize>()
+    /// How many names are found.
+    pub fn found(&self) -> usize {
+        self.names.iter().filter(|name| name.is_found()).count()
     }
 
     /// What `new` says worse than this copy, each with how. Not what `is_right` says is right to be
@@ -270,19 +236,6 @@ impl Exact {
                 && !allowed
             {
                 worse.push(format!("{name}: {how}"));
-            }
-        }
-        let both = self.scripts.iter().zip(&new.scripts);
-        for ((kind, script), (old, new)) in SCRIPTS.iter().zip(both) {
-            for (at, written) in &new.wrong {
-                if !old.wrong.contains_key(at) && !is_right(written) {
-                    let line = script[..*at].matches('\n').count() + 1;
-                    let kind = kind.as_str();
-                    worse.push(format!(
-                        "{written}: a right use is called wrong or outdated ({kind} script, line \
-                         {line})"
-                    ));
-                }
             }
         }
         worse
@@ -312,6 +265,14 @@ impl Looked {
             gone.extend(old.gone_in(new));
         }
         gone.dedup();
-        (!gone.is_empty()).then(|| format!("no longer says its {}", gone.join(", ")))
+        let mut says = Vec::new();
+        if !gone.is_empty() {
+            says.push(format!("no longer says its {}", gone.join(", ")));
+        }
+        for (old, new) in self.stated.iter().zip(&new.stated) {
+            says.extend(old.warned_in(new).into_iter().map(String::from));
+        }
+        says.dedup();
+        (!says.is_empty()).then(|| says.join(", and "))
     }
 }

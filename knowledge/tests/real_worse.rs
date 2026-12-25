@@ -105,7 +105,7 @@ fn practice() -> Vec<(String, Vec<String>)> {
 #[ignore = "downloads the real sources"]
 fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
     type Change = fn(&mut Files);
-    let cases: [(&str, Option<&str>, Change); 17] = [
+    let cases: [(&str, Option<&str>, Change); 18] = [
         ("enums gone", Some("names are gone"), |files| {
             delete(files, |path, at| {
                 path.starts_with(&format!("{ENGINE}enums/")) && at % 10 == 0
@@ -174,6 +174,14 @@ fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
                 });
             },
         ),
+        ("everything is closed", Some("exact lookups"), |files| {
+            each_line(files, |line| match line.split_once(": ") {
+                Some((before, "None")) if before.ends_with("read") || before.ends_with("write") => {
+                    format!("{before}: PluginSecurity")
+                }
+                _ => line.into(),
+            });
+        }),
         ("everything is deprecated", Some("exact lookups"), |files| {
             each_line(files, |line| line.replace("tags: []", "tags: [Deprecated]"));
         }),

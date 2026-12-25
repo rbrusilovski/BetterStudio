@@ -421,10 +421,9 @@ pub struct KnowledgeAnswers {
     pub pages_lost: KnowledgeList,
     /// How many pages the snapshot in use has.
     pub pages: usize,
-    /// Of a fixed set of exact names and of uses in right scripts: those that are found, or not
-    /// called wrong or outdated.
+    /// Of a fixed set of exact names: those that are found, and that still say what was said of them.
     pub exact: KnowledgeCount,
-    /// Those that got worse, each with how.
+    /// The names that got worse, each with how.
     pub exact_lost: KnowledgeList,
 }
 
