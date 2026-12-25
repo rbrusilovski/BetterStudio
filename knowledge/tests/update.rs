@@ -62,6 +62,14 @@ impl Shop {
         use_update(&self.place, &self.world.sources).unwrap()
     }
 
+    /// Switches as `use_update` does, with the rule about worse answers turned off.
+    fn use_whatever_it_is(&self) {
+        let manifest = fs::read(self.folder(&self.in_use()).join("manifest.json")).unwrap();
+        let turn = self.place.change().unwrap();
+        let was = Some(sha256_hex(&manifest));
+        turn.use_spare(Spare::Waiting, was, false, None).unwrap();
+    }
+
     fn back(&self) -> Switched {
         go_back(&self.place, &self.world.sources).unwrap()
     }
@@ -123,6 +131,15 @@ impl Shop {
         }
         answers
     }
+}
+
+/// An answer without what it says about its copy. A refusal says nothing about it.
+fn without_its_label(answer: &str) -> String {
+    let Ok(mut answer) = serde_json::from_str::<serde_json::Value>(answer) else {
+        return answer.into();
+    };
+    answer["snapshot"] = json!(null);
+    answer.to_string()
 }
 
 fn folders(place: &Place) -> Vec<PathBuf> {
@@ -290,6 +307,8 @@ fn every_kind_of_change_is_counted_and_named() {
             from: from.clone(),
             to: to.clone(),
             engine_data_differs: false,
+            names: 10,
+            pages: 2,
             names_added: list(&["Widget:Shine (method)"]),
             names_gone: list(&["Widget:Polish (method)"]),
             newly_deprecated: list(&["Enum.Finish (enum)", "Widget.Blueprint (property)"]),
@@ -1342,9 +1361,16 @@ fn whatever_is_left_behind_the_copy_in_use_still_answers() {
         shop.update('3');
         shop.use_it();
         shop.update('4');
-        let before = shop.answers();
+        let mut before = shop.answers();
         leave(&shop);
-        assert_eq!(shop.answers(), before, "{what}");
+        let mut after = shop.answers();
+        if what.starts_with("an older BetterStudio") {
+            // It doesn't write down that the copy passed the comparison.
+            for answer in before.iter_mut().chain(&mut after) {
+                *answer = without_its_label(answer);
+            }
+        }
+        assert_eq!(after, before, "{what}");
         // Neither command may do harm, whether or not there is still such a copy.
         for command in [throw_away(&shop.place).map(|_| ()), {
             let back = go_back(&shop.place, &shop.world.sources);
@@ -1447,7 +1473,8 @@ fn no_answer_mixes_two_copies() {
             })
             .collect();
         for _ in 0..20 {
-            shop.use_it();
+            // Comparing the answers each time would take most of the test.
+            shop.use_whatever_it_is();
             shop.back();
         }
         done.store(true, Ordering::Relaxed);

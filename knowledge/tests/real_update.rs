@@ -13,11 +13,12 @@
 //! this short test. Where a copy turns old between two answers, the warning about it also makes the
 //! rest of some answers shorter: this test doesn't cover that.
 //!
-//! It prints counts only. Nothing that is fetched may be printed, not even when it fails.
+//! It prints counts and our own questions only. Nothing that is fetched may be printed, not even when it fails.
 
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
+use std::time::Instant;
 
 use betterstudio_knowledge::archive;
 use betterstudio_knowledge::compare::compare;
@@ -28,6 +29,7 @@ use betterstudio_knowledge::place::{Place, Spare};
 use betterstudio_knowledge::search::{Findings, PageQuery, Question};
 use betterstudio_knowledge::sources::{Sources, files_digest};
 use betterstudio_knowledge::update::{go_back, use_update};
+use betterstudio_knowledge::worse::judge;
 use serde_json::Value;
 
 /// The pinned sources, with the docs at another commit.
@@ -91,6 +93,15 @@ fn answers(place: &Place) -> Vec<String> {
     answers
 }
 
+fn is_checked(place: &Place) -> bool {
+    let query = Query {
+        names: vec!["workspace".into()],
+        ..Query::default()
+    };
+    let answer = Reader::default().look_up(place, &query).unwrap();
+    answer.snapshot.checked
+}
+
 #[test]
 #[ignore = "downloads the real sources; needs BETTERSTUDIO_TRIAL_DOCS"]
 fn a_real_update_can_be_used_and_taken_back() {
@@ -118,6 +129,9 @@ fn a_real_update_can_be_used_and_taken_back() {
             let old = place.open_checked().unwrap();
             let new = place.open_spare(Spare::Waiting).unwrap().unwrap();
             let changes = compare(&old, &new, &Findings::ours()).unwrap();
+            let started = Instant::now();
+            let judged = judge(&old, &new, &changes, &Sources::pinned().right_losses).unwrap();
+            let took = started.elapsed();
             println!(
                 "{} to {}, Studio {} to {}: names {} added, {} gone, {} newly deprecated, {} \
                  otherwise changed; pages {} added, {} gone, {} changed; {} disagreements to read \
@@ -135,9 +149,29 @@ fn a_real_update_can_be_used_and_taken_back() {
                 changes.pages_changed.len(),
                 changes.disagreements.len(),
             );
+            // The questions, findings and disagreements are our own words.
+            println!(
+                "  right pages {:?}, rightly nothing {:?}, lost: {:?}; findings and disagreements \
+                 {:?}, lost: {:?}; {} of {} names and {} of {} pages lost; judged in {took:.1?}",
+                judged.right_page,
+                judged.right_nothing,
+                judged.questions_lost,
+                judged.ours,
+                judged.ours_lost,
+                judged.names_lost.len(),
+                judged.names,
+                judged.pages_lost.len(),
+                judged.pages,
+            );
+            assert_eq!(judged.reasons(), [""; 0], "an ordinary update is refused");
         }
         let used = use_update(&place, &Sources::pinned()).unwrap();
         assert_eq!((&used.now, used.no_way_back), (&fetched.manifest, None));
+        assert!(used.compared);
+        assert!(
+            is_checked(&place),
+            "it passed, and an answer says that nobody checked it"
+        );
         let after = answers(&place);
         assert!(after != before, "it answers from the copy before");
         let back = go_back(&place, &Sources::pinned()).unwrap();

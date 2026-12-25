@@ -468,7 +468,37 @@ impl Reference {
         }
     }
 
-    fn search(&self, question: &Question, findings: &Findings) -> Result<SearchAnswer> {
+    /// Which of our findings and listed disagreements come up when somebody asks about them, each by
+    /// what it is about. A disagreement does only when no side of it is missing.
+    pub(crate) fn brought_up(&self, findings: &Findings) -> Result<Vec<(String, bool)>> {
+        let ask = |about: &str| {
+            let question = Question {
+                question: about.into(),
+                ..Question::default()
+            };
+            self.search(&question, findings)
+        };
+        let mut all = Vec::new();
+        for finding in &findings.findings {
+            let answer = ask(&finding.about)?;
+            // It can also stand in a disagreement, as one of its sides.
+            let sides = answer.disagreements.iter().flat_map(|of| &of.positions);
+            let ours = answer.our_findings.iter().map(|of| &of.says);
+            let shown = ours
+                .chain(sides.map(|of| &of.says))
+                .any(|says| *says == finding.says);
+            all.push((finding.about.clone(), shown));
+        }
+        for listed in &findings.disagreements {
+            let answer = ask(&listed.about)?;
+            let mut shown = answer.disagreements.iter();
+            let whole = shown.any(|of| of.about == listed.about && of.missing.is_none());
+            all.push((listed.about.clone(), whole));
+        }
+        Ok(all)
+    }
+
+    pub(crate) fn search(&self, question: &Question, findings: &Findings) -> Result<SearchAnswer> {
         let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
         if index.is_none() {
             *index = Some(Index::build(

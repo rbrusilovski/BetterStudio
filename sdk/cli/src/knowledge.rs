@@ -19,11 +19,13 @@ use betterstudio_knowledge::store::{
     MISSING_WITHOUT_ENGINE_DATA, Manifest, Snapshot, SnapshotSource, Standing,
 };
 use betterstudio_knowledge::update::{self, Left};
+use betterstudio_knowledge::worse::{Count, Judged, judge};
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::reports::{
-    KnowledgeChanges, KnowledgeCommand, KnowledgeDisagreement, KnowledgeLeak, KnowledgeLeaksReport,
-    KnowledgeList, KnowledgeReport, KnowledgeSnapshot, KnowledgeSource,
+    KnowledgeAnswers, KnowledgeChanges, KnowledgeCommand, KnowledgeCount, KnowledgeDisagreement,
+    KnowledgeLeak, KnowledgeLeaksReport, KnowledgeList, KnowledgeReport, KnowledgeSnapshot,
+    KnowledgeSource,
 };
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 
@@ -202,8 +204,14 @@ fn what_to_do(place: &Place, which: Spare, copy: &Snapshot) -> Known<String> {
 const WAITS: &str = "\
 An update waits, and no answer comes from it yet.
   betterstudio knowledge changes --all  shows every name and page it changes
-  betterstudio knowledge use            uses it
+  betterstudio knowledge use            uses it, unless it makes answers worse
   betterstudio knowledge discard        deletes it";
+const WORSE: &str = "\
+The update that waits makes answers worse, so `betterstudio knowledge use` refuses it, and no option \
+changes that. Tell Rik or Tay.
+  betterstudio knowledge changes --all  shows every name and page it changes
+  betterstudio knowledge discard        deletes it";
+const COMPARING: &str = "asking both copies the same questions. This takes a few seconds";
 const STILL_OPEN: &str = "A copy that isn't kept any more is still open in another program. The \
      next of these commands that changes something deletes it.";
 
@@ -212,7 +220,7 @@ pub fn changes(out: Output, args: &ChangesArgs) -> u8 {
     let look = || {
         let place = Place::of_this_user()?;
         let mut shown = Shown::new(place, None, Vec::new());
-        shown.compare(args.all)?;
+        shown.compare(out, args.all)?;
         Ok(shown)
     };
     finish(out, look().map_err(|err| front(&err)), |shown| {
@@ -222,7 +230,7 @@ pub fn changes(out: Output, args: &ChangesArgs) -> u8 {
 
 impl Shown {
     /// Adds what the update that waits would change, and what to do with it.
-    fn compare(&mut self, all: bool) -> Known<()> {
+    fn compare(&mut self, out: Output, all: bool) -> Known<()> {
         self.place.check_names()?;
         let in_use = self.place.open_checked()?;
         let waiting = self.place.open_spare(Spare::Waiting).map_err(|err| {
@@ -242,18 +250,25 @@ impl Shown {
             return Err(update::nothing(Spare::Waiting));
         };
         let changes = compare(&in_use, &waiting, &Findings::ours())?;
-        self.changes_text = changes_text(&changes, all);
+        out.note(COMPARING);
+        let right_losses = Sources::pinned().right_losses;
+        let judged = judge(&in_use, &waiting, &changes, &right_losses)?;
+        let worse = !judged.reasons().is_empty();
+        self.changes_text = changes_text(&changes, &judged, all);
         self.in_use = Some(changes.from.clone());
         self.waiting = Some(changes.to.clone());
-        self.changes = Some(changes_report(changes, all));
+        self.changes = Some(changes_report(changes, judged, all));
         self.notes.extend(not_accepted(&in_use)?);
-        let what = what_to_do(&self.place, Spare::Waiting, &waiting)?;
+        let mut what = what_to_do(&self.place, Spare::Waiting, &waiting)?;
+        if worse && what == WAITS {
+            what = WORSE.into();
+        }
         self.notes.push(what);
         Ok(())
     }
 }
 
-fn changes_report(changes: Changes, all: bool) -> KnowledgeChanges {
+fn changes_report(changes: Changes, judged: Judged, all: bool) -> KnowledgeChanges {
     let list = |names: Vec<String>| KnowledgeList {
         count: names.len(),
         all: if all { names } else { Vec::new() },
@@ -277,6 +292,27 @@ fn changes_report(changes: Changes, all: bool) -> KnowledgeChanges {
             })
             .collect(),
         engine_data_not_compared: changes.engine_data_differs,
+        answers: KnowledgeAnswers {
+            worse: !judged.reasons().is_empty(),
+            reasons: judged.reasons(),
+            right_page: count(judged.right_page),
+            right_nothing: count(judged.right_nothing),
+            questions_lost: judged.questions_lost,
+            findings: count(judged.ours),
+            findings_lost: judged.ours_lost,
+            names_lost: list(judged.names_lost),
+            names: judged.names,
+            pages_lost: list(judged.pages_lost),
+            pages: judged.pages,
+        },
+    }
+}
+
+fn count(of: Count) -> KnowledgeCount {
+    KnowledgeCount {
+        before: of.before,
+        after: of.after,
+        of: of.of,
     }
 }
 
@@ -285,7 +321,7 @@ fn changed_name(changed: &ChangedName) -> String {
 }
 
 /// The counts first. Everything that is other people's text stands behind `|`, as in a search.
-fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
+fn changes_text(changes: &Changes, judged: &Judged, all: bool) -> Vec<String> {
     let (from, to) = (&changes.from, &changes.to);
     let mut lines = vec!["What the update that waits changes:".to_string()];
     let docs = |of: &Manifest| of.sources.first().map(|docs| docs.commit_date.clone());
@@ -355,8 +391,7 @@ fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
         let pages = listed.pages.iter();
         lines.extend(pages.map(|page| format!("      Page: {}", escape_invisible(page))));
     }
-    // Pull request 3 of 2G puts the result of its check here.
-    lines.push("  Whether it makes answers worse: nothing has checked that.".into());
+    lines.extend(answers_text(judged));
     if all {
         let changed: Vec<String> = changes.names_changed.iter().map(changed_name).collect();
         for (what, names) in [
@@ -376,6 +411,48 @@ fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
     }
     // Each is one line, so what a changed manifest says can't begin another.
     lines.iter().map(|line| escape_invisible(line)).collect()
+}
+
+/// Whether the update makes answers worse, and all of our own words that it loses. The names and
+/// pages are in the lists of what is gone.
+fn answers_text(judged: &Judged) -> Vec<String> {
+    let reasons = judged.reasons();
+    let mut lines = Vec::new();
+    if reasons.is_empty() {
+        lines.push("  Whether it makes answers worse: no. Both copies were asked the same.".into());
+    } else {
+        lines.push("  It makes answers WORSE, so it can't be used:".into());
+        lines.extend(reasons.iter().map(|reason| format!("    - {reason}")));
+    }
+    let counted = |what: &str, of: Count| {
+        format!(
+            "    {what}: {} of {}, before {}",
+            of.after, of.of, of.before
+        )
+    };
+    lines.push(counted(
+        "Practice questions with the right page",
+        judged.right_page,
+    ));
+    lines.push(counted(
+        "Those rightly answered with nothing",
+        judged.right_nothing,
+    ));
+    let lost = |of: &String| format!("      Lost: {of}");
+    lines.extend(judged.questions_lost.iter().map(lost));
+    lines.push(counted(
+        "Our findings and disagreements that come up",
+        judged.ours,
+    ));
+    lines.extend(judged.ours_lost.iter().map(lost));
+    lines.push(format!(
+        "    Gone, and not allowed by name: {} of {} names, {} of {} pages",
+        judged.names_lost.len(),
+        judged.names,
+        judged.pages_lost.len(),
+        judged.pages
+    ));
+    lines
 }
 
 /// Files that BetterStudio doesn't delete, because a person put them beside a snapshot. One can
@@ -409,7 +486,7 @@ pub fn fetch(out: Output, args: &FetchArgs) -> u8 {
         let done = fetch::fetch(&place, &Sources::pinned(), &Curl, &mut |step| {
             out.note(step)
         })?;
-        fetched(place, done, lost)
+        fetched(out, place, done, lost)
     };
     finish(out, run().map_err(|err| front(&err)), |shown| {
         show(out, KnowledgeCommand::Fetch, shown)
@@ -426,7 +503,7 @@ fn names_are_lost(place: &Place) -> Option<String> {
     })
 }
 
-fn fetched(place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
+fn fetched(out: Output, place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
     let mut notes: Vec<String> = lost.into_iter().collect();
     if done.now == Now::Same {
         notes.push("No answer changes: it is from the same commits as the one before.".into());
@@ -446,7 +523,7 @@ fn fetched(place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
     }
     let mut shown = Shown::new(place, Some(done.manifest), notes);
     if done.now == Now::Waits {
-        shown.compare(false)?;
+        shown.compare(out, false)?;
     }
     Ok(shown)
 }
@@ -455,6 +532,7 @@ fn fetched(place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
 pub fn use_update(out: Output) -> u8 {
     let run = || {
         let place = Place::of_this_user()?;
+        out.note(COMPARING);
         let done = update::use_update(&place, &Sources::pinned())?;
         let mut notes = vec!["The update is in use now.".to_string()];
         notes.push(match (done.left, &done.no_way_back) {
@@ -466,6 +544,11 @@ pub fn use_update(out: Output) -> u8 {
             }
             (_, Some(why)) => format!("Nobody can go back to the copy from before: {why}."),
         });
+        if !done.compared {
+            notes.push(
+                "Nothing was compared, because the copy that was in use couldn't answer.".into(),
+            );
+        }
         if !done.old_one_deleted {
             notes.push(STILL_OPEN.into());
         }

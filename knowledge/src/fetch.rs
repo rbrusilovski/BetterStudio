@@ -152,6 +152,13 @@ fn build(
             "no source says which Studio build it is for",
         )
     })?;
+    if records.iter().all(|record| record.symbols.is_empty()) {
+        return Err(Error::new(
+            ErrorKind::Unreadable,
+            "stopped: no source has a single API name, so nothing could be looked up. Nothing was \
+             changed on this computer",
+        ));
+    }
     let one_waited = change.has(Spare::Waiting).unwrap_or_default();
     // It would be replaced anyway, and with it there would be four copies for a moment. That is
     // better than losing one, so when nobody can tell them apart all stay until the new one is there.

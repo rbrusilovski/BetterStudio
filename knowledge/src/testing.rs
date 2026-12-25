@@ -287,6 +287,12 @@ impl World {
         self.files.insert((repo.into(), path.into()), text.into());
     }
 
+    /// Deletes one file.
+    pub fn remove(&mut self, repo: &str, path: &str) {
+        let gone = self.files.remove(&(repo.into(), path.into()));
+        assert!(gone.is_some(), "there is no {path}");
+    }
+
     /// Puts every file on the made-up internet and pins it.
     pub fn publish(&mut self) {
         self.publish_without_pinning();

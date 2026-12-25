@@ -6,11 +6,14 @@
 
 use std::fs;
 
+use crate::compare::compare;
 use crate::error::{Error, ErrorKind, Result};
 use crate::place::{Place, Spare, no_snapshot};
+use crate::search::Findings;
 use crate::sources::Sources;
 use crate::store::{Manifest, NOTICES, REVISION, Snapshot, Standing, unreadable};
 use crate::terms::refused_since;
+use crate::worse::{Judged, judge};
 
 /// What became of the copy that was in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,12 +39,15 @@ pub struct Switched {
     pub left: Left,
     /// Why nobody can go back to the one that was, when an update is used and that is so.
     pub no_way_back: Option<String>,
+    /// Whether the update was compared with the copy that was in use, and passed. False when that one
+    /// couldn't answer, and after going back.
+    pub compared: bool,
     /// Whether what isn't kept is gone from the disk. One still open on Windows is deleted later.
     pub old_one_deleted: bool,
 }
 
-/// Puts the update that waits in use. `accepted` is what decision 0016 accepts today: the sources
-/// this build pins.
+/// Puts the update that waits in use, unless it makes answers worse ([`crate::worse`]). `accepted`
+/// is what decision 0016 accepts today, and what an update may lose: the sources this build pins.
 pub fn use_update(place: &Place, accepted: &Sources) -> Result<Switched> {
     switch(place, accepted, Spare::Waiting)
 }
@@ -123,16 +129,23 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
     if let Some(why) = unusable(place, accepted, &next)? {
         return Err(refused(why));
     }
-    // Pull request 3 of 2G: an update (`Spare::Waiting`) that makes answers worse is refused here,
-    // with what it lost, and `knowledge changes` shows the same result before.
-    let now = next.manifest().clone();
-    drop(next);
     let was = match place.open_checked() {
         Ok(was) => Some(was),
         // Nobody could go back to it, so an earlier one that can still be read isn't given up.
         Err(err) if err.kind == ErrorKind::Damaged => None,
         Err(err) => return Err(err),
     };
+    // Without a copy that answers, there are no answers that this one could make worse.
+    let answers = |copy: &&Snapshot| copy.manifest().standing() != Standing::Wrong;
+    let mut passed = None;
+    if which == Spare::Waiting
+        && let Some(was) = was.as_ref().filter(answers)
+    {
+        if let Some(why) = judged(accepted, was, &next)?.refusal() {
+            return Err(worse(&why));
+        }
+        passed = Some(next.manifest().content_id.clone());
+    }
     let no_way_back = match &was {
         Some(was) if which == Spare::Waiting => unusable(place, accepted, was)?,
         _ => None,
@@ -140,11 +153,17 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
     // One that can't be used is no reason to give up a copy that can.
     let newer_waits = which == Spare::Before
         && match place.open_spare(Spare::Waiting) {
-            Ok(Some(newer)) => unusable(place, accepted, &newer)?.is_none(),
+            Ok(Some(newer)) => {
+                unusable(place, accepted, &newer)?.is_none()
+                    && judged(accepted, &next, &newer)?.refusal().is_none()
+            }
             Ok(None) => false,
             Err(err) if err.kind == ErrorKind::Damaged => false,
             Err(err) => return Err(err),
         };
+    // Windows deletes no file that is open.
+    let now = next.manifest().clone();
+    drop(next);
     let was = was.map(|was| was.manifest_sha256().to_string());
     let left = match which {
         _ if was.is_none() => Left::WasDamaged,
@@ -153,13 +172,34 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
         Spare::Before if change.has(Spare::Waiting)? => Left::WaitsInstead,
         Spare::Before => Left::Waits,
     };
-    let old_one_deleted = change.use_spare(which, was, newer_waits)?;
+    let compared = passed.is_some();
+    let old_one_deleted = change.use_spare(which, was, newer_waits, passed)?;
     Ok(Switched {
         now,
         left,
         no_way_back,
+        compared,
         old_one_deleted,
     })
+}
+
+/// How the answers of `new` compare with those of `old`.
+fn judged(accepted: &Sources, old: &Snapshot, new: &Snapshot) -> Result<Judged> {
+    let changes = compare(old, new, &Findings::ours())?;
+    judge(old, new, &changes, &accepted.right_losses)
+}
+
+/// The update that waits makes answers worse.
+fn worse(why: &str) -> Error {
+    Error::new(
+        ErrorKind::Refused,
+        format!(
+            "the update that waits wasn't used, because it makes answers worse: {why}. The copy in \
+             use wasn't changed. `betterstudio knowledge changes --all` names everything that is \
+             gone, and `betterstudio knowledge discard` deletes the update. No option uses it \
+             anyway: tell Rik or Tay"
+        ),
+    )
 }
 
 /// Why a copy that isn't damaged still can't be put in use, if so.

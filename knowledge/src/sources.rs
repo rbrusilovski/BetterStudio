@@ -1,6 +1,8 @@
 //! Which outside files BetterStudio may fetch: decision 0016's accepted rows as data, at exact
 //! commits, in `knowledge/sources.json`.
 
+use std::collections::BTreeSet;
+
 use betterstudio_protocol::time::has_rfc3339_shape;
 use serde::Deserialize;
 
@@ -25,6 +27,21 @@ pub struct Sources {
     pub format: u32,
     /// Every repository fetched, in the order it is imported.
     pub repositories: Vec<Repository>,
+    /// What an update may lose without counting as worse, because its source is right to have
+    /// removed it ([`crate::worse`]).
+    #[serde(default)]
+    pub right_losses: RightLosses,
+}
+
+/// Losses that a person looked at, each as `betterstudio knowledge changes --all` writes it. They
+/// stay when the pins move on: another computer may update from an older copy.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightLosses {
+    /// Names of the engine reference.
+    pub names: BTreeSet<String>,
+    /// Ids of pages.
+    pub pages: BTreeSet<String>,
 }
 
 /// How a repository's files are read and credited.

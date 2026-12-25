@@ -253,7 +253,7 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
         "Example/docs: from 111111111111 (2026-01-02) to 333333333333 (2026-02-03)",
         "Names: 2 added, 0 gone, 0 newly deprecated, 0 otherwise changed",
         "Pages: 0 added, 0 gone, 1 changed",
-        "nothing has checked that",
+        "Whether it makes answers worse: no",
         "  | docs:content/en-us/whirring.md",
         "  | Odd.An update is in use now",
         "betterstudio knowledge use",
@@ -283,6 +283,52 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
     let notes = thrown["notes"].as_array().unwrap();
     assert_eq!(notes.len(), 1, "nothing of it is left on disk: {notes:?}");
     assert_eq!(setup.json(&["status"]).1, before);
+}
+
+/// Roadmap 2G, check 3. That `use` refuses it is in `knowledge/tests/worse.rs`: here, where these
+/// made-up sources come from would stop it before.
+#[test]
+fn an_update_that_makes_answers_worse_is_never_offered() {
+    let setup = Setup::new();
+    let mut world = World::new();
+    let question = "How do I use a proximity prompt?";
+    let page = |of: &str| format!("# {of}\n\n{of}\n");
+    let path = "content/en-us/ui/proximity-prompts.md";
+    world.put("docs", path, &page(question));
+    world.publish();
+    world.fetch(&setup.place()).unwrap();
+    world.remove("docs", path);
+    world.move_to('3', "2026-02-03T00:00:00Z");
+    world.only_fetch(&setup.place()).unwrap();
+
+    let (exit, shown) = setup.json(&["changes"]);
+    assert_eq!(exit, 0, "{shown}");
+    let answers = &shown["changes"]["answers"];
+    assert_eq!(answers["worse"], true);
+    assert_eq!(
+        answers["reasons"],
+        json!(["1 of 3 pages are gone, and at most 2% may be"])
+    );
+    let right_page = json!({"before": 1, "after": 0, "of": 65});
+    assert_eq!(answers["right_page"], right_page);
+    assert_eq!(answers["questions_lost"], json!([question]));
+    assert_eq!(answers["pages_lost"], json!({"count": 1}));
+    let (_, all) = setup.json(&["changes", "--all"]);
+    let lost = json!({"count": 1, "all": [format!("docs:{path}")]});
+    assert_eq!(all["changes"]["answers"]["pages_lost"], lost);
+
+    let output = setup.command(&["changes"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    for said in [
+        "It makes answers WORSE, so it can't be used:",
+        "    - 1 of 3 pages are gone",
+        "Practice questions with the right page: 0 of 65, before 1",
+        &format!("      Lost: {question}"),
+        "0 of 10 names, 1 of 3 pages",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    assert!(!text.contains("knowledge use  "), "{text}");
 }
 
 /// A manifest that somebody changed can't move the terminal's text or begin a line, and `status` says

@@ -70,10 +70,89 @@
     "notes"
   ],
   "$defs": {
+    "KnowledgeAnswers": {
+      "description": "How an update's answers compare with those of the snapshot in use: the same questions, asked of\nboth on this computer.",
+      "type": "object",
+      "properties": {
+        "findings": {
+          "description": "BetterStudio's findings and listed disagreements that come up when asked about.",
+          "$ref": "#/$defs/KnowledgeCount"
+        },
+        "findings_lost": {
+          "description": "What those are about that come up only in the snapshot in use.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "names": {
+          "description": "How many names the snapshot in use has.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "names_lost": {
+          "description": "Names that are gone, without those that a person looked at and allowed.",
+          "$ref": "#/$defs/KnowledgeList"
+        },
+        "pages": {
+          "description": "How many pages the snapshot in use has.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "pages_lost": {
+          "description": "Pages that are gone, without those that a person looked at and allowed.",
+          "$ref": "#/$defs/KnowledgeList"
+        },
+        "questions_lost": {
+          "description": "Every practice question that only the snapshot in use gets right.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reasons": {
+          "description": "Why, one sentence for each part of the rule that the update breaks.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "right_nothing": {
+          "description": "Practice questions that the sources don't answer, and that get \"nothing found\".",
+          "$ref": "#/$defs/KnowledgeCount"
+        },
+        "right_page": {
+          "description": "Practice questions that get their right page.",
+          "$ref": "#/$defs/KnowledgeCount"
+        },
+        "worse": {
+          "description": "Whether they are worse, by a rule that nothing on the command line changes.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "worse",
+        "right_page",
+        "right_nothing",
+        "questions_lost",
+        "findings",
+        "findings_lost",
+        "names_lost",
+        "names",
+        "pages_lost",
+        "pages"
+      ]
+    },
     "KnowledgeChanges": {
       "description": "What an update would change in this computer's knowledge. It never shows how something changed.",
       "type": "object",
       "properties": {
+        "answers": {
+          "description": "Whether the update makes answers worse. Then `knowledge use` refuses it.",
+          "$ref": "#/$defs/KnowledgeAnswers"
+        },
         "disagreements": {
           "description": "BetterStudio's listed disagreements with a page that changed anywhere, is new or is gone.\nSomebody has to read them again. Always all of them.",
           "type": "array",
@@ -123,7 +202,8 @@
         "pages_gone",
         "pages_changed",
         "disagreements",
-        "engine_data_not_compared"
+        "engine_data_not_compared",
+        "answers"
       ]
     },
     "KnowledgeCommand": {
@@ -164,6 +244,35 @@
           "type": "string",
           "const": "remove_engine_data"
         }
+      ]
+    },
+    "KnowledgeCount": {
+      "description": "How many are right before an update and after it.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "In the update.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "before": {
+          "description": "In the snapshot in use.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "of": {
+          "description": "Of how many.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "before",
+        "after",
+        "of"
       ]
     },
     "KnowledgeDisagreement": {

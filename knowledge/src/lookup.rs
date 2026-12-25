@@ -505,8 +505,9 @@ impl Reader {
         let most = MOST_TOKENS - WRAPPING - self.free;
         // Held while checking, so that many lookups at once check it once.
         let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
-        place.look(|folder| {
+        place.look(|folder, passed| {
             let snapshot = Snapshot::open(folder)?;
+            let checked_here = snapshot.manifest().is_checked(passed);
             let now = SystemTime::now();
             let found = files(folder);
             if let (Some(known), Some(found)) = (checked.as_ref(), &found)
@@ -519,6 +520,8 @@ impl Reader {
                     names: Arc::clone(&known.names),
                     index: Arc::clone(&known.index),
                     most,
+                    checked: checked_here,
+                    warns: true,
                     deprecated: RefCell::default(),
                 });
             }
@@ -557,6 +560,8 @@ impl Reader {
                 names,
                 index,
                 most,
+                checked: checked_here,
+                warns: true,
                 deprecated: RefCell::default(),
             })
         })
@@ -633,6 +638,10 @@ pub struct Reference {
     pub(crate) index: search::Shared,
     /// The most tokens that an answer may cost by itself.
     pub(crate) most: usize,
+    /// Whether anything vouches for its content: see [`crate::store::Manifest::is_checked`].
+    checked: bool,
+    /// Whether answers say what is wrong with the snapshot.
+    warns: bool,
     /// Whether the entries asked about so far are deprecated: a page can name one a thousand times.
     deprecated: RefCell<HashMap<At, bool>>,
 }
@@ -817,6 +826,23 @@ pub fn short_id(content_id: &str) -> String {
 }
 
 impl Reference {
+    /// Reads the copy in `folder`, in use or not, which must have been checked for damage. Its answers leave out
+    /// what is wrong with the copy, such as its age: that takes room, and two copies that are
+    /// compared must have the same.
+    pub(crate) fn to_compare(folder: &Path) -> Result<Self> {
+        let snapshot = Snapshot::open(folder)?;
+        Ok(Self {
+            standing: snapshot.manifest().standing(),
+            names: Arc::new(Names::read(&snapshot)?),
+            index: search::Shared::default(),
+            most: MOST_TOKENS - WRAPPING,
+            checked: false,
+            warns: false,
+            deprecated: RefCell::default(),
+            snapshot,
+        })
+    }
+
     /// The snapshot it reads.
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
@@ -1119,7 +1145,7 @@ impl Reference {
         let manifest = self.snapshot.manifest();
         let source = self.reference_source()?;
         let up_to_date = self.is_up_to_date();
-        let checked = manifest.is_checked();
+        let checked = self.checked;
         let old = is_old(&source.commit_date, &source.fetched_at, SystemTime::now());
         Ok(SnapshotUsed {
             studio_build: manifest.studio_build.clone(),
@@ -1129,7 +1155,7 @@ impl Reference {
             up_to_date,
             checked,
             old,
-            warning: warning(up_to_date, checked, old),
+            warning: warning(up_to_date, checked, old).filter(|_| self.warns),
             missing: if manifest.engine_data {
                 Vec::new()
             } else {

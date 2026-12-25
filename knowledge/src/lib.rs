@@ -6,6 +6,7 @@
 //! - [`place`]: where the snapshots live, and how one replaces another.
 //! - [`update`]: using a fetched one, throwing it away and going back.
 //! - [`compare`]: what a fetched one would change.
+//! - [`worse`]: whether it would make answers worse. Then it is never used.
 //! - [`store`]: the snapshot itself, and reading it.
 //! - [`lookup`]: what the engine reference says about an exact name.
 //! - [`check`]: which uses of Roblox's API in a script are mistakes, by that reference.
@@ -41,4 +42,5 @@ pub mod terms;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod update;
+pub mod worse;
 pub mod yaml;

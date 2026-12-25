@@ -21,6 +21,10 @@ pub struct Changes {
     /// Whether only one of them has the engine data. Then nothing here rests on it: a name is
     /// deprecated only when its text says so.
     pub engine_data_differs: bool,
+    /// How many names the old one has.
+    pub names: usize,
+    /// How many pages the old one has.
+    pub pages: usize,
     /// Names that only the new one has, each with its kind.
     pub names_added: Vec<String>,
     /// Names that only the old one has.
@@ -109,6 +113,8 @@ pub fn compare(old: &Snapshot, new: &Snapshot, findings: &Findings) -> Result<Ch
         from: old.manifest().clone(),
         to: new.manifest().clone(),
         engine_data_differs,
+        names: old_names.len(),
+        pages: old_pages.len(),
         names_added: only_in(&new_names, &old_names).map(Name::shown).collect(),
         names_gone: only_in(&old_names, &new_names).map(Name::shown).collect(),
         newly_deprecated,

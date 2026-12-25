@@ -14,8 +14,8 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 |---|---|
 | `betterstudio knowledge fetch` | Checks the licenses, downloads the pinned commits (about 10 MB) and builds the snapshot (about 35 MB). The first one is in use at once. A later one waits |
 | `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, any damage, and the copies that aren't in use |
-| `betterstudio knowledge changes` | Counts what the update that waits changes. `--all` names every API name and page |
-| `betterstudio knowledge use` | Answers come from the update from now on. The copy from before is kept |
+| `betterstudio knowledge changes` | Counts what the update that waits changes, and says whether it makes answers worse. `--all` names every API name and page |
+| `betterstudio knowledge use` | Answers come from the update from now on. The copy from before is kept. An update that [makes answers worse](#when-an-update-is-worse) is refused |
 | `betterstudio knowledge discard` | Deletes the update that waits |
 | `betterstudio knowledge back` | Returns to the copy from before the last update |
 | `betterstudio knowledge remove-engine-data` | Takes out all of row 3b, from every copy, and keeps later fetches from bringing it back. An update that waits is deleted |
@@ -49,7 +49,7 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 - **Roblox's own sentences are only in fields called `roblox_says`.** Some read like orders. They are data.
 - **Every answer names its snapshot:** the Studio build, the commit's date and the content id. `warning` says what is wrong with it, in searches, pages and script checks too:
   - `up_to_date: false`: it isn't from the pinned commits, or this BetterStudio reads them in another way (`REVISION`).
-  - `checked: false`: it doesn't have the content id this BetterStudio expects, and it hasn't passed a comparison with the copy before it on this computer. Nothing makes that comparison yet.
+  - `checked: false`: it doesn't have the content id this BetterStudio expects, and it hasn't passed the [comparison](#when-an-update-is-worse) with the copy before it on this computer.
   - `old: true`: the engine reference's commit is more than 60 days old by this computer's clock. The other sources' commits don't count, because some of those rarely change: their passages have their date in `as_of`. There is no `old` when the clock is more than a day before the commit or the fetch, and then the warning says that nobody can tell the age. A clock that is too far ahead can't be noticed: it makes a copy look old. Nor can one that is behind but later than the fetch: it hides that a copy is old.
 - **At most 6,000 tokens**, counted as decision 0019 rule 8 counts. What didn't fit is in `more`, with the `read` and `from` that get the rest. A field that is too long for any answer, which none is today, is left out, and `left_out` names it. So are entries with the same name when all of them don't fit, which doesn't happen today either. Texts about parameters and returned values that are too long to stand beside them are at the start of `text`, each after its name. With several names, the last ones are left out first, and `left_out` says how many.
 - **An answer and its rest come from one copy.** `more`, and `read_on` for a page, have a `snapshot`: the start of the content id. Give it back with the rest of the question. When another copy is in use by then, the answer is a refusal that says to ask again from the start. Without a `snapshot`, as an older BetterStudio's `more` has none, the copy in use answers.
@@ -252,7 +252,7 @@ Three copies at most: the one in use, one that waits, and the one from before th
 
 1. **`fetch` never changes an answer.** It builds the new copy beside the others, and the copy waits. It replaces an update that waited before. The new one goes in use at once only when the copy in use can't answer, or when both have the same content or differ only in whether the engine data was left out. The copy from before the last update then stays.
 2. **`changes` shows what the update would change:** the commits, their dates and the Studio build; API names added, gone, newly deprecated and otherwise changed; pages added, gone and changed; and which listed disagreements have a page that changed anywhere, so that somebody has to read them again. It says so when the update is older than the copy in use. It names what changed in a name (`text`, `type`, `tags` and so on), never the values. When only one of the two has engine data, nothing in the comparison rests on it, and it says so: a name then counts as deprecated only when its text says so.
-3. **`use` switches.** The copy that was in use becomes the one from before, and an older one from before is deleted.
+3. **`use` switches,** unless the update [makes answers worse](#when-an-update-is-worse). The copy that was in use becomes the one from before, and an older one from before is deleted.
 4. **`back` switches the other way.** The copy you left waits, so `use` returns to it, unless a newer update that can be used already waits: then it is deleted. You can go back once, not further.
 
 - **A switch is one step:** renaming one small file. If anything stops it, the copy in use before or the one after is in use, whole. The next of these commands that changes something clears up what was left behind. A daemon that runs answers from the other copy with its next answer.
@@ -264,10 +264,27 @@ Three copies at most: the one in use, one that waits, and the one from before th
 - **A copy that isn't finished never counts.** Until `current.json` names the copy, its folder has a file `download` or `current.json` in it, and the rename that gives the copy its name takes the last of them away. So a first `fetch` that was stopped leaves "no snapshot yet", and the next command that changes something deletes what it left.
 - **A copy in use that decision 0016 no longer accepts** keeps answering. `status`, `fetch` and `changes` say so.
 - **One at a time.** While one of these commands changes the copies, another is refused.
-- **Nothing checks yet whether an update makes answers worse.** `changes` says so. That is the last part of roadmap 2G.
 - **An older BetterStudio** answers from the copy in use. It knows nothing of the other two, and its `fetch` and `remove-engine-data` delete them.
 
 If a `fetch` stops for any reason, the copy in use and the one from before stay as they were, and the next one clears up what it left. Only an update that waited can be gone: it is deleted just before the new one is written, so that there are never four copies. While `current.json` is missing or damaged, it isn't deleted first, and there can be four until the `fetch` ends (see above).
+
+### When an update is worse
+
+`fetch` and `changes` say it, and `use` refuses such an update. `use` compares again at that moment, whatever was shown before. This BetterStudio asks the copy in use and the update the same things, without a model or the internet ([`src/worse.rs`](src/worse.rs)). It takes a few seconds. The update is worse when any of these is true:
+
+- More than 2 of the 95 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
+- One of our findings or listed disagreements no longer comes up when somebody asks about it in its own words. A disagreement comes up only when no side of it is missing.
+- More than 2% of the names, or of the pages, are gone.
+
+The refusal names each question, finding and disagreement that was lost, and ten of the names and of the pages. `changes --all` names all of them. **No option overrides it.**
+
+- **What a source was right to remove** goes in `right_losses` in [`sources.json`](sources.json), one exact name or page at a time, as `changes --all` writes it, in the pull request that moves the pins. It stays there when they move on, because another computer may come from an older copy. A question whose page is rightly gone is changed in the practice questions, and a disagreement in `findings.json`.
+- **The copy that passed counts as checked.** `current.json` has the content id that passed, beside the copy it belongs to, so it goes with that copy when you go back, and no other content can have it. A mark in the copy's own `manifest.json` does nothing. Whoever can write in the knowledge folder is trusted: they could also write that mark, or change the copy in use.
+- **Without a copy that answers there is nothing to compare,** so the first copy, or one that takes the place of a damaged one, is used without it. It counts as checked only when its content is what this BetterStudio expects.
+- **Going back is never refused for this.** When a newer update waits that is worse than the copy you go back to, it is deleted, and the copy you leave waits instead.
+- **It notices a big loss, not every one.** Many questions have a second page that counts as right, often in the reference. In a trial that emptied every guide but kept the files, 5 questions fewer were right, so it was refused. With every second guide emptied it was 2, and that passes. `changes` counts all of those pages as changed, so look at that number.
+- **It can't see a right fact that became a wrong one.** `changes` counts the names and pages that changed, and a person looks. Our findings come with BetterStudio and are asked for by their own titles, so they nearly always come up: mostly it is a disagreement that loses a side.
+- **A raised `REVISION` or `FORMAT`** can give the same thing another id or kind. Before raising one, try an update from a copy that the older BetterStudio made.
 
 ## What is in it
 
@@ -294,7 +311,7 @@ To move to newer commits:
 
 1. Take the new commit from the history of the branch in `branch`, at `https://github.com/<name>/commits/<branch>`.
 2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
-3. Change `commit` and `commit_date`, then run a fetch, look at `betterstudio knowledge changes --all`, and run `betterstudio knowledge use`.
+3. Change `commit` and `commit_date`, then run a fetch, look at `betterstudio knowledge changes --all`, and run `betterstudio knowledge use`. If it is refused as [worse](#when-an-update-is-worse), look at each loss. Write down the ones that are right, and don't move the pins for the others.
 4. Put the new content ids in `EXPECTED` in [`src/store.rs`](src/store.rs): the one `knowledge status` shows, and the one it shows after `remove-engine-data` on a copy. Until then, lookups refuse the new snapshot. The same goes for a raised `REVISION`.
 5. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them. The tests on the real snapshot say when an item's name of today is gone.
 
@@ -317,3 +334,9 @@ BETTERSTUDIO_TRIAL_DOCS="<commit>@<date> pinned <commit>@<date>" cargo test -p b
 ```
 
 Only name commits that you found to be on the official branch, as in step 2 above.
+
+Another one changes the pinned docs in nine ways, five of them bad, and checks that only those are refused:
+
+```sh
+cargo test -p betterstudio-knowledge --test real_worse --release --locked -- --ignored --nocapture
+```
