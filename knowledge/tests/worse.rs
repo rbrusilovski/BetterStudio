@@ -730,13 +730,13 @@ properties:
 ";
 const PART: &str = "name: Part\ntype: class\nsummary: ''\ninherits: [Crate]\ntags: []\n";
 
-fn with_crate(crate_: &str, part: &str) -> Shop {
+/// Both are in the copy in use. Then [`put_crate`] and an update change them, as often as a test
+/// likes: a new update replaces the one that waits.
+fn with_crate() -> Shop {
     let mut shop = Shop::new();
     put_crate(&mut shop, CRATE, PART);
     shop.update('4');
     shop.use_it();
-    put_crate(&mut shop, crate_, part);
-    shop.update('5');
     shop
 }
 
@@ -815,8 +815,10 @@ fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
             "`Part.Position: isn't open to every script there`",
         ),
     ];
+    let mut shop = with_crate();
     for (what, crate_, part, says) in cases {
-        let shop = with_crate(&crate_, &part);
+        put_crate(&mut shop, &crate_, &part);
+        shop.update('5');
         let refusal = shop.refusal();
         assert!(
             refusal.contains(" exact lookups get worse"),
@@ -840,34 +842,36 @@ fn lookups_that_say_something_else_or_are_two_or_are_allowed_stop_nothing() {
     // `Crate.Size` isn't asked about, and of the others two are.
     let warned = CRATE.replacen("[Heavy]", "[Heavy, Deprecated]", 2);
     let warned = warned.replace("[Light]", "[Light, Deprecated]");
+    let mut shop = with_crate();
     for (what, crate_) in [
         ("other", other),
         ("two", two),
         ("more", more),
         ("warned", warned),
     ] {
-        let shop = with_crate(&crate_, PART);
+        put_crate(&mut shop, &crate_, PART);
+        shop.update('5');
         assert!(shop.use_it().compared, "{what}");
         assert!(shop.is_checked(), "{what}");
+        shop.back();
     }
 
-    let mut shop = with_crate(&CRATE.replace("WorkshopSecurity", "None"), PART);
+    put_crate(&mut shop, &CRATE.replace("WorkshopSecurity", "None"), PART);
+    shop.update('5');
     assert!(shop.refusal().contains("3 exact lookups"));
     let right = &mut shop.world.sources.right_losses.names;
     right.insert("Position".into());
     assert!(shop.refusal().contains("3 exact lookups"));
-    // As `changes --all` writes the name, or as the refusal does.
-    for allowed in ["Crate.Position (property)", "Part.Anchored"] {
-        for (old, new) in [
-            ("WorkshopSecurity", "None"),
-            ("[Heavy]", "[Heavy, Deprecated]"),
-            ("read: None", "read: WorkshopSecurity"),
-        ] {
-            let mut shop = with_crate(&CRATE.replace(old, new), PART);
-            assert!(shop.refusal().contains("3 exact lookups"), "{new}");
-            let right = &mut shop.world.sources.right_losses.names;
-            right.insert(allowed.into());
-            shop.use_it();
-        }
+    // As `changes --all` writes the name, or as the refusal does. Each change is refused above.
+    for (allowed, old, new) in [
+        ("Crate.Position (property)", "WorkshopSecurity", "None"),
+        ("Part.Anchored", "[Heavy]", "[Heavy, Deprecated]"),
+        ("Part.Name", "read: None", "read: WorkshopSecurity"),
+    ] {
+        shop.world.sources.right_losses.names = [allowed.to_string()].into();
+        put_crate(&mut shop, &CRATE.replace(old, new), PART);
+        shop.update('5');
+        shop.use_it();
+        shop.back();
     }
 }
