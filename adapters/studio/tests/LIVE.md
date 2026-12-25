@@ -230,9 +230,9 @@ a second run of `live_import` on the same copy fails, because the first left a m
 5. Run the last command of step 3 again with `"@maps.json"`. Move `Sitting maps` aside to look at it in
    Edit, and press Undo until it is back at 0, 0, 0. Then press Undo once more (Cmd+Z or Ctrl+Z). All
    of it must go, and `Sitting color` must stay.
-6. Save the copy (File > Save), close it and open it again. This is the one time you save it, and it is
-   your own copy. If you set `BETTERSTUDIO_LIVE_STUDIO_ID`, clear it: the ID is probably new. Then run,
-   from the repo root:
+6. Save the copy (File > Save to File, **not "Save to Roblox"** beside it), close it and open it again.
+   This is the one time you save it, and it is your own copy. If you set `BETTERSTUDIO_LIVE_STUDIO_ID`,
+   clear it: the ID is probably new. Then run, from the repo root:
 
    ```sh
    cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --exact --nocapture import::live_import_reopened
@@ -294,9 +294,10 @@ Install this version first, from the repo root, or an older one answers:
 8. Look at the import window without importing. Run `approve-upload` again. Its NOTE must say that the file
    **may** have been imported, and the list above the question must name the steps of A4 first, with a model
    that had the name (A6) and wasn't recognized as the whole file. It must not say that it was imported.
-   Type the number, and run the tool for the steps. Do them up to the one before "press Import", and **don't
-   press Import**, nor "Start Import" in the panel "Import Queue". Compare each step and setting with what
-   Studio shows. Write down every name that is different, and every setting that isn't in the list.
+   Type the number, and run the tool for the steps. A person does them, alone, with the path from their
+   own terminal. Write down each place where they stop or ask. Do them up to the one before "press
+   Import", and **don't press Import**, nor "Start Import" in the panel "Import Queue". Compare each step and
+   setting with what Studio shows. Write down every name that is different, and every setting that isn't in the list.
    [`import-window.md`](../../../docs/survey/2E-local-build/import-window.md) says what a Mac showed on
    2026-12-23. Write down too whether the name can be replaced by hand: on the Mac, a program sent the keys.
    On Windows, also write down whether "File Path" in the panel can be read while the window is open.
@@ -313,6 +314,8 @@ Install this version first, from the repo root, or an older one answers:
     A4 and A8.
 
 ### Part B: the real import
+
+**Done on Rik's Mac on 2026-12-24. Don't do it there again:** it would be a second upload.
 
 Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a small crate of
 4,128 bytes that shows nothing of a game: 3 meshes and 1 picture.
@@ -332,8 +335,11 @@ Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a
    `done: true`, without a warning about Anchored. If it doesn't, don't import again: keep the answer, and
    write down the model's name. Write down the address in `MeshContent` of one of its parts too,
    and whether the file is still in the panel "Import Queue". Don't press "Start Import" there.
-4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it
-   again: is it still whole?
+   Studio's log is no proof of how often something was uploaded: on the Mac it had no line about it.
+   An error about the picture in Studio's Output is no reason to import again: see
+   [`import-window.md`](../../../docs/survey/2E-local-build/import-window.md).
+4. Look at the model. Is it right, and does it have its picture? Save the place (File > Save to File, **not
+   "Save to Roblox"**), close it and open it again: is it still whole?
 
 Send back the answers of A6, A9, A10 and B3, what A8 and the look at "MCP Permissions" found, and yes or no for
 B4.
