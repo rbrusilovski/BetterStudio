@@ -84,6 +84,14 @@ fn cut(files: &mut Files, keep: impl Fn(usize) -> usize) {
     }
 }
 
+/// Changes each line of the engine reference.
+fn each_line(files: &mut Files, change: impl Fn(&str) -> String) {
+    let of_engine = |path: &String| path.starts_with(ENGINE) && path.ends_with(".yaml");
+    for (_, text) in files.iter_mut().filter(|(path, _)| of_engine(path)) {
+        *text = text.lines().map(|line| change(line) + "\n").collect();
+    }
+}
+
 fn practice() -> Vec<(String, Vec<String>)> {
     let all = include_str!("practice-questions.json");
     let all: serde_json::Value = serde_json::from_str(all).unwrap();
@@ -97,7 +105,7 @@ fn practice() -> Vec<(String, Vec<String>)> {
 #[ignore = "downloads the real sources"]
 fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
     type Change = fn(&mut Files);
-    let cases: [(&str, Option<&str>, Change); 12] = [
+    let cases: [(&str, Option<&str>, Change); 17] = [
         ("enums gone", Some("names are gone"), |files| {
             delete(files, |path, at| {
                 path.starts_with(&format!("{ENGINE}enums/")) && at % 10 == 0
@@ -142,6 +150,44 @@ fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
             Some("no longer come up"),
             |files| {
                 files.remove("content/en-us/studio/mcp.md").unwrap();
+            },
+        ),
+        // From here every name and page is still there, and only exact lookups change.
+        ("a renamed field", Some("exact lookups"), |files| {
+            each_line(files, |line| line.replace("inherits:", "superclasses:"));
+        }),
+        ("nothing has a type", Some("exact lookups"), |files| {
+            each_line(files, |line| match line.split_once(" type: ") {
+                Some((before, _)) => format!("{before} type: ''"),
+                None => line.into(),
+            });
+        }),
+        (
+            "everything is open to all",
+            Some("exact lookups"),
+            |files| {
+                each_line(files, |line| match line.split_once(": ") {
+                    Some((before, level)) if level.ends_with("Security") => {
+                        format!("{before}: None")
+                    }
+                    _ => line.into(),
+                });
+            },
+        ),
+        ("everything is deprecated", Some("exact lookups"), |files| {
+            each_line(files, |line| line.replace("tags: []", "tags: [Deprecated]"));
+        }),
+        (
+            "one class in ten inherits nothing",
+            Some("exact lookups"),
+            |files| {
+                let classes = format!("{ENGINE}classes/");
+                let classes = files
+                    .iter_mut()
+                    .filter(|(path, _)| path.starts_with(&classes));
+                for (_, text) in classes.step_by(10) {
+                    *text = text.replace("\ninherits:\n", "\ninherits: []\nformer:\n");
+                }
             },
         ),
         ("nothing but new days", None, |files| {
@@ -213,13 +259,14 @@ fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
         let judged = judge(&old, &new, &changes, &RightLosses::default()).unwrap();
         drop((old, new));
         println!(
-            "{what}: {} right pages, {} rightly nothing, {} of ours, {} names and {} pages gone: \
-             {:?}",
+            "{what}: {} right pages, {} rightly nothing, {} of ours, {} names and {} pages gone, {} \
+             exact ones worse: {:?}",
             judged.right_page.after,
             judged.right_nothing.after,
             judged.ours.after,
             judged.names_lost.len(),
             judged.pages_lost.len(),
+            judged.exact_lost.len(),
             judged.reasons()
         );
         let used = use_update(&place, &pinned, &mut || {});

@@ -388,7 +388,7 @@ pub struct KnowledgeChanges {
     /// Whether the engine data wasn't compared, because only one of the two has it. Then a
     /// name counts as deprecated only when its text says so.
     pub engine_data_not_compared: bool,
-    /// Whether the update makes answers worse. Then `knowledge use` refuses it.
+    /// Whether the update makes answers worse by the fixed rule. Then `knowledge use` refuses it.
     pub answers: KnowledgeAnswers,
 }
 
@@ -396,7 +396,8 @@ pub struct KnowledgeChanges {
 /// both on this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KnowledgeAnswers {
-    /// Whether they are worse, by a rule that nothing on the command line changes.
+    /// Whether they are worse by a fixed rule, which nothing on the command line changes. The rule
+    /// can't see everything: `false` is no promise that no answer gets worse.
     pub worse: bool,
     /// Why, one sentence for each part of the rule that the update breaks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -420,6 +421,11 @@ pub struct KnowledgeAnswers {
     pub pages_lost: KnowledgeList,
     /// How many pages the snapshot in use has.
     pub pages: usize,
+    /// Of a fixed set of exact names and of uses in right scripts: those that are found, or not
+    /// called wrong or outdated.
+    pub exact: KnowledgeCount,
+    /// Those that got worse, each with how.
+    pub exact_lost: KnowledgeList,
 }
 
 /// How many are right before an update and after it.

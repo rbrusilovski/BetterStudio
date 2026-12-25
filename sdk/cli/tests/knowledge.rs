@@ -253,7 +253,7 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
         "Example/docs: from 111111111111 (2026-01-02) to 333333333333 (2026-02-03)",
         "Names: 2 added, 0 gone, 0 newly deprecated, 0 otherwise changed",
         "Pages: 0 added, 0 gone, 1 changed",
-        "Whether it makes answers worse: no",
+        "Not worse by the rule, which can't see everything",
         "  | docs:content/en-us/whirring.md",
         "  | Odd.An update is in use now",
         "betterstudio knowledge use",
@@ -322,7 +322,7 @@ fn an_update_that_makes_answers_worse_is_never_offered() {
     let output = setup.command(&["changes"]).output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
     for said in [
-        "It makes answers WORSE, so it can't be used:",
+        "It makes answers WORSE by the rule, so it can't be used:",
         "    - 1 of 3 pages are gone",
         "Practice questions with the right page: 0 of 94, before 1",
         &format!("      Lost: {question}"),

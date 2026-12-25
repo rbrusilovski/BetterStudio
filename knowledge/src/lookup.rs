@@ -36,6 +36,7 @@ use crate::store::{
     FETCH_AGAIN, MISSING_WITHOUT_ENGINE_DATA, Snapshot, Standing, StoredRecord, damaged,
 };
 use facts::Facts;
+pub(crate) use facts::Stated;
 use names::{At, Names, Resolved};
 
 /// The most an answer costs an agent, counted as decision 0019 rule 8 counts (check 12).
@@ -979,6 +980,16 @@ impl Reference {
             name,
         };
         Ok((named, shown, source))
+    }
+
+    /// What the reference states of a name, to compare with another copy: whether it is there, what
+    /// it is, and for each of those what is said of it.
+    pub(crate) fn stated(&self, name: &str) -> Result<(Status, Vec<String>, Vec<Stated>)> {
+        let resolved = self.names.resolve(name);
+        let hits = resolved.hits.iter();
+        let labels = hits.clone().map(|hit| self.names.label(hit.at)).collect();
+        let stated = hits.map(|hit| Ok(facts::read(&self.snapshot, &self.names, hit)?.stated));
+        Ok((resolved.status, labels, stated.collect::<Result<_>>()?))
     }
 
     /// Whether everything with exactly this name is deprecated.

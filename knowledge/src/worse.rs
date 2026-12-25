@@ -10,6 +10,9 @@
 //! - more than [`MOST_GONE`] percent of the names, or of the pages, are gone. A page that lost more
 //!   than half of its text counts as gone: its path and title are still found, and the questions
 //!   look at nothing else
+//! - more than [`MOST_EXACT`] of a fixed set of exact lookups and uses in right scripts get worse: a
+//!   name isn't found any more, also where a class inherits it, nothing says its type, tags or
+//!   security any more, or the script check calls a right use wrong or outdated
 //!
 //! What a source was right to remove doesn't count once a person has written it beside the pins, in
 //! `sources.json`.
@@ -23,6 +26,7 @@ use serde::Deserialize;
 
 use crate::compare::Changes;
 use crate::error::Result;
+use crate::exact::Exact;
 use crate::lookup::Reference;
 use crate::search::{Findings, Fits, Question};
 use crate::sources::RightLosses;
@@ -32,7 +36,9 @@ use crate::store::Snapshot;
 pub const MOST_QUESTIONS: usize = 2;
 /// How many of a hundred names, or pages, may be gone.
 pub const MOST_GONE: usize = 2;
-/// How many names or pages a refusal names. `betterstudio knowledge changes --all` has all of them.
+/// How many exact lookups and uses in scripts may get worse.
+pub const MOST_EXACT: usize = 2;
+/// How many names, pages or exact lookups a refusal names. `betterstudio knowledge changes --all` has all of them.
 const MOST_NAMED: usize = 10;
 
 /// The practice questions of the search. Never the scored ones: those aren't in the repository.
@@ -93,6 +99,11 @@ pub struct Judged {
     pub pages: usize,
     /// Those that are gone or lost more than half of their text, without the ones that are right to.
     pub pages_lost: Vec<String>,
+    /// Exact names that are found and uses in our scripts that are right, without those that are
+    /// right to be lost.
+    pub exact: Count,
+    /// Each of those that got worse, with how.
+    pub exact_lost: Vec<String>,
 }
 
 /// Judges `new` by `old`, the copy in use. Both must have been checked for damage, and `changes` is
@@ -115,6 +126,13 @@ pub fn judge(
         (old.join().expect("it doesn't panic"), new)
     });
     let (old, new) = (old?, new?);
+    let exact_lost = (old.exact).worse_in(&new.exact, |of| right.names.contains(of));
+    let exact = Count {
+        before: old.exact.right(),
+        // The update can know a use that the copy in use took for none of Roblox's, and call it wrong.
+        after: old.exact.right().saturating_sub(exact_lost.len()),
+        of: old.exact.asked(),
+    };
     let mut judged = Judged {
         names: changes.names,
         names_lost: without(&changes.names_gone, |name| right.names.contains(name)),
@@ -123,6 +141,8 @@ pub fn judge(
             &[&*changes.pages_gone, &changes.pages_cut].concat(),
             |page| right.pages.contains(page),
         ),
+        exact,
+        exact_lost,
         ..Judged::default()
     };
     let both = old.questions.into_iter().zip(new.questions);
@@ -152,6 +172,7 @@ struct Answers {
     questions: Vec<bool>,
     /// Whether each of our findings and disagreements comes up, by what it is about.
     ours: Vec<(String, bool)>,
+    exact: Exact,
 }
 
 impl Answers {
@@ -163,6 +184,7 @@ impl Answers {
         Ok(Self {
             questions: right.collect::<Result<_>>()?,
             ours: reference.brought_up(findings)?,
+            exact: Exact::of(&reference)?,
         })
     }
 }
@@ -200,12 +222,13 @@ impl Judged {
     }
 
     /// The same in one sentence, with what was lost: every question, finding and disagreement, and
-    /// some of the names and pages. `None` when it isn't worse.
+    /// some of the names, pages and exact lookups. `None` when it isn't worse.
     pub fn refusal(&self) -> Option<String> {
         let with_lost = |(says, lost): (String, Lost<'_>)| {
             let (lost, most): (Vec<String>, usize) = match lost {
                 // Those are few.
                 Lost::Ours(lost) => (lost.to_vec(), lost.len()),
+                Lost::Exact(lost) => (lost.to_vec(), MOST_NAMED),
                 Lost::Theirs(lost) => (lost.iter().map(|of| plain(of)).collect(), MOST_NAMED),
             };
             let named: Vec<String> = lost.iter().take(most).map(|of| format!("`{of}`")).collect();
@@ -263,6 +286,13 @@ impl Judged {
             );
             broken.push((says, Lost::Theirs(&self.pages_lost)));
         }
+        if self.exact_lost.len() > MOST_EXACT {
+            let says = format!(
+                "{} exact lookups and uses in right scripts get worse, and at most {MOST_EXACT} may",
+                self.exact_lost.len()
+            );
+            broken.push((says, Lost::Exact(&self.exact_lost)));
+        }
         broken
     }
 }
@@ -270,6 +300,8 @@ impl Judged {
 /// What an update lost, by whose words it is in.
 enum Lost<'a> {
     Ours(&'a [String]),
+    /// In our words too, but they can be many.
+    Exact(&'a [String]),
     /// Names with their kinds, or ids of pages: other people's text.
     Theirs(&'a [String]),
 }
@@ -324,7 +356,7 @@ mod tests {
         fn lost(many: usize) -> Vec<String> {
             (0..many).map(|n| format!("lost {n}")).collect()
         }
-        let cases: [(&str, Option<&str>, Lose); 12] = [
+        let cases: [(&str, Option<&str>, Lose); 14] = [
             ("nothing", None, |_| {}),
             ("two pages", None, |of| of.right_page.after = 48),
             ("three pages", Some("3 practice"), |of| {
@@ -355,6 +387,10 @@ mod tests {
             ("three pages gone", Some("3 of 100 pages"), |of| {
                 of.pages_lost = lost(3);
             }),
+            ("two lookups", None, |of| of.exact_lost = lost(2)),
+            ("three lookups", Some("3 exact lookups"), |of| {
+                of.exact_lost = lost(3);
+            }),
         ];
         for (what, expected, lose) in cases {
             let mut judged = same();
@@ -377,6 +413,7 @@ mod tests {
             ours_lost: lost("ours"),
             names_lost: lost("name"),
             pages_lost: lost("page"),
+            exact_lost: lost("exact"),
             right_page: Count {
                 before: 12,
                 after: 0,
@@ -384,9 +421,15 @@ mod tests {
             },
             ..same()
         };
-        assert_eq!(judged.reasons().len(), 4);
+        assert_eq!(judged.reasons().len(), 5);
         let refusal = judged.refusal().unwrap();
-        for named in ["`question11`", "`ours11`", "`name9` and 2 more", "`page9`"] {
+        for named in [
+            "`question11`",
+            "`ours11`",
+            "`name9` and 2 more",
+            "`page9`",
+            "`exact9` and 2 more",
+        ] {
             assert!(refusal.contains(named), "{named}: {refusal}");
         }
         assert!(!refusal.contains("`name10`"), "{refusal}");

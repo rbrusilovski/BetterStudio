@@ -19,6 +19,40 @@ pub(super) struct Facts {
     pub members: Vec<Member>,
     /// The classes that inherit from this one.
     pub children: Vec<String>,
+    pub stated: Stated,
+}
+
+/// The facts of one entry that an answer or a script's check rests on, each by its name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Stated {
+    /// Every value of each. A blank one is given, but doesn't say anything.
+    facts: Vec<(&'static str, Vec<String>)>,
+    tags: Vec<String>,
+}
+
+/// How the reference writes that something needs no security.
+const NO_SECURITY: &str = "None";
+
+impl Stated {
+    /// Which of the facts are here and gone in `new`. One that says something else there isn't gone.
+    pub fn gone_in(&self, new: &Self) -> Vec<&'static str> {
+        let blank = |values: &[String]| values.iter().filter(|v| v.trim().is_empty()).count();
+        let mut gone = Vec::new();
+        for ((name, old), (_, new)) in self.facts.iter().zip(&new.facts) {
+            let opened = |(old, new): (&String, &String)| old != NO_SECURITY && new == NO_SECURITY;
+            // A parameter less is another signature. None at all means that nothing says them.
+            if (new.is_empty() && !old.is_empty())
+                || blank(new) > blank(old)
+                || old.iter().zip(new).any(opened)
+            {
+                gone.push(*name);
+            }
+        }
+        if self.tags.iter().any(|tag| !new.tags.contains(tag)) {
+            gone.push("tags");
+        }
+        gone
+    }
 }
 
 impl Facts {
@@ -314,6 +348,45 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
         .map(|at| names.get(*at).name.clone())
         .collect();
 
+    let types = |of: &mut dyn Iterator<Item = &Option<String>>| -> Vec<String> {
+        of.map(|of_type| of_type.clone().unwrap_or_default())
+            .collect()
+    };
+    let stated = Stated {
+        facts: vec![
+            ("type", of_type.iter().cloned().collect()),
+            ("value", value.iter().cloned().collect()),
+            ("operands", operator.iter().flatten().cloned().collect()),
+            (
+                "parameters' types",
+                types(&mut parameters.iter().map(|p| &p.of_type)),
+            ),
+            (
+                "returned types",
+                types(&mut returns.iter().map(|r| &r.of_type)),
+            ),
+            ("superclasses", inherits.clone()),
+            (
+                "security",
+                match &security {
+                    Some(Security::Both(both)) => vec![both.clone(); 2],
+                    Some(Security::Split(split)) => vec![split.read.clone(), split.write.clone()],
+                    None => Vec::new(),
+                },
+            ),
+            (
+                "capabilities",
+                match &capabilities {
+                    // It says that none is needed.
+                    Some(list) if list.is_empty() => vec![NO_SECURITY.into()],
+                    list => list.clone().unwrap_or_default(),
+                },
+            ),
+            ("thread safety", thread_safety.iter().cloned().collect()),
+        ],
+        tags: tags.clone().unwrap_or_default(),
+    };
+
     // Whatever is left, also what a later reference adds.
     fields.retain(|_, value| match value {
         Value::Null => false,
@@ -363,6 +436,7 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
         text: some(&row.description).unwrap_or_default(),
         members: members(snapshot, names, hit.at)?,
         children,
+        stated,
     })
 }
 

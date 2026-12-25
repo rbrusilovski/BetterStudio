@@ -14,7 +14,7 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 |---|---|
 | `betterstudio knowledge fetch` | Checks the licenses, downloads the pinned commits (about 10 MB) and builds the snapshot (about 35 MB). The first one is in use at once. A later one waits |
 | `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, any damage, and the copies that aren't in use |
-| `betterstudio knowledge changes` | Counts what the update that waits changes, and says whether it makes answers worse. `--all` names every API name and page |
+| `betterstudio knowledge changes` | Counts what the update that waits changes, and says whether it makes answers worse by the rule. `--all` names every API name and page |
 | `betterstudio knowledge use` | Answers come from the update from now on. The copy from before is kept. An update that [makes answers worse](#when-an-update-is-worse) is refused |
 | `betterstudio knowledge discard` | Deletes the update that waits |
 | `betterstudio knowledge back` | Returns to the copy from before the last update |
@@ -275,10 +275,11 @@ If a `fetch` stops for any reason, the copy in use and the one from before stay 
 - More than 2 of the 124 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
 - One of our findings or listed disagreements no longer comes up when somebody asks about it in its own words. A disagreement comes up only when no side of it is missing.
 - More than 2% of the names, or of the pages, are gone. A page that lost more than half of its text counts as gone, because its path and title are still found, and the questions look at nothing else.
+- More than 2 of 414 exact things get worse: 164 well-known names that are looked up, and 250 uses in three right scripts that are [checked](#checking-a-script) ([`src/exact.rs`](src/exact.rs)). A lookup is worse when the name isn't found there any more, also where a class only inherits it, or when nothing says its type, value, tags, superclasses, security, capabilities or thread safety any more. A use is worse when it is now called a mistake or outdated. Something that says something else isn't worse.
 
-The refusal names each question, finding and disagreement that was lost, and ten of the names and of the pages. In those ten, a `?` stands for any letter that isn't usual in a name or path, so that none can pass for a sentence of BetterStudio's. `changes --all` names all of them. **No option overrides it.**
+The refusal names each question, finding and disagreement that was lost, and ten of the names, of the pages and of the exact things. In the names and pages, a `?` stands for any letter that isn't usual in a name or path, so that none can pass for a sentence of BetterStudio's. `changes --all` names all of them. **No option overrides it.** `changes` says "by the rule", because the rule can't see everything (below).
 
-- **What a source was right to remove,** or to cut by more than half, goes in `right_losses` in [`sources.json`](sources.json), one exact name or page at a time, as `changes --all` writes it, in the pull request that moves the pins. It stays there when they move on, because another computer may come from an older copy. A question whose page is rightly gone is changed in the practice questions, and a disagreement in `findings.json`.
+- **What a source was right to remove,** or to cut by more than half, goes in `right_losses` in [`sources.json`](sources.json), one exact name or page at a time, as `changes --all` writes it, in the pull request that moves the pins. An exact thing goes in `names` too: the name as `changes --all` writes it, or what the refusal has before the colon. It stays there when they move on, because another computer may come from an older copy. A question whose page is rightly gone is changed in the practice questions, and a disagreement in `findings.json`.
 - **The copy that passed counts as checked.** `current.json` has the content id that passed, beside the copy it belongs to, so it goes with that copy when you go back, and no other content can have it. A mark in the copy's own `manifest.json` does nothing. Whoever can write in the knowledge folder is trusted: they could also write that mark, or change the copy in use.
 - **When the copy in use is damaged, the one from before it is compared.** Only when no copy on the computer can answer is an update used without a comparison, and `use` says so. A `fetch` is used at once in place of a copy that can't answer, whatever else is there: it is exactly what this BetterStudio pins, and the pull request that moved the pins compared that.
 - **Going back is never refused for this.** When a newer update waits, it is compared with the copy you go back to, which takes the same few seconds. If it is worse, or can't be compared, it is deleted, and the copy you leave waits instead.
@@ -296,10 +297,31 @@ The refusal names each question, finding and disagreement that was lost, and ten
   | Its last 20% cut off | 2 | 0 | **allowed** |
   | Each digit changed to another | 0 | 0 | **allowed** |
   | All texts of the reference emptied, guides left alone | 4 | 0 | refused |
+  | Its longer texts emptied, summaries left | 2 | 0 | **allowed** |
+  | All code taken out | 1 | 14 | **allowed** |
+  | The same title everywhere | 1 | 0 | **allowed** |
+  | Its lines in reverse order | 1 | 0 | **allowed** |
+  | "can" and "must" turned into their opposites | 0 | 0 | **allowed** |
+  | Every second page of the Luau docs gone | 0 | 13 | **allowed** |
+
+  What was changed in the engine reference shows in the exact things:
+
+  | The engine reference | Exact things worse | Names gone | Result |
+  |---|---|---|---|
+  | The field `inherits` renamed, emptied or taken out | 111 | 0 | refused |
+  | Every type taken out | 142 | 0 | refused |
+  | Everything tagged deprecated | 201 | 0 | refused |
+  | Everything open to all scripts | 16 | 0 | refused |
+  | The values of all enum items taken out | 8 | 0 | refused |
+  | One class in ten inherits nothing | 7 or 21, by which | 0 | refused |
+  | One class in 25 renamed | 4 | 138 | refused |
+  | Every type changed to another one | 0 | 0 | **allowed** |
+
+  Up to 2% of the names can go, so a renamed class or two in every hundred is **allowed** when hardly any of the 414 is among them. The one in 25 was refused only because it hit a few.
 
   The number of questions is a difference, so pages that are added can make up for some that are lost. `changes` counts every one of those pages as changed, so look at that number too.
 
-  Two more get through. A page whose text is replaced by filler of the same length isn't cut, so only the questions notice it, and they ask for few of the pages. And each update is compared only with the copy in use, so small losses can add up over several updates: a page can lose half of its text each time.
+  Two more get through. A page whose text is replaced by filler of the same length isn't cut, so only the questions notice it, and they ask for few of the pages. And each update is compared only with the copy in use, so small losses can add up over several updates: a page can lose half of its text each time. New pages are never a loss, so 400 pages of spam were allowed too.
 - **It can't see a right fact that became a wrong one.** `changes` counts the names and pages that changed, and a person looks. Our findings come with BetterStudio and are asked for by their own titles, so they nearly always come up: mostly it is a disagreement that loses a side.
 - **A BetterStudio from between pull requests 112 and 117** doesn't know what `current.json` says after this one's `use`. It calls the file damaged, and its `use`, `back` and `discard` refuse until its next `fetch`. Lookups still work. An older one ignores it.
 - **A raised `REVISION` or `FORMAT`** can give the same thing another id or kind. Before raising one, try an update from a copy that the older BetterStudio made.
@@ -323,17 +345,19 @@ Community pages (rows 11 to 13) get two more things. A passage that cites a sour
 
 ## Changing the pinned commits
 
+**Move them about once a month.** Roblox really removes things, and what is gone adds up: of the year up to 2026-12-22, 43 of 45 weekly steps passed the 2% and so did 9 of 11 of about a month, but no step of three and a half months or more did. One week alone took 288 names away, and one 41 pages. Then each loss needs a look, and an entry in `right_losses`.
+
 [`sources.json`](sources.json) has the commits, the folders taken, a hash of the files taken, and the fingerprints and sentences of each license. `src/sources.rs` tests that the folders are the ones 0016 names. A fetch compares the licenses both at the pinned commit and as they are today. If either differs or is gone, or the pinned commit is, it stops until a person has looked. Any changed license needs a new look at 0016, not only a new fingerprint.
 
 To move to newer commits:
 
 1. Take the new commit from the history of the branch in `branch`, at `https://github.com/<name>/commits/<branch>`.
 2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
-3. Change `commit` and `commit_date`, then run a fetch, look at `betterstudio knowledge changes --all`, and run `betterstudio knowledge use`. If it is refused as [worse](#when-an-update-is-worse), look at each loss. Write down the ones that are right, and don't move the pins for the others.
-4. Put the new content ids in `EXPECTED` in [`src/store.rs`](src/store.rs): the one `knowledge status` shows, and the one it shows after `remove-engine-data` on a copy. Until then, lookups refuse the new snapshot. The same goes for a raised `REVISION`.
-5. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them. The tests on the real snapshot say when an item's name of today is gone.
-
-The fetch stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
+3. Change `commit` and `commit_date`, and run a fetch. It stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
+4. Run it again. With a good copy in use it stops once more, because the new content isn't what this BetterStudio expects, and it names the new content id. Put that in the first place of `EXPECTED` in [`src/store.rs`](src/store.rs). The same goes for a raised `REVISION`.
+5. Run it a third time. Now the update waits: look at `betterstudio knowledge changes --all`, and run `betterstudio knowledge use`. If it is refused as [worse](#when-an-update-is-worse), look at each loss. Write down the ones that are right, and don't move the pins for the others.
+6. Copy the knowledge folder. With `BETTERSTUDIO_KNOWLEDGE_DIR` set to the copy, run `betterstudio knowledge remove-engine-data` and `betterstudio knowledge status`. Put the content id it shows in the second place of `EXPECTED`. Without it, a computer without engine data is refused.
+7. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them. The tests on the real snapshot say when an item's name of today is gone, or one of the exact names of [`src/exact.rs`](src/exact.rs).
 
 ## Tests
 
@@ -353,7 +377,7 @@ BETTERSTUDIO_TRIAL_DOCS="<commit>@<date> pinned <commit>@<date>" cargo test -p b
 
 Only name commits that you found to be on the official branch, as in step 2 above.
 
-Another one changes the pinned docs in twelve ways, eight of them bad, and checks that only those are refused:
+Another one changes the pinned docs in 17 ways, 13 of them bad, and checks that only those are refused:
 
 ```sh
 cargo test -p betterstudio-knowledge --test real_worse --release --locked -- --ignored --nocapture

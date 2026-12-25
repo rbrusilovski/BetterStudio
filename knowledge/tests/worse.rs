@@ -689,3 +689,177 @@ fn a_page_is_cut_when_it_lost_more_than_half_of_its_letters() {
         assert_eq!(changes.pages_cut.contains(&id), *is_cut, "{what}");
     }
 }
+
+/// Two made-up classes, one with everything and one that only inherits it. The second has a name that
+/// the comparison looks up, and so do the members. What is said of them is invented.
+const CRATE: &str = "\
+name: Crate
+type: class
+summary: ''
+inherits: []
+tags: []
+properties:
+  - name: Crate.Position
+    summary: ''
+    type: Spot
+    tags: [Heavy]
+    security: {read: None, write: WorkshopSecurity}
+    capabilities: [Crane]
+    thread_safety: ReadSafe
+  - name: Crate.Anchored
+    summary: ''
+    type: Rope
+    tags: [Heavy]
+    security: {read: None, write: WorkshopSecurity}
+    capabilities: [Crane]
+    thread_safety: ReadSafe
+  - name: Crate.Name
+    summary: ''
+    type: Label
+    tags: [Heavy]
+    security: {read: None, write: WorkshopSecurity}
+    capabilities: [Crane]
+    thread_safety: ReadSafe
+  - name: Crate.Size
+    summary: ''
+    type: Spot
+    tags: [Light]
+    security: {read: None, write: None}
+    capabilities: []
+    thread_safety: ReadSafe
+";
+const PART: &str = "name: Part\ntype: class\nsummary: ''\ninherits: [Crate]\ntags: []\n";
+
+fn with_crate(crate_: &str, part: &str) -> Shop {
+    let mut shop = Shop::new();
+    put_crate(&mut shop, CRATE, PART);
+    shop.update('4');
+    // It has only a few of the names in our scripts, so it calls most of their uses wrong.
+    shop.use_whatever_it_is();
+    put_crate(&mut shop, crate_, part);
+    shop.update('5');
+    shop
+}
+
+fn put_crate(shop: &mut Shop, crate_: &str, part: &str) {
+    // With what makes objects, a script's own objects have a class.
+    let new = "name: Instance\ntype: datatype\nconstructors:\n  - name: Instance.new\n    parameters: []\n";
+    for (of, text) in [
+        ("classes/Crate", crate_),
+        ("classes/Part", part),
+        (
+            "classes/Instance",
+            "name: Instance\ntype: class\ninherits: []\n",
+        ),
+        ("datatypes/Instance", new),
+    ] {
+        let path = format!("{ENGINE}/{of}.yaml");
+        shop.world.put("creator-docs", &path, text);
+    }
+}
+
+/// Every name is still there, so nothing else notices it.
+#[test]
+fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
+    let cases: [(&str, String, String, &str); 9] = [
+        (
+            "a renamed field",
+            CRATE.into(),
+            PART.replace("inherits:", "parents:"),
+            "`Part.Position: not found there any more`",
+        ),
+        (
+            "a superclass that isn't there",
+            CRATE.into(),
+            PART.replace("[Crate]", "[Box]"),
+            "`Part.Position: not found there any more`",
+        ),
+        (
+            "no types",
+            CRATE
+                .replace("type: Spot", "type: ''")
+                .replace("type: Rope", "type: ''")
+                .replace("type: Label", "type: ''"),
+            PART.into(),
+            "`Part.Position: no longer says its type`",
+        ),
+        (
+            "tags in another field",
+            CRATE.replace("    tags:", "    marks:"),
+            PART.into(),
+            "`Part.Name: no longer says its tags`",
+        ),
+        (
+            "one tag less",
+            CRATE.replace("[Heavy]", "[Other]"),
+            PART.into(),
+            "`Part.Anchored: no longer says its tags`",
+        ),
+        (
+            "open to all",
+            CRATE.replace("WorkshopSecurity", "None"),
+            PART.into(),
+            "`Part.Position: no longer says its security`",
+        ),
+        (
+            "no security at all",
+            CRATE.replace("    security:", "    lock:"),
+            PART.into(),
+            "`Part.Position: no longer says its security`",
+        ),
+        (
+            "no capabilities",
+            CRATE.replace("[Crane]", "[]"),
+            PART.into(),
+            "`Part.Position: no longer says its capabilities`",
+        ),
+        (
+            "everything outdated",
+            CRATE
+                .replace("tags: [Light]", "tags: [Light, Deprecated]")
+                .replace("tags: [Heavy]", "tags: [Heavy, Deprecated]"),
+            PART.into(),
+            "a right use is called wrong or outdated (server script, line ",
+        ),
+    ];
+    for (what, crate_, part, says) in cases {
+        let shop = with_crate(&crate_, &part);
+        let refusal = shop.refusal();
+        assert!(
+            refusal.contains(" exact lookups and uses in right scripts get worse"),
+            "{what}: {refusal}"
+        );
+        assert!(refusal.contains(says), "{what}: {refusal}");
+        assert!(!refusal.contains("are gone"), "{what}: {refusal}");
+    }
+}
+
+#[test]
+fn lookups_that_say_something_else_or_are_two_or_are_allowed_stop_nothing() {
+    let other = CRATE.replace("Spot", "Place").replace("Rope", "Chain");
+    let other = other
+        .replace("Workshop", "Factory")
+        .replace("ReadSafe", "Unsafe");
+    let two = CRATE
+        .replace("type: Rope", "type: ''")
+        .replace("type: Label", "type: ''");
+    let more = CRATE.replace("[Light]", "[Light, Shy]");
+    for (what, crate_) in [("other", other), ("two", two), ("more", more)] {
+        let shop = with_crate(&crate_, PART);
+        assert!(shop.use_it().compared, "{what}");
+        assert!(shop.is_checked(), "{what}");
+    }
+
+    let mut shop = with_crate(&CRATE.replace("WorkshopSecurity", "None"), PART);
+    assert!(shop.refusal().contains("3 exact lookups"));
+    let right = &mut shop.world.sources.right_losses.names;
+    right.insert("Position".into());
+    assert!(shop.refusal().contains("3 exact lookups"));
+    // As `changes --all` writes the name, or as the refusal does.
+    for allowed in ["Crate.Position (property)", "Part.Anchored"] {
+        let mut shop = with_crate(&CRATE.replace("WorkshopSecurity", "None"), PART);
+        let right = &mut shop.world.sources.right_losses.names;
+        right.insert(allowed.into());
+        shop.use_it();
+    }
+}

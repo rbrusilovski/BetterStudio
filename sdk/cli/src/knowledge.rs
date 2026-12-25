@@ -204,7 +204,7 @@ fn what_to_do(place: &Place, which: Spare, copy: &Snapshot) -> Known<String> {
 const WAITS: &str = "\
 An update waits, and no answer comes from it yet.
   betterstudio knowledge changes --all  shows every name and page it changes
-  betterstudio knowledge use            uses it, unless it makes answers worse
+  betterstudio knowledge use            uses it, unless it is worse by the rule
   betterstudio knowledge discard        deletes it";
 const WORSE: &str = "\
 The update that waits makes answers worse, so `betterstudio knowledge use` refuses it, and no option \
@@ -245,14 +245,23 @@ impl Shown {
         };
         comparing();
         let done = self.add_changes(&in_use, &waiting, all);
-        // Nothing holds the copies still meanwhile. Whatever came out, it is about an update that no
-        // longer waits when another command took it.
+        // Nothing holds the copies still meanwhile. Whatever came out, it is about copies that are no
+        // longer what they were when another command switched them or took one away.
         match self.place.open_spare(Spare::Waiting) {
-            Ok(Some(now)) if now.manifest() == waiting.manifest() => done,
+            Ok(Some(now)) if now.manifest() == waiting.manifest() => {
+                if self.place.open()?.manifest() == in_use.manifest() {
+                    return done;
+                }
+                Err(Error::new(
+                    ErrorKind::NoOther,
+                    "another command put another copy in use meanwhile. Run `betterstudio \
+                     knowledge changes` to compare the update with that one",
+                ))
+            }
             Ok(_) => Err(Error::new(
                 ErrorKind::NoOther,
-                "the update that waited isn't there any more: another command used it, deleted it or \
-                 fetched a new one meanwhile",
+                "the update that waited isn't there any more: another command used it, deleted it, \
+                 fetched a new one or went back meanwhile",
             )),
             Err(err) => Err(cant_compare(err)),
         }
@@ -341,6 +350,8 @@ fn changes_report(changes: Changes, judged: Judged, all: bool) -> KnowledgeChang
             names: judged.names,
             pages_lost: list(judged.pages_lost),
             pages: judged.pages,
+            exact: count(judged.exact),
+            exact_lost: list(judged.exact_lost),
         },
     }
 }
@@ -434,7 +445,7 @@ fn changes_text(changes: &Changes, judged: &Judged, all: bool) -> Vec<String> {
         let pages = listed.pages.iter();
         lines.extend(pages.map(|page| format!("      Page: {}", escape_invisible(page))));
     }
-    lines.extend(answers_text(judged));
+    lines.extend(answers_text(judged, all));
     if all {
         let changed: Vec<String> = changes.names_changed.iter().map(changed_name).collect();
         for (what, names) in [
@@ -462,13 +473,18 @@ fn changes_text(changes: &Changes, judged: &Judged, all: bool) -> Vec<String> {
 
 /// Whether the update makes answers worse, and all of our own words that it loses. The names and
 /// pages are in the lists of what is gone.
-fn answers_text(judged: &Judged) -> Vec<String> {
+/// How many of the exact names and uses that got worse are shown without `--all`.
+const MOST_SHOWN: usize = 10;
+
+fn answers_text(judged: &Judged, all: bool) -> Vec<String> {
     let reasons = judged.reasons();
     let mut lines = Vec::new();
     if reasons.is_empty() {
-        lines.push("  Whether it makes answers worse: no. Both copies were asked the same.".into());
+        lines.push(
+            "  Not worse by the rule, which can't see everything: look at what changed.".into(),
+        );
     } else {
-        lines.push("  It makes answers WORSE, so it can't be used:".into());
+        lines.push("  It makes answers WORSE by the rule, so it can't be used:".into());
         lines.extend(reasons.iter().map(|reason| format!("    - {reason}")));
     }
     let counted = |what: &str, of: Count| {
@@ -492,6 +508,16 @@ fn answers_text(judged: &Judged) -> Vec<String> {
         judged.ours,
     ));
     lines.extend(judged.ours_lost.iter().map(lost));
+    lines.push(counted(
+        "Exact names found and right uses in scripts",
+        judged.exact,
+    ));
+    let shown = if all { usize::MAX } else { MOST_SHOWN };
+    lines.extend(judged.exact_lost.iter().take(shown).map(lost));
+    if judged.exact_lost.len() > shown {
+        let more = judged.exact_lost.len() - shown;
+        lines.push(format!("      and {more} more: `--all` has them"));
+    }
     lines.push(format!(
         "    Gone or cut, and not allowed by name: {} of {} names, {} of {} pages",
         judged.names_lost.len(),
@@ -627,11 +653,11 @@ pub fn back(out: Output) -> u8 {
             match done.left {
                 Left::Waits | Left::IsBefore => {
                     "The one you went back from waits: `betterstudio knowledge use` returns to it, \
-                     unless it makes answers worse, and `betterstudio knowledge discard` deletes it."
+                     unless it is worse by the rule, and `betterstudio knowledge discard` deletes it."
                 }
                 Left::WaitsInstead => {
                     "The one you went back from waits: `betterstudio knowledge use` returns to it, \
-                     unless it makes answers worse. An update that waited before couldn't be used, \
+                     unless it is worse by the rule. An update that waited before couldn't be used, \
                      so it was deleted."
                 }
                 Left::Deleted => {
@@ -1365,6 +1391,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `back` leaves a good update waiting, and the copy it was compared with isn't in use any more.
+    #[test]
+    fn a_copy_that_is_not_in_use_any_more_is_never_shown_as_compared() {
+        let (_dir, mut world, mut shown) = waits();
+        let place = shown.place.clone();
+        update::use_update(&place, &world.sources, &mut || {}).unwrap();
+        world.move_to('4', "2026-02-04T00:00:00Z");
+        world.only_fetch(&place).unwrap();
+        let mut back = || {
+            update::go_back(&place, &world.sources, &mut || {}).unwrap();
+        };
+        let err = shown.compare(&mut back, false).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NoOther, "{err}");
+        assert!(err.message.contains("put another copy in use"), "{err}");
     }
 
     #[test]

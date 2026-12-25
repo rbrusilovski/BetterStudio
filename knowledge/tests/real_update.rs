@@ -153,7 +153,8 @@ fn a_real_update_can_be_used_and_taken_back() {
             // The questions, findings and disagreements are our own words.
             println!(
                 "  right pages {:?}, rightly nothing {:?}, lost: {:?}; findings and disagreements \
-                 {:?}, lost: {:?}; {} of {} names and {} of {} pages lost; judged in {took:.1?}",
+                 {:?}, lost: {:?}; {} of {} names and {} of {} pages lost; exact {:?}, lost: {:?}; \
+                 judged in {took:.1?}",
                 judged.right_page,
                 judged.right_nothing,
                 judged.questions_lost,
@@ -163,6 +164,8 @@ fn a_real_update_can_be_used_and_taken_back() {
                 judged.names,
                 judged.pages_lost.len(),
                 judged.pages,
+                judged.exact,
+                judged.exact_lost,
             );
             assert_eq!(judged.reasons(), [""; 0], "an ordinary update is refused");
         }

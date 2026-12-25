@@ -28,6 +28,7 @@ pub mod check;
 pub mod compare;
 pub mod download;
 pub mod error;
+mod exact;
 pub mod fetch;
 pub mod import;
 pub mod leaks;

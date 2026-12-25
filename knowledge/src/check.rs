@@ -16,7 +16,7 @@ mod judge;
 mod old_names;
 mod script;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read as _;
@@ -26,7 +26,7 @@ use betterstudio_protocol::ids::escape_invisible;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::lookup::names::{At, Names};
 use crate::lookup::{Reader, Reference, Refused, SnapshotUsed, Source, cost};
 use crate::place::Place;
@@ -443,6 +443,26 @@ impl Reference {
         let script = (text, &read, kind);
         self.answer_check(script, &lines, &groups, (judged, unsure), from)
             .map_err(Refused::Snapshot)
+    }
+
+    /// The uses in a script of BetterStudio's own that are called mistakes or outdated: where each
+    /// begins, and what the script has there. Also how many uses there are.
+    pub(crate) fn wrong_uses(
+        &self,
+        script: &str,
+        kind: ScriptKind,
+    ) -> Result<(BTreeMap<usize, String>, usize)> {
+        let read = script::read(script).map_err(|err| Error::io("start reading a script", &err))?;
+        let kind = KnownKind {
+            said: Some(kind),
+            by_name: None,
+        };
+        let judged = judge::judge(&self.snapshot, &self.names, script, &read, kind)?;
+        let uses = judged.judged + judged.unsure;
+        let wrong = judged.found.into_iter();
+        let wrong = wrong.filter(|found| !found.reason.is_unsure());
+        let wrong = wrong.map(|found| (found.at, written(script, &found.written)));
+        Ok((wrong.collect(), uses))
     }
 
     /// Every finding once, the worst first.

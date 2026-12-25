@@ -74,6 +74,14 @@
       "description": "How an update's answers compare with those of the snapshot in use: the same questions, asked of\nboth on this computer.",
       "type": "object",
       "properties": {
+        "exact": {
+          "description": "Of a fixed set of exact names and of uses in right scripts: those that are found, or not\ncalled wrong or outdated.",
+          "$ref": "#/$defs/KnowledgeCount"
+        },
+        "exact_lost": {
+          "description": "Those that got worse, each with how.",
+          "$ref": "#/$defs/KnowledgeList"
+        },
         "findings": {
           "description": "BetterStudio's findings and listed disagreements that come up when asked about.",
           "$ref": "#/$defs/KnowledgeCount"
@@ -128,7 +136,7 @@
           "$ref": "#/$defs/KnowledgeCount"
         },
         "worse": {
-          "description": "Whether they are worse, by a rule that nothing on the command line changes.",
+          "description": "Whether they are worse by a fixed rule, which nothing on the command line changes. The rule\ncan't see everything: `false` is no promise that no answer gets worse.",
           "type": "boolean"
         }
       },
@@ -142,7 +150,9 @@
         "names_lost",
         "names",
         "pages_lost",
-        "pages"
+        "pages",
+        "exact",
+        "exact_lost"
       ]
     },
     "KnowledgeChanges": {
@@ -150,7 +160,7 @@
       "type": "object",
       "properties": {
         "answers": {
-          "description": "Whether the update makes answers worse. Then `knowledge use` refuses it.",
+          "description": "Whether the update makes answers worse by the fixed rule. Then `knowledge use` refuses it.",
           "$ref": "#/$defs/KnowledgeAnswers"
         },
         "disagreements": {

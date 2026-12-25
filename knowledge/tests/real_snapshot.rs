@@ -7,13 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterstudio_knowledge::archive;
 use betterstudio_knowledge::check::{Finding, KnownKind, Reason, Verdict};
+use betterstudio_knowledge::compare::compare;
 use betterstudio_knowledge::download::{Curl, Download as _};
 use betterstudio_knowledge::leaks::Index;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Query, Reader, Reference, Status};
 use betterstudio_knowledge::place::Place;
-use betterstudio_knowledge::search::{Fits, Found, Question, SearchAnswer, Side};
-use betterstudio_knowledge::sources::Sources;
+use betterstudio_knowledge::search::{Findings, Fits, Found, Question, SearchAnswer, Side};
+use betterstudio_knowledge::sources::{RightLosses, Sources};
 use betterstudio_knowledge::store::{DATABASE, EngineData, Snapshot};
+use betterstudio_knowledge::worse::judge;
 use betterstudio_skill_package::tokens;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
@@ -37,6 +39,18 @@ fn strings(db: &Connection, sql: &str) -> Vec<String> {
     let mut statement = db.prepare(sql).unwrap();
     let rows = statement.query_map([], |row| row.get(0)).unwrap();
     rows.map(Result::unwrap).collect()
+}
+
+/// What an update is asked about has to be right in today's copy, or a loss there isn't noticed.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn every_exact_name_is_found_and_no_right_use_is_called_wrong() {
+    let (_place, snapshot, _db) = snapshot();
+    let changes = compare(&snapshot, &snapshot, &Findings::ours()).unwrap();
+    let judged = judge(&snapshot, &snapshot, &changes, &RightLosses::default()).unwrap();
+    println!("{:?}", judged.exact);
+    assert_eq!(judged.exact.before, judged.exact.of);
+    assert_eq!(judged.reasons(), [""; 0]);
 }
 
 /// Checks 1 and 2.
