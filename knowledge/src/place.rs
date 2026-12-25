@@ -1,9 +1,13 @@
 //! Where the snapshot lives: one folder per computer user, outside every project and repository,
 //! and how one snapshot replaces another without a lookup ever finding half of one.
 //!
-//! `current.json` names the snapshot in use. A new one is built in a folder of its own and only
-//! then named there, in one step. Whatever isn't named there is left over and is deleted by the
-//! next fetch.
+//! `current.json` names the snapshot in use, and up to two more: the one that was in use before it,
+//! and one that a person has fetched and not used yet. A new one is built in a folder of its own and
+//! only then named there. Every change of what is what is one rename of that file, so it can't be
+//! seen half done. Whatever isn't named there is left over and is deleted by the next change.
+//!
+//! An older BetterStudio reads and writes only the name of the one in use, and its fetch deletes
+//! the other two. So a name whose folder is gone is no damage: that copy just isn't there any more.
 //!
 //! The folder can be set by hand, so it may hold other things. [`OURS`] marks one BetterStudio
 //! made. Any other folder with something in it is refused before anything in it changes, and only
@@ -15,10 +19,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::store::{DATABASE, FETCH_AGAIN, MANIFEST, NOTICES, Snapshot};
+use crate::store::{DATABASE, FETCH_AGAIN, MANIFEST, Manifest, NOTICES, Snapshot, damaged};
 
 /// Overrides the folder. It must be an absolute path.
 pub const FOLDER_ENV: &str = "BETTERSTUDIO_KNOWLEDGE_DIR";
@@ -42,10 +47,59 @@ const SNAPSHOT_FILES: [&str; 5] = [DATABASE, NOTICES, MANIFEST, CURRENT, DOWNLOA
 /// What macOS and Windows put in a folder by themselves.
 const CLUTTER: [&str; 3] = [".DS_Store", "desktop.ini", "Thumbs.db"];
 
-/// `current.json`.
+/// `current.json`. An older BetterStudio knows only `snapshot`, reads past the rest and leaves it
+/// out when it writes. The rest can't make the one in use unreadable, whatever it holds.
 #[derive(Serialize, Deserialize)]
 struct Current {
     snapshot: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    before: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    waiting: Value,
+}
+
+/// A copy that isn't in use, and what was in it when it was put aside.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Kept {
+    snapshot: String,
+    content_id: String,
+}
+
+impl Kept {
+    fn id(&self) -> Option<Uuid> {
+        self.snapshot.parse().ok()
+    }
+}
+
+/// The two copies that aren't in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spare {
+    /// The one that was in use before.
+    Before,
+    /// The one that was fetched and not used yet, or that somebody went back from.
+    Waiting,
+}
+
+/// What each copy on this computer is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Copies {
+    in_use: Option<Uuid>,
+    before: Option<Kept>,
+    waiting: Option<Kept>,
+}
+
+impl Copies {
+    fn spare(&self, which: Spare) -> Option<&Kept> {
+        match which {
+            Spare::Before => self.before.as_ref(),
+            Spare::Waiting => self.waiting.as_ref(),
+        }
+    }
+
+    fn ids(&self) -> impl Iterator<Item = Uuid> {
+        let spares = [&self.before, &self.waiting].into_iter().flatten();
+        self.in_use.into_iter().chain(spares.filter_map(Kept::id))
+    }
 }
 
 /// The snapshot folder.
@@ -158,6 +212,40 @@ impl Place {
         Err(last.expect("the loop ran"))
     }
 
+    /// Opens a copy that isn't in use and checks that it is still what it was when it was put aside.
+    /// `None` when there is none.
+    pub fn open_spare(&self, which: Spare) -> Result<Option<Snapshot>> {
+        let mut last = None;
+        for _ in 0..5 {
+            let copies = self.copies()?;
+            let Some(kept) = copies.spare(which) else {
+                return Ok(None);
+            };
+            match self.open_kept(kept) {
+                Ok(opened) => return Ok(opened),
+                // Another command changed what is what just now.
+                Err(err) if self.copies()? != copies => last = Some(err),
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last.expect("the loop ran"))
+    }
+
+    fn open_kept(&self, kept: &Kept) -> Result<Option<Snapshot>> {
+        let Some(folder) = kept.id().map(|id| self.snapshot(id)) else {
+            return Ok(None);
+        };
+        if !folder.exists() {
+            return Ok(None);
+        }
+        let snapshot = Snapshot::open(&folder)?;
+        snapshot.verify()?;
+        if snapshot.manifest().content_id != kept.content_id {
+            return Err(damaged("it isn't what it was when it was put aside"));
+        }
+        Ok(Some(snapshot))
+    }
+
     fn snapshot(&self, id: Uuid) -> PathBuf {
         self.root.join(format!("{SNAPSHOT}{id}"))
     }
@@ -224,22 +312,31 @@ impl Place {
     }
 
     fn current(&self) -> Result<Option<Uuid>> {
+        Ok(self.copies()?.in_use)
+    }
+
+    /// What `current.json` says. Nothing in use when there is no such file.
+    pub(crate) fn copies(&self) -> Result<Copies> {
         let text = match fs::read(self.root.join(CURRENT)) {
             Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Copies::default()),
             Err(err) => return Err(Error::io(format!("read {CURRENT}"), &err)),
         };
         // Only an id is ever joined to the folder, so the file can't point anywhere else.
-        let id = serde_json::from_slice::<Current>(&text)
-            .ok()
-            .and_then(|current| current.snapshot.parse::<Uuid>().ok());
-        match id {
-            Some(id) => Ok(Some(id)),
-            None => Err(Error::new(
+        let read = serde_json::from_slice::<Current>(&text).ok();
+        let named = read.and_then(|read| Some((read.snapshot.parse::<Uuid>().ok()?, read)));
+        let Some((in_use, read)) = named else {
+            return Err(Error::new(
                 ErrorKind::Damaged,
                 format!("the knowledge folder's {CURRENT} is damaged. {FETCH_AGAIN}"),
-            )),
-        }
+            ));
+        };
+        let kept = |value| serde_json::from_value::<Kept>(value).ok();
+        Ok(Copies {
+            in_use: Some(in_use),
+            before: kept(read.before),
+            waiting: kept(read.waiting),
+        })
     }
 
     /// Takes the one turn to change the folder, making it first if needed. Held until dropped,
@@ -325,22 +422,125 @@ impl Change<'_> {
         Ok(Building { id, folder })
     }
 
-    /// Makes `built` the snapshot in use, then deletes the one before it. Returns whether nothing
-    /// of it is left on disk.
+    /// Makes `built` the snapshot in use, in place of the one that is, which is deleted. The one
+    /// from before stays. Returns whether nothing of what was replaced is left on disk.
     pub fn put_in_use(&self, built: Building) -> Result<bool> {
-        let current = Current {
-            snapshot: built.id.to_string(),
+        let was = match self.place.copies() {
+            Err(err) if err.kind == ErrorKind::Damaged => Copies::default(),
+            was => was?,
         };
-        let text = serde_json::to_string(&current).expect("an id always serializes");
-        let new = built.folder.join(CURRENT);
-        crate::store::write_new(&new, text.as_bytes())?;
-        replace(&new, &self.place.root.join(CURRENT))
-            .map_err(|err| Error::io("switch to the new snapshot", &err))?;
+        let to = Copies {
+            in_use: Some(built.id),
+            ..was
+        };
+        self.switch(&to)?;
         std::mem::forget(built);
         Ok(self.delete_unused())
     }
 
-    /// Stops using the snapshot and deletes it. Returns whether nothing of it is left on disk.
+    /// Keeps `built` beside the snapshot in use, as the one `which` says, in place of what was
+    /// there. Returns whether nothing of what was replaced is left on disk.
+    pub fn put_aside(&self, built: Building, manifest: &Manifest, which: Spare) -> Result<bool> {
+        let kept = Some(Kept {
+            snapshot: built.id.to_string(),
+            content_id: manifest.content_id.clone(),
+        });
+        let mut to = self.place.copies()?;
+        match which {
+            Spare::Before => to.before = kept,
+            Spare::Waiting => to.waiting = kept,
+        }
+        self.switch(&to)?;
+        std::mem::forget(built);
+        Ok(self.delete_unused())
+    }
+
+    /// Whether there is a copy that isn't in use and that `which` says.
+    pub fn has(&self, which: Spare) -> Result<bool> {
+        let copies = self.place.copies()?;
+        let id = copies.spare(which).and_then(Kept::id);
+        Ok(id.is_some_and(|id| self.place.snapshot(id).exists()))
+    }
+
+    /// Uses the copy that `which` says. The one in use so far takes the other's place: it is the
+    /// one before after an update, and waits after going back, unless something newer does. It is
+    /// deleted instead when it is damaged, which `in_use` being `None` says.
+    pub fn use_spare(&self, which: Spare, in_use: Option<&Manifest>) -> Result<bool> {
+        let was = self.place.copies()?;
+        let left = in_use.zip(was.in_use).map(|(manifest, id)| Kept {
+            snapshot: id.to_string(),
+            content_id: manifest.content_id.clone(),
+        });
+        let (before, waiting) = match which {
+            Spare::Waiting => (left.or(was.before.clone()), None),
+            Spare::Before if self.has(Spare::Waiting)? => (None, was.waiting.clone()),
+            Spare::Before => (None, left),
+        };
+        let to = Copies {
+            in_use: was.spare(which).and_then(Kept::id),
+            before,
+            waiting,
+        };
+        self.switch(&to)?;
+        Ok(self.delete_unused())
+    }
+
+    /// Deletes a copy that isn't in use, if there is one. Its files go first: on a full disk that
+    /// makes the room that saying so takes. Returns whether nothing of it is left on disk.
+    pub fn delete_spare(&self, which: Spare) -> Result<bool> {
+        let mut to = match self.place.copies() {
+            // Then no copy has a name any more, and all of them are deleted already.
+            Err(err) if err.kind == ErrorKind::Damaged => return Ok(true),
+            copies => copies?,
+        };
+        let gone = match which {
+            Spare::Before => to.before.take(),
+            Spare::Waiting => to.waiting.take(),
+        };
+        let Some(gone) = gone else {
+            return Ok(true);
+        };
+        let deleted = match gone.id() {
+            Some(id) if !to.ids().any(|kept| kept == id) => {
+                delete_snapshot(&self.place.snapshot(id)).is_ok()
+            }
+            _ => true,
+        };
+        self.switch(&to)?;
+        Ok(deleted)
+    }
+
+    /// Writes `current.json` in one step: whoever reads it finds what was there or `to`.
+    fn switch(&self, to: &Copies) -> Result<()> {
+        let id = to.in_use.expect("a copy is in use whenever this is called");
+        let value = |kept: &Option<Kept>| serde_json::json!(kept);
+        let current = Current {
+            snapshot: id.to_string(),
+            before: value(&to.before),
+            waiting: value(&to.waiting),
+        };
+        let text = serde_json::to_string(&current).expect("ids always serialize");
+        // Not beside `current.json`: an older BetterStudio refuses a folder with a file in it that
+        // it doesn't know.
+        let folder = self.place.snapshot(id);
+        let new = folder.join(CURRENT);
+        // Gone when somebody deleted it. The copy in use is damaged then, and stays so.
+        let _ = fs::create_dir(&folder);
+        // Left over from a command that was cut off.
+        let _ = fs::remove_file(&new);
+        crate::store::write_new(&new, text.as_bytes())?;
+        // What is named must be on disk before its name is, also when the power goes.
+        flush_folder(&folder);
+        flush_folder(&self.place.root);
+        replace(&new, &self.place.root.join(CURRENT)).map_err(|err| {
+            let _ = fs::remove_file(&new);
+            Error::io("switch between the copies", &err)
+        })?;
+        flush_folder(&self.place.root);
+        Ok(())
+    }
+
+    /// Stops using every copy and deletes them. Returns whether nothing of them is left on disk.
     pub fn delete_all(&self) -> Result<bool> {
         match fs::remove_file(self.place.root.join(CURRENT)) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
@@ -367,22 +567,27 @@ impl Change<'_> {
         done.map_err(|err| Error::io("save the choice about engine data", &err))
     }
 
-    /// Whether the only snapshot on disk is the one in use.
+    /// Whether every snapshot on disk is one that `current.json` names.
     pub fn nothing_unused_left(&self) -> bool {
         self.delete_unused()
     }
 
-    /// Deletes every snapshot folder that isn't in use. Only folders named like one are touched.
+    /// Deletes every snapshot folder that `current.json` doesn't name. Only folders named like one
+    /// are touched.
     fn delete_unused(&self) -> bool {
-        // With a damaged current.json nothing can be read anyway, so every folder is unused.
-        let current = self.place.current().unwrap_or(None);
+        let kept: Vec<Uuid> = match self.place.copies() {
+            Ok(copies) => copies.ids().collect(),
+            // Then nothing can be read anyway, so every folder is unused.
+            Err(err) if err.kind == ErrorKind::Damaged => Vec::new(),
+            Err(_) => return false,
+        };
         let Ok(entries) = fs::read_dir(&self.place.root) else {
             return false;
         };
         let mut all_gone = true;
         for entry in entries.flatten() {
             let id = snapshot_id(&entry.file_name().to_string_lossy());
-            if id.is_some() && id != current {
+            if id.is_some_and(|id| !kept.contains(&id)) {
                 all_gone &= delete_snapshot(&entry.path()).is_ok();
             }
         }
@@ -452,6 +657,14 @@ fn delete_snapshot(folder: &Path) -> io::Result<()> {
     }
     let _ = fs::remove_dir(folder);
     Ok(())
+}
+
+/// Waits until the names in `folder` are on disk. Windows has no such thing for a folder, and a
+/// system that refuses is no reason to stop.
+fn flush_folder(folder: &Path) {
+    if cfg!(unix) {
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
 }
 
 /// Renames over a file. On Windows a reader can hold the old one for a moment.

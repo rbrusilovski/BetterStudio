@@ -42,6 +42,8 @@ use names::{At, Names, Resolved};
 pub const MOST_TOKENS: usize = 6_000;
 /// The most names in one query.
 pub const MOST_NAMES: usize = 20;
+/// How many letters of a content id tell one snapshot from another here.
+const SHORT_ID: usize = 12;
 
 /// How much of an answer the texts beside the facts may take, such as those about parameters.
 /// The rest of them goes with the long text.
@@ -77,6 +79,9 @@ pub struct Query {
     /// Where in that part to begin, as `more` gives it.
     #[serde(default)]
     pub from: Option<u32>,
+    /// With `from`: the `snapshot` beside it there, so that the rest comes from the same copy.
+    #[serde(default)]
+    pub snapshot: Option<String>,
 }
 
 impl Query {
@@ -212,6 +217,8 @@ pub struct More {
     pub from: u32,
     /// How long the whole part is: entries, or characters of text.
     pub of: u32,
+    /// Which snapshot it is the rest of: the first letters of its content id.
+    pub snapshot: String,
 }
 
 /// One thing in the reference. A field that is left out isn't given for it.
@@ -799,8 +806,14 @@ impl Stream {
             read,
             from: number(from),
             of: number(self.seen),
+            snapshot: String::new(),
         })
     }
+}
+
+/// The first letters of a content id, as `more` and `read_on` name a snapshot.
+pub fn short_id(content_id: &str) -> String {
+    content_id.chars().take(SHORT_ID).collect()
 }
 
 impl Reference {
@@ -820,9 +833,32 @@ impl Reference {
         (0..self.names.len()).map(ask).collect()
     }
 
+    /// The first letters of the content id, for whoever asks for the rest of an answer.
+    pub(crate) fn short_id(&self) -> String {
+        short_id(&self.snapshot.manifest().content_id)
+    }
+
+    /// Refuses to go on with an answer that was from another snapshot, the one `snapshot` names:
+    /// its rest could contradict its beginning, and `from` counts in another text.
+    pub(crate) fn goes_on(&self, snapshot: Option<&str>) -> std::result::Result<(), Refused> {
+        let now = &self.snapshot.manifest().content_id;
+        match snapshot {
+            Some(then) if then.len() < SHORT_ID || !now.starts_with(then) => {
+                Err(Refused::Query(format!(
+                    "a person has switched this computer to another copy of the sources since that \
+                     answer, so its rest can't be read any more: ask again from the start, without \
+                     `from` and `snapshot`. Answers are from the snapshot {} now",
+                    self.short_id()
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Answers `query`.
     pub fn look_up(&self, query: &Query) -> std::result::Result<Lookup, Refused> {
         query.check().map_err(Refused::Query)?;
+        self.goes_on(query.snapshot.as_deref())?;
         self.answer(query).map_err(Refused::Snapshot)
     }
 
@@ -1041,7 +1077,10 @@ impl Reference {
 
     /// The answer with these names in it and this much of the long parts.
     fn lookup(&self, drafts: &[Draft], asked: usize, room: Room) -> Result<Lookup> {
-        let answers: Vec<Answer> = drafts.iter().map(|draft| answer(draft, room)).collect();
+        let mut answers: Vec<Answer> = drafts.iter().map(|draft| answer(draft, room)).collect();
+        for more in answers.iter_mut().flat_map(|answer| &mut answer.more) {
+            more.snapshot = self.short_id();
+        }
         let mut left_out = Vec::new();
         if drafts.len() < asked {
             left_out.push(format!(
@@ -1062,8 +1101,8 @@ impl Reference {
         }
         if answers.iter().any(|answer| !answer.more.is_empty()) {
             left_out.push(
-                "For the rest of a name's long parts, ask for that name alone with `read` and \
-                 `from` as its `more` gives them."
+                "For the rest of a name's long parts, ask for that name alone with the \
+                 `read`, `from` and `snapshot` that its `more` gives."
                     .into(),
             );
         }

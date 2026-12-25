@@ -695,6 +695,7 @@ fn ask(reader: &Reader, place: &Place, question: &str) -> SearchAnswer {
     let question = Question {
         question: question.into(),
         from: None,
+        snapshot: None,
     };
     let answer = reader.search(place, &question).unwrap();
     let cost = tokens::count(&serde_json::to_string_pretty(&answer).unwrap());
@@ -1086,6 +1087,7 @@ fn a_name_in_a_question_is_always_answered_from_the_reference() {
             let question = Question {
                 question: question.clone(),
                 from: None,
+                snapshot: None,
             };
             let answer = reader.search(&place, &question).unwrap();
             let cost = tokens::count(&serde_json::to_string_pretty(&answer).unwrap());

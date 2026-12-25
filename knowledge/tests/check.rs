@@ -801,7 +801,9 @@ impl Shop {
             said: kind,
             by_name: None,
         };
-        self.reader.check(&self.place, script, kind, 0).unwrap()
+        self.reader
+            .check(&self.place, script, kind, 0, None)
+            .unwrap()
     }
 
     /// Every finding as `line:column reason written`.
@@ -2038,7 +2040,7 @@ fn a_long_answer_comes_in_parts_with_mistakes_first() {
     loop {
         let checked = shop
             .reader
-            .check(&shop.place, &script, KnownKind::default(), from)
+            .check(&shop.place, &script, KnownKind::default(), from, None)
             .unwrap();
         let text = serde_json::to_string_pretty(&checked).unwrap();
         assert!(
@@ -2065,7 +2067,7 @@ fn a_long_answer_comes_in_parts_with_mistakes_first() {
     assert_eq!(all[120].also_on.len(), 20);
     let past = shop
         .reader
-        .check(&shop.place, &script, KnownKind::default(), 241)
+        .check(&shop.place, &script, KnownKind::default(), 241, None)
         .unwrap_err();
     assert!(matches!(past, Refused::Query(_)), "{past:?}");
 
@@ -2367,7 +2369,7 @@ fn a_files_name_is_no_proof_that_a_script_is_not_a_plugins() {
     let by_name = |name: &str| {
         let kind = KnownKind::of_file(None, name.as_ref());
         shop.reader
-            .check(&shop.place, script, kind, 0)
+            .check(&shop.place, script, kind, 0, None)
             .unwrap()
             .findings
     };
@@ -2435,7 +2437,10 @@ fn a_side_that_only_the_text_names_is_unsure() {
     let module = shop.check_as(Some(ScriptKind::Module), knock).findings;
     assert!(!module[0].says.contains("`kind`"), "{module:?}");
     let by_name = KnownKind::of_file(None, "Door.client.luau".as_ref());
-    let checked = shop.reader.check(&shop.place, opened, by_name, 0).unwrap();
+    let checked = shop
+        .reader
+        .check(&shop.place, opened, by_name, 0, None)
+        .unwrap();
     let says = &checked.findings[0].says;
     assert!(
         says.contains(
@@ -2517,7 +2522,7 @@ fn a_files_name_says_what_kind_of_script_it_is() {
     ] {
         let judged = |said| {
             let kind = KnownKind::of_file(said, name.as_ref());
-            let checked = shop.reader.check(&shop.place, "print(1)", kind, 0);
+            let checked = shop.reader.check(&shop.place, "print(1)", kind, 0, None);
             checked.unwrap().kind
         };
         assert_eq!(judged(None), by_name, "{name}");
@@ -2662,6 +2667,7 @@ fn hostile_scripts_are_answered_in_time() {
         &" ".repeat(LONGEST_SCRIPT + 1),
         KnownKind::default(),
         0,
+        None,
     );
     assert!(matches!(refused, Err(Refused::Query(_))));
     assert_eq!(shop.found("yard:Explode()"), ["1:6 made_up yard:Explode"]);

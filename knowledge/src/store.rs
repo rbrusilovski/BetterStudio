@@ -414,6 +414,23 @@ fn content_id(db: &Connection) -> rusqlite::Result<String> {
     Ok(sha256_hex(rows_digests.as_bytes()))
 }
 
+/// Whether the tables and the index are the ones of `schema.sql`, with nothing beside them, and the
+/// index says what its table does. The content id covers only the rows: with two columns' names
+/// swapped, the same rows give other answers.
+fn is_built_right(db: &Connection) -> rusqlite::Result<bool> {
+    let parts = |db: &Connection| -> rusqlite::Result<Vec<[Option<String>; 4]>> {
+        db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?
+            .query_map([], |row| {
+                Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+            })?
+            .collect()
+    };
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA)?;
+    let index: String = db.query_row("PRAGMA integrity_check(symbol)", [], |row| row.get(0))?;
+    Ok(parts(db)? == parts(&expected)? && index == "ok")
+}
+
 impl Snapshot {
     /// Opens the snapshot in `folder`. This checks that it is one this version can read, not that
     /// every byte is right: [`Snapshot::verify`] does that.
@@ -457,6 +474,11 @@ impl Snapshot {
         &self.manifest
     }
 
+    /// The folder it is in.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Reads the whole snapshot again and checks that nothing in it has changed.
     pub fn verify(&self) -> Result<()> {
         for (name, expected) in [
@@ -467,6 +489,9 @@ impl Snapshot {
             if &found != expected {
                 return Err(damaged(format!("{name} isn't as it was saved")));
             }
+        }
+        if !is_built_right(&self.db).map_err(unreadable)? {
+            return Err(damaged(format!("{DATABASE} isn't built as a snapshot is")));
         }
         if !self.manifest_agrees().map_err(unreadable)? {
             return Err(damaged(format!("{MANIFEST} isn't as it was saved")));

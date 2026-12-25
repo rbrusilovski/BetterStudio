@@ -12,6 +12,10 @@ pub enum ErrorKind {
     NoSnapshot,
     /// There is a snapshot, but it can't be used.
     Damaged,
+    /// No update waits, or there is nothing to go back to.
+    NoOther,
+    /// There is one, but it may not be put in use.
+    Refused,
     /// Another fetch or removal is running.
     Busy,
     /// A license, a README sentence or a page's own terms aren't what decision 0016 looked at.

@@ -64,6 +64,9 @@ pub struct Input {
     /// The first finding to show, as an answer's `more` gives it.
     #[serde(default)]
     pub from: Option<u32>,
+    /// With `from`: the `snapshot` beside it there, so that the rest comes from the same copy.
+    #[serde(default)]
+    pub snapshot: Option<String>,
 }
 
 /// What kind of script it is, which decides what it may use.
@@ -333,13 +336,15 @@ pub struct Unread {
     pub why: String,
 }
 
-/// The rest of the findings: check the same script again with this `from`.
+/// The rest of the findings: check the same script again with this `from` and `snapshot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct More {
     /// The first finding that isn't shown.
     pub from: u32,
     /// How many there are.
     pub of: u32,
+    /// Which snapshot they are by: the first letters of its content id.
+    pub snapshot: String,
 }
 
 /// One thing about the script. The same one on other lines isn't repeated.
@@ -378,18 +383,21 @@ pub struct Finding {
 }
 
 impl Reader {
-    /// Checks `script` by the snapshot in `place`. `from` is the first finding to show.
+    /// Checks `script` by the snapshot in `place`. `from` is the first finding to show, and
+    /// `snapshot` the one that the findings before it are by.
     pub fn check(
         &self,
         place: &Place,
         script: &str,
         kind: KnownKind,
         from: usize,
+        snapshot: Option<&str>,
     ) -> std::result::Result<Checked, Refused> {
         if script.len() > LONGEST_SCRIPT {
             return Err(too_long());
         }
         let reference = self.open(place).map_err(Refused::Snapshot)?;
+        reference.goes_on(snapshot)?;
         reference.check(script, kind, from)
     }
 }
@@ -507,6 +515,7 @@ impl Reference {
             more: Some(More {
                 from: number(of),
                 of: number(of),
+                snapshot: self.short_id(),
             }),
             not_checked: not_checked(self.names.has_engine_data()),
             sources: vec![whole],
@@ -530,6 +539,7 @@ impl Reference {
         answer.more = (shown < of).then(|| More {
             from: number(shown),
             of: number(of),
+            snapshot: self.short_id(),
         });
         Ok(answer)
     }

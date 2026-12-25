@@ -45,6 +45,7 @@ Read-only commands (they change nothing and never start the daemon):
   knowledge check <file>  Find made-up, misplaced and outdated Roblox names in a script,
                          without running it
   knowledge status       Show this computer's knowledge snapshot and check it for damage
+  knowledge changes      Show what the knowledge update that waits would change
   knowledge leaks        Look for text copied from the snapshot before you commit or publish
   daemon status          Show whether the daemon runs, its version and who is connected
   op list                List every operation the daemon offers
@@ -83,7 +84,10 @@ Commands that change something:
   skills index --write   Put that list in the project's AGENTS.md; later changes to the skills
                          keep it up to date
   knowledge fetch        Download the accepted Roblox docs and build this computer's
-                         knowledge snapshot from them
+                         knowledge snapshot from them; an update waits until you use it
+  knowledge use          Use the knowledge update that waits
+  knowledge discard      Delete the knowledge update that waits
+  knowledge back         Go back to the knowledge from before the last update
   knowledge remove-engine-data  Take Roblox's engine data out of the snapshot and
                          keep it out
   op run --write <name>  Run an operation, letting it change the project or Studio
@@ -280,8 +284,8 @@ pub struct EvidenceInspectArgs {
     pub id: String,
 }
 
-/// `knowledge` subcommands (roadmap 2D). None needs a project or the daemon, and no agent can
-/// reach `fetch` through BetterStudio: a person runs it in a terminal.
+/// `knowledge` subcommands (roadmap 2D and 2G). None needs a project or the daemon, and no agent
+/// can reach those that change something through BetterStudio: a person runs them in a terminal.
 #[derive(Debug, Subcommand)]
 pub enum KnowledgeCommand {
     /// [read-only] Look up exact Roblox API names in this computer's snapshot: signature, where
@@ -304,20 +308,37 @@ pub enum KnowledgeCommand {
     /// whatever it finds, 2 for a file it can't check, and 7 without a usable snapshot.
     Check(CheckArgs),
     /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
-    /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1
-    /// when there is none or it is damaged.
+    /// Studio build it is for and what is missing, and which other copies there are: an update
+    /// that waits, and the one from before the last update. Reads all of them to check for damage.
+    /// Exits 1 when there is none in use or that one is damaged.
     Status,
+    /// [read-only] Show what the update that `fetch` got would change: commits, dates and Studio
+    /// build, names added, gone, newly deprecated and otherwise changed, pages added, gone and
+    /// changed, and which of BetterStudio's listed disagreements need to be read again. Exits 1
+    /// when no update waits.
+    Changes(ChangesArgs),
     /// [read-only] Look for text copied from the snapshot, which must never reach the public
     /// repository (decision 0016). Exits 1 when it finds any, naming the place but never showing
     /// the text, and when there was something it couldn't check.
     Leaks(LeaksArgs),
     /// [changes something] Download the sources decision 0016 accepts, at the commits in
     /// knowledge/sources.json, and build this computer's snapshot from them. It uses the
-    /// internet and stops if a license has changed. The snapshot you have keeps working until the
-    /// new one is complete.
+    /// internet and stops if a license has changed. When there is a snapshot already and the new
+    /// one differs, the new one waits: see `knowledge changes`, then `knowledge use` or
+    /// `knowledge discard`. It replaces an update that waited before.
     Fetch(FetchArgs),
+    /// [changes something] Use the update that waits, in one step. It is checked again first. The
+    /// snapshot in use until now is kept, and `knowledge back` returns to it. An older one is
+    /// deleted.
+    Use,
+    /// [changes something] Delete the update that waits. The snapshot in use stays.
+    Discard,
+    /// [changes something] Go back to the snapshot from before the last update, exactly as it was.
+    /// The one in use until now waits then, unless a newer one does.
+    Back,
     /// [changes something] Take every engine data field (types, signatures, security and so on;
-    /// decision 0016 row 3b) out of this computer's snapshot and keep them out of later fetches.
+    /// decision 0016 row 3b) out of this computer's snapshot, and out of the one from before the
+    /// last update, and keep them out of later fetches. An update that waits is deleted.
     /// Everything else still works.
     RemoveEngineData,
 }
@@ -336,6 +357,10 @@ pub struct LookupArgs {
     /// Where in that part to begin.
     #[arg(long, value_name = "N", requires = "read")]
     pub from: Option<u32>,
+    /// Which snapshot to go on in, as the answer before this one says. Without it, a person who
+    /// switched to another copy meanwhile would mix the two.
+    #[arg(long, value_name = "ID", requires = "from")]
+    pub snapshot: Option<String>,
 }
 
 /// `knowledge search`'s arguments.
@@ -348,6 +373,10 @@ pub struct SearchArgs {
     /// Which passage to begin with, to see more of them.
     #[arg(long, value_name = "N")]
     pub from: Option<u32>,
+    /// Which snapshot to go on in, as the answer before this one says. Without it, a person who
+    /// switched to another copy meanwhile would mix the two.
+    #[arg(long, value_name = "ID", requires = "from")]
+    pub snapshot: Option<String>,
 }
 
 /// `knowledge read`'s arguments.
@@ -359,6 +388,10 @@ pub struct ReadArgs {
     /// Where to begin, in characters.
     #[arg(long, value_name = "N")]
     pub from: Option<u32>,
+    /// Which snapshot to go on in, as the answer before this one says. Without it, a person who
+    /// switched to another copy meanwhile would mix the two.
+    #[arg(long, value_name = "ID", requires = "from")]
+    pub snapshot: Option<String>,
 }
 
 /// `knowledge check`'s arguments.
@@ -374,6 +407,10 @@ pub struct CheckArgs {
     /// Which finding to begin with, to see more of them.
     #[arg(long, value_name = "N")]
     pub from: Option<u32>,
+    /// Which snapshot to go on in, as the answer before this one says. Without it, a person who
+    /// switched to another copy meanwhile would mix the two.
+    #[arg(long, value_name = "ID", requires = "from")]
+    pub snapshot: Option<String>,
 }
 
 /// The kinds of script, by what they may use.
@@ -418,6 +455,14 @@ impl From<LookupPart> for betterstudio_knowledge::lookup::Part {
             LookupPart::Text => Self::Text,
         }
     }
+}
+
+/// `knowledge changes`' arguments.
+#[derive(Debug, Args)]
+pub struct ChangesArgs {
+    /// Show every name and page, not only how many there are.
+    #[arg(long)]
+    pub all: bool,
 }
 
 /// `knowledge fetch`'s arguments.

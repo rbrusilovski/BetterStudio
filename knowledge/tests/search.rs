@@ -64,6 +64,7 @@ impl Setup {
         let question = Question {
             question: question.into(),
             from,
+            snapshot: None,
         };
         self.reader
             .search_with(&self.place(), &question, &self.findings)
@@ -77,6 +78,7 @@ impl Setup {
         let query = PageQuery {
             page: page.into(),
             from: Some(from),
+            snapshot: None,
         };
         self.reader
             .read_page_with(&self.place(), &query, &self.findings)

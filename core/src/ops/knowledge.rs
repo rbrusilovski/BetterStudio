@@ -205,7 +205,8 @@ impl Handler for KnowledgeCheck {
         };
         let from = input.from.unwrap_or(0) as usize;
         let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
-        check::check_apart(&place, &script, kind, from, ctx.stop)
+        let snapshot = input.snapshot.as_deref();
+        check::check_apart(&place, &script, kind, from, snapshot, ctx.stop)
             .map(Outcome::output)
             .map_err(|failed| match failed {
                 Failed::Refused(refused) => refuse(refused),

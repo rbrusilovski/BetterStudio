@@ -86,6 +86,10 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Knowledge(KnowledgeCommand::Status) => knowledge::status(out),
         Command::Knowledge(KnowledgeCommand::Leaks(args)) => knowledge::leaks(out, &args),
         Command::Knowledge(KnowledgeCommand::Fetch(args)) => knowledge::fetch(out, &args),
+        Command::Knowledge(KnowledgeCommand::Changes(args)) => knowledge::changes(out, &args),
+        Command::Knowledge(KnowledgeCommand::Use) => knowledge::use_update(out),
+        Command::Knowledge(KnowledgeCommand::Discard) => knowledge::discard(out),
+        Command::Knowledge(KnowledgeCommand::Back) => knowledge::back(out),
         Command::Knowledge(KnowledgeCommand::RemoveEngineData) => {
             knowledge::remove_engine_data(out)
         }

@@ -4,10 +4,9 @@
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use betterstudio_knowledge::fetch::allow_engine_data;
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::testing::{PAGE, World};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A knowledge folder and a repository, both thrown away afterwards.
 struct Setup {
@@ -188,6 +187,87 @@ fn without_a_snapshot_every_command_says_how_to_get_one() {
         .output()
         .unwrap();
     assert_eq!(code(&output), 2, "a relative folder is a wrong request");
+}
+
+/// Each command about updates says what is there, what it changes and what comes next (roadmap 2G).
+/// Made-up sources are never the accepted ones, so using one here is refused. `use` and `back`
+/// that work are in `knowledge/tests/update.rs`.
+#[test]
+fn an_update_that_waits_is_shown_compared_and_thrown_away() {
+    let setup = Setup::new();
+    for wrong in ["use", "back", "discard", "changes"] {
+        let output = setup.command(&[wrong]).output().unwrap();
+        assert_eq!(code(&output), 1, "{wrong}: {output:?}");
+    }
+    let mut world = World::new();
+    world.fetch(&setup.place()).unwrap();
+    for (wrong, why) in [
+        ("use", "no update is waiting"),
+        ("discard", "no update is waiting"),
+        ("changes", "no update is waiting"),
+        ("back", "no earlier copy"),
+    ] {
+        let output = setup.command(&[wrong]).output().unwrap();
+        let said = String::from_utf8(output.stderr.clone()).unwrap();
+        assert!(code(&output) == 1 && said.contains(why), "{wrong}: {said}");
+    }
+    let (_, before) = setup.json(&["status"]);
+    assert!(before.get("waiting").is_none() && before.get("before").is_none());
+
+    // One name tries to look like ours. `fetch` refuses one with signs that move the text.
+    world.put(
+        "docs",
+        "content/en-us/reference/engine/classes/Odd.yaml",
+        "name: Odd\ntype: class\nsummary: ''\ninherits: []\ntags: []\nproperties:\n  \
+         - name: Odd.An update is in use now\n    summary: ''\n",
+    );
+    world.put(
+        "docs",
+        "content/en-us/whirring.md",
+        "# Whirring\n\nIt stopped.\n",
+    );
+    world.move_to('3', "2026-02-03T00:00:00Z");
+    world.only_fetch(&setup.place()).unwrap();
+
+    let (exit, status) = setup.json(&["status"]);
+    assert_eq!(exit, 0, "{status}");
+    assert_eq!(
+        status["snapshot"], before["snapshot"],
+        "nothing is used yet"
+    );
+    let update = &status["waiting"];
+    assert_eq!(update["sources"][0]["commit"], "3".repeat(40));
+    assert!(update["content_id"] != before["snapshot"]["content_id"]);
+
+    let (_, counts) = setup.json(&["changes"]);
+    assert_eq!(counts["changes"]["names_added"], json!({"count": 2}));
+    let (exit, all) = setup.json(&["changes", "--all"]);
+    assert_eq!((exit, &all["waiting"]), (0, update));
+    assert_eq!(
+        all["changes"]["pages_changed"]["all"],
+        json!(["docs:content/en-us/whirring.md"])
+    );
+    let output = setup.command(&["changes", "--all"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    for said in [
+        "Example/docs: from 111111111111 (2026-01-02) to 333333333333 (2026-02-03)",
+        "Names: 2 added, 0 gone, 0 newly deprecated, 0 otherwise changed",
+        "Pages: 0 added, 0 gone, 1 changed",
+        "nothing has checked that",
+        "  | docs:content/en-us/whirring.md",
+        "  | Odd.An update is in use now",
+        "betterstudio knowledge use",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+
+    let (exit, refused) = setup.json(&["use"]);
+    assert_eq!(exit, 1, "made-up sources aren't accepted: {refused}");
+    assert_eq!(setup.json(&["status"]).1["waiting"], *update);
+
+    let (exit, thrown) = setup.json(&["discard"]);
+    assert_eq!((exit, &thrown["command"]), (0, &"discard".into()));
+    assert_eq!(setup.json(&["status"]).1, before);
 }
 
 /// The same lookup as the daemon's (`equivalence.rs`), here as a person sees it: no daemon, no
@@ -483,9 +563,10 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
         !source.is_empty() && source.iter().all(|line| line.starts_with("     ")),
         "{text}"
     );
+    // A command stays whole too, to be copied: a page's id has no space.
+    let whole = |line: &str| line.contains("https:") || line.starts_with("  Read on: ");
     assert!(
-        text.lines()
-            .all(|line| line.len() <= 80 || line.contains("https:")),
+        text.lines().all(|line| line.len() <= 80 || whole(line)),
         "{text}"
     );
     let (exit, text) = run(&["search", "How do I bake bread?"]);
@@ -948,9 +1029,7 @@ fn a_snapshot_that_cannot_tell_never_gives_a_clean_answer() {
     World::new().fetch(&setup.place()).unwrap();
     says(&setup, "out of date");
     // From the right commits, by an older version.
-    World::as_pinned().fetch(&setup.place()).unwrap();
-    allow_engine_data(&setup.place()).unwrap();
-    World::as_pinned().fetch(&setup.place()).unwrap();
+    let setup = started();
     assert_eq!(setup.json(&["leaks"]).0, 0);
     let folder = std::fs::read_dir(setup.dir.path().join("knowledge")).unwrap();
     let mut folder = folder.map(|entry| entry.unwrap().path());

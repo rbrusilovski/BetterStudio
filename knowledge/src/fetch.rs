@@ -1,5 +1,6 @@
-//! Fetches the pinned sources and builds a snapshot from them. The snapshot in use stays in use
-//! until the new one is complete, so a fetch that fails or is cut off changes nothing.
+//! Fetches the pinned sources and builds a snapshot from them. The snapshot in use stays in use, so
+//! a fetch that fails or is cut off changes nothing. One that brings something else waits until a
+//! person has seen what it changes and uses it ([`crate::update`]).
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -12,25 +13,40 @@ use crate::download::Download;
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::{KnownLines, import};
 use crate::limits;
-use crate::place::{DOWNLOAD, Place};
+use crate::place::{Change, DOWNLOAD, Place, Spare};
 use crate::sources::{Repository, SourceKind, Sources, files_digest};
-use crate::store::{self, Content, Manifest, REVISION, Snapshot, SnapshotSource};
-use crate::terms::{check_notices, check_terms};
+use crate::store::{self, Content, Manifest, REVISION, Snapshot, SnapshotSource, Standing};
+use crate::terms::{above_a_license, above_a_source, check_notices, check_terms};
 
 /// The first line of `NOTICES.txt`, which also marks a snapshot's files as ones to keep out of Git.
 pub const KEEP_OUT: &str = "BetterStudio knowledge snapshot: never commit, publish or share it.";
+
+/// What became of a fetched snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Now {
+    /// It is in use: there was none, or none that could be read, to compare it with.
+    InUse,
+    /// It is in use, in place of one from the same commits.
+    Same,
+    /// It waits. Answers still come from the one that was in use.
+    Waits,
+}
 
 /// What a fetch made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fetched {
     /// The new snapshot.
     pub manifest: Manifest,
-    /// Whether the snapshot it replaced is gone from the disk. One still open on Windows is
-    /// deleted by the next fetch.
+    /// What became of it.
+    pub now: Now,
+    /// Whether the snapshot it replaced, if any, is gone from the disk. One still open on Windows
+    /// is deleted by the next fetch.
     pub old_one_deleted: bool,
 }
 
-/// Fetches `sources` and puts the new snapshot in use. `progress` is told each step.
+/// Fetches `sources`. The new snapshot is put in use at once only when that changes no answer, or
+/// when there is none to compare it with. Otherwise it waits, in place of any that waited before.
+/// `progress` is told each step.
 ///
 /// Only a person's command calls this. Nothing an agent can reach through BetterStudio may: the
 /// core refuses everything that uses the internet (decision 0006 rule 8).
@@ -102,6 +118,8 @@ pub fn fetch(
             "no source says which Studio build it is for",
         )
     })?;
+    // It would be replaced anyway, and with it there would be four copies for a moment.
+    change.delete_spare(Spare::Waiting)?;
     progress("building the snapshot");
     let manifest = store::write(
         building.folder(),
@@ -114,11 +132,51 @@ pub fn fetch(
         },
     )?;
     limits::check(&Snapshot::open(building.folder())?, sources)?;
-    let old_one_deleted = change.put_in_use(building)?;
+    let now = becomes(place, &manifest)?;
+    let old_one_deleted = match now {
+        Now::InUse | Now::Same => change.put_in_use(building)?,
+        Now::Waits => change.put_aside(building, &manifest, Spare::Waiting)?,
+    };
     Ok(Fetched {
         manifest,
+        now,
         old_one_deleted,
     })
+}
+
+/// What becomes of a snapshot that was just fetched.
+fn becomes(place: &Place, new: &Manifest) -> Result<Now> {
+    let in_use = match place.open_checked() {
+        Ok(snapshot) => snapshot.manifest().clone(),
+        // Nothing is answered from it, so there are no answers that this one could make worse.
+        Err(err) if matches!(err.kind, ErrorKind::NoSnapshot | ErrorKind::Damaged) => {
+            return Ok(Now::InUse);
+        }
+        Err(err) => return Err(err),
+    };
+    if in_use.standing() == Standing::Wrong {
+        return Ok(Now::InUse);
+    }
+    if new.standing() == Standing::Wrong {
+        return Err(Error::new(
+            ErrorKind::Unreadable,
+            format!(
+                "stopped: the pinned commits gave something else than this BetterStudio expects \
+                 (content id {}). The snapshot in use wasn't changed. Tell Rik or Tay",
+                new.content_id
+            ),
+        ));
+    }
+    let commits = |of: &Manifest| -> Vec<(String, String)> {
+        let sources = of.sources.iter();
+        let commit = |source: &SnapshotSource| (source.repository.clone(), source.commit.clone());
+        sources.map(commit).collect()
+    };
+    let same_files = commits(&in_use) == commits(new) && in_use.revision == new.revision;
+    // Whether the engine data is in it is what the person just chose, not an update.
+    let same = in_use.content_id == new.content_id
+        || (same_files && in_use.engine_data != new.engine_data);
+    Ok(if same { Now::Same } else { Now::Waits })
 }
 
 /// Checks the license files and sentences as they are on the source's branch right now: a pinned
@@ -178,7 +236,7 @@ fn remove(path: &Path) -> Result<()> {
 fn add_notice(notices: &mut String, repo: &Repository, terms: &Files) {
     notices.push_str(&format!(
         "\n{}\nhttps://github.com/{} at {}\n",
-        "=".repeat(72),
+        above_a_source(),
         repo.name,
         repo.commit
     ));
@@ -191,8 +249,8 @@ fn add_notice(notices: &mut String, repo: &Repository, terms: &Files) {
     for license in &repo.licenses {
         let text = terms.get(&license.path).map(Vec::as_slice).unwrap_or(b"");
         notices.push_str(&format!(
-            "\n--- {} ---\n\n{}\n",
-            license.path,
+            "\n{}\n\n{}\n",
+            above_a_license(&license.path),
             String::from_utf8_lossy(text).trim_end()
         ));
     }
@@ -211,7 +269,8 @@ pub enum Removed {
     Done(Manifest),
 }
 
-/// Removes everything of row 3b from this computer, and keeps it out of later fetches.
+/// Removes everything of row 3b from this computer, and keeps it out of later fetches. The snapshot
+/// from before the one in use loses it too. One that waits is deleted: a fetch brings it back.
 pub fn remove_engine_data(place: &Place) -> Result<Removed> {
     let change = place.change()?;
     // First, so that even if the rest is cut off no later fetch brings it back.
@@ -219,10 +278,11 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
     let still_there = || {
         Err(Error::new(
             ErrorKind::Busy,
-            "the snapshot in use has no engine data now, but an old copy couldn't be deleted, \
+            "the snapshot in use has no engine data now, but another copy couldn't be deleted, \
              probably because another program has it open. Close it and run this command again",
         ))
     };
+    change.delete_spare(Spare::Waiting)?;
     let snapshot = match place.open() {
         Ok(snapshot) => snapshot,
         Err(err) if err.kind == ErrorKind::NoSnapshot => return Ok(Removed::NoSnapshot),
@@ -239,7 +299,7 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
     if !snapshot.manifest().engine_data && snapshot.manifest().revision == REVISION {
         let manifest = snapshot.manifest().clone();
         drop(snapshot);
-        return if change.nothing_unused_left() {
+        return if remove_from_the_one_before(place, &change)? && change.nothing_unused_left() {
             Ok(Removed::AlreadyGone(manifest))
         } else {
             still_there()
@@ -260,11 +320,30 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
         }
         Err(err) => return Err(err),
     };
-    if change.put_in_use(building)? {
+    let old_one_deleted = change.put_in_use(building)?;
+    if remove_from_the_one_before(place, &change)? && old_one_deleted {
         Ok(Removed::Done(manifest))
     } else {
         still_there()
     }
+}
+
+/// Takes row 3b out of the snapshot from before the one in use, if there is one. A damaged one is
+/// deleted. Returns whether nothing of what was replaced is left on disk.
+fn remove_from_the_one_before(place: &Place, change: &Change<'_>) -> Result<bool> {
+    let before = match place.open_spare(Spare::Before) {
+        Ok(None) => return Ok(true),
+        Ok(Some(before)) => before,
+        Err(err) if err.kind == ErrorKind::Damaged => return change.delete_spare(Spare::Before),
+        Err(err) => return Err(err),
+    };
+    if !before.manifest().engine_data && before.manifest().revision == REVISION {
+        return Ok(true);
+    }
+    let building = change.build()?;
+    let copied = before.copy_without_engine_data(building.folder());
+    drop(before);
+    change.put_aside(building, &copied?, Spare::Before)
 }
 
 /// Lets the next fetch bring row 3b back.

@@ -6,7 +6,8 @@ use betterstudio_protocol::digest::sha256_hex;
 
 use crate::archive::{Files, shown};
 use crate::error::{Error, ErrorKind, Result};
-use crate::sources::Repository;
+use crate::sources::{LicenseFile, Repository, Sources};
+use crate::store::SnapshotSource;
 
 /// Words that show a page may name its own license. A page with one is refused until a person has
 /// read it and put it in `sources.json`, under `skip` or `reviewed_notices`.
@@ -85,6 +86,76 @@ pub fn check_notices(repo: &Repository, files: &Files) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Why decision 0016, as this BetterStudio has it (`accepted`), no longer takes a copy that was
+/// fetched earlier: a source or a file it has refused since, or a license that isn't the one a copy
+/// was made under. `None` when it still does. `notices` is the copy's `NOTICES.txt`, and `files` has
+/// each of its files with the source's short name.
+pub fn refused_since(
+    accepted: &Sources,
+    sources: &[SnapshotSource],
+    files: &[(String, String)],
+    notices: &str,
+) -> Option<String> {
+    for source in sources {
+        let name = &source.repository;
+        let mut known = accepted.repositories.iter();
+        let Some(repo) = known.find(|repo| &repo.name == name) else {
+            return Some(format!(
+                "it has files of {name}, which isn't an accepted source"
+            ));
+        };
+        for license in &repo.licenses {
+            if !has_license(notices, repo, &source.commit, license) {
+                return Some(format!(
+                    "the license of {name} isn't the one it was made under"
+                ));
+            }
+        }
+        let mut its = files.iter().filter(|(id, _)| *id == source.id);
+        if let Some((_, path)) = its.find(|(_, path)| !repo.takes(path)) {
+            return Some(format!(
+                "it has {path} of {name}, which isn't accepted any more"
+            ));
+        }
+    }
+    None
+}
+
+/// The line above each source in `NOTICES.txt`.
+pub(crate) fn above_a_source() -> String {
+    "=".repeat(72)
+}
+
+/// The line above each license there.
+pub(crate) fn above_a_license(path: &str) -> String {
+    format!("--- {path} ---")
+}
+
+/// Whether `notices` has exactly this license for this source. A fetch leaves out the white space
+/// at its end.
+fn has_license(notices: &str, repo: &Repository, commit: &str, license: &LicenseFile) -> bool {
+    let head = format!(
+        "\n{}\nhttps://github.com/{} at {commit}\n",
+        above_a_source(),
+        repo.name
+    );
+    let Some((_, of_repo)) = notices.split_once(&head) else {
+        return false;
+    };
+    let next = format!("\n{}\n", above_a_source());
+    let of_repo = of_repo.split(&next).next().unwrap_or_default();
+    let head = format!("\n{}\n\n", above_a_license(&license.path));
+    let Some((_, text)) = of_repo.split_once(&head) else {
+        return false;
+    };
+    let others = repo.licenses.iter().map(|other| &other.path);
+    let ends = others.filter_map(|path| text.find(&format!("\n{}\n\n", above_a_license(path))));
+    let text = text[..ends.min().unwrap_or(text.len())].trim_end();
+    ["", "\n", "\n\n", "\n\n\n", "\r\n", "\r\n\r\n"]
+        .iter()
+        .any(|end| sha256_hex(format!("{text}{end}").as_bytes()) == license.sha256)
 }
 
 /// `text` with every run of white space as one space, so a re-wrapped line still matches.
