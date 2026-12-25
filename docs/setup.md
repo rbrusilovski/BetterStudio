@@ -46,7 +46,7 @@ Then set up a game folder with `betterstudio connect` in it (it asks before writ
 
 Only the tools that read `.blend` files need it. Install Blender 5.2 or later from [blender.org](https://www.blender.org/download/). BetterStudio finds it in the usual place: `C:\Program Files\Blender Foundation\` on Windows, `/Applications` on macOS.
 
-**On Windows, Blender has to be in Program Files,** where its installer puts it: BetterStudio runs it in a sandbox, and Windows doesn't let it start there from most other folders. The sandbox keeps a `.blend` made to break Blender away from your files, the network and your other programs. It can still read Windows itself, installed programs and most of the computer's part of the registry and a few keys of yours, ask Windows' own services for something, and give a false answer.
+**On Windows, Blender has to be in Program Files,** where its installer puts it: BetterStudio runs it in a sandbox, and Windows doesn't let it start there from most other folders.
 
 If you have several, or yours is somewhere else on macOS, choose the one you want once, in a terminal:
 
@@ -54,7 +54,16 @@ If you have several, or yours is somewhere else on macOS, choose the one you wan
 betterstudio blender use "<path to the Blender program or app>"
 ```
 
-On macOS, Blender doesn't run in a sandbox yet. There such a file could reach your files and the network, so be careful with files from strangers. Each answer says whether there was a sandbox (`sandbox`). [`toolkit/README.md`](../toolkit/README.md) says what is protected, and how Blender is chosen and run.
+**On macOS, Blender has to be an app,** as blender.org gives it, in any folder.
+
+BetterStudio runs Blender in a sandbox on both. That keeps a `.blend` made to break Blender away from your files, the network and your other programs. Two things it doesn't do:
+
+- **Such a file can still give a false answer.** Don't rely on what BetterStudio says of a file from a stranger.
+- **Some things stay open to it.** We know of no way for it to send them anywhere, but they could end up in the answer.
+  - *On Windows:* Windows itself, installed programs, most of the computer's part of the registry and a few keys of yours. It can also ask Windows' own services for something.
+  - *On macOS:* macOS's own libraries, the graphics driver, your account's name, the computer's name, and what tells your Mac from others, such as its network card's address.
+
+On Linux there is no sandbox. There such a file could reach your files and the network, so be careful with files from strangers. Each answer says whether there was one (`sandbox`). [`toolkit/README.md`](../toolkit/README.md) says what is protected, and how Blender is chosen and run.
 
 ## Get the Roblox knowledge
 

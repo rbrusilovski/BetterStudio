@@ -96,7 +96,7 @@ const NOT_IN_RUST: [&str; 12] = [
 
 /// Where the workspace's code starts a program, at how many places, and what for: a program could
 /// upload too.
-const STARTS_PROGRAMS: [(&str, usize, &str); 16] = [
+const STARTS_PROGRAMS: [(&str, usize, &str); 17] = [
     ("adapters/filesystem/src/git.rs", 1, "Git"),
     (
         "adapters/studio/src/connection/mod.rs",
@@ -143,14 +143,19 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 16] = [
         "the person's Blender: for its version, and with SCRIPTS",
     ),
     (
+        "toolkit/src/blender/sandbox/macos.rs",
+        1,
+        "macOS's own `sandbox-exec`, which becomes the person's Blender: see [`IN_THE_SANDBOX`]",
+    ),
+    (
         "toolkit/src/blender/sandbox/windows.rs",
         1,
         "BetterStudio itself, to start that Blender in its sandbox",
     ),
     (
         "toolkit/src/process/unix.rs",
-        5,
-        "a shell that ends a tool's program in time, and its tests' `sleep`",
+        6,
+        "a shell that ends a tool's program in time, and its tests' `sleep` and `perl`",
     ),
     (
         "verification/src/store.rs",
@@ -281,6 +286,28 @@ const BLENDER_OPTIONS: [&str; 7] = [
     "--python",
     "--python-exit-code",
     "--version",
+];
+
+/// The whole of macOS's sandbox, rule by rule: a rule that is gone or reaches further can let as much out as a
+/// new one. Nothing here reaches the web or a service of macOS, or starts a second program: no `network`,
+/// `mach-lookup` or `process-fork`. The one thing that isn't Blender's own is the graphics driver.
+const IN_THE_SANDBOX: [&str; 16] = [
+    r#"(version 1)"#,
+    r#"(deny default)"#,
+    r#"(allow process-exec (literal (param "PROGRAM")))"#,
+    r#"(deny process-info*)"#,
+    r#"(allow process-info* (target self))"#,
+    r#"(deny nvram* file-map-executable)"#,
+    r#"(deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "serial-number") (iokit-property "IOPlatformUUID"))"#,
+    r#"(deny syscall-unix (syscall-number SYS_gethostuuid))"#,
+    r#"(allow file-read* file-map-executable (subpath (param "APP")) (subpath "/System/Library") (subpath "/usr/lib"))"#,
+    r#"(allow file-read* file-write-create file-write-data file-write-unlink (subpath (param "RUN")))"#,
+    r#"(allow file-read* (literal "/"))"#,
+    r#"(allow file-read-metadata (path-ancestors (param "APP")))"#,
+    r#"(allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))"#,
+    r#"(allow file-write-data (literal "/dev/null"))"#,
+    r#"(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "kern.os") (sysctl-name "kern.hostname") (sysctl-name "kern.version"))"#,
+    r#"(allow iokit-open-user-client (iokit-user-client-class "AppleParavirtDeviceUserClient") (iokit-user-client-class "AGXDeviceUserClient"))"#,
 ];
 
 /// Every library the workspace is built from, its tests included. One that isn't on the list has to
@@ -659,7 +686,14 @@ fn every_program_takes_its_turn_to_start() {
     let without = |code: &str| {
         let all = [".spawn()", ".output()", ".status()"].map(|start| code.matches(start).count());
         let turns = (code.split("one_at_a_time(|| ").skip(1))
-            .filter(|rest| rest.split(')').next().unwrap().ends_with(".spawn("))
+            .filter(|rest| match rest.strip_prefix('{') {
+                // More than one thing in the turn: the start is the last of them.
+                Some(rest) => {
+                    let block = rest.split("})").next().unwrap();
+                    block.trim_end().ends_with(".spawn()")
+                }
+                None => rest.split(')').next().unwrap().ends_with(".spawn("),
+            })
             .count();
         all.iter().sum::<usize>() - turns
     };
@@ -776,6 +810,17 @@ fn the_scripts_in_blender_only_measure() {
         .filter(|text| text.starts_with("--"))
         .collect();
     assert_eq!(told, BLENDER_OPTIONS.into(), "look at what a new one does");
+}
+
+#[test]
+fn macos_sandbox_lets_blender_do_only_what_was_looked_at() {
+    let path = crate_dir().join("../../toolkit/src/blender/sandbox/macos.sb");
+    let text = std::fs::read_to_string(path).unwrap();
+    let code = text.lines().map(|line| line.split(';').next().unwrap());
+    // Without the notes, and on one line, whatever the layout is.
+    let code: Vec<&str> = code.flat_map(str::split_whitespace).collect();
+    let looked_at = IN_THE_SANDBOX.join(" ");
+    assert_eq!(code.join(" "), looked_at, "look at what a change lets out");
 }
 
 /// Outside Studio, uploading takes a web request. The program has no library for one, no address of

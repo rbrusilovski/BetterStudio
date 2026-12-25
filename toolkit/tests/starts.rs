@@ -61,8 +61,8 @@ fn a_tool_gets_nothing_that_another_start_is_just_opening() {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let alone = open_in_a_tool();
     let (opened, wait) = mpsc::channel();
+    let since = Instant::now();
     let other = thread::spawn(move || {
-        let since = Instant::now();
         one_at_a_time(|| {
             let pipe = File::open("/dev/null").unwrap();
             fcntl_setfd(&pipe, FdFlags::empty()).unwrap();
@@ -75,8 +75,22 @@ fn a_tool_gets_nothing_that_another_start_is_just_opening() {
     });
     wait.recv().unwrap();
     let got = open_in_a_tool();
+    // Also because a tool never gets an open file: see the next test.
+    let waited = since.elapsed() >= LONGEST_TURN / 4;
     let (_pipe, held_up) = other.join().unwrap();
     assert!(got == alone || held_up, "it got the other one's file");
+    assert!(waited, "it didn't wait for its turn");
+}
+
+/// Whoever starts BetterStudio may leave a connection of its own open to it, and macOS's own libraries open
+/// some. A program in a sandbox could use them all the same.
+#[test]
+fn a_tool_gets_nothing_that_this_process_has_open() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let alone = open_in_a_tool();
+    let file = File::open("/dev/null").unwrap();
+    fcntl_setfd(&file, FdFlags::empty()).unwrap();
+    assert_eq!(open_in_a_tool(), alone);
 }
 
 /// A start can take long, as on a disk that has to wake up. This one goes on until the tool has run.
