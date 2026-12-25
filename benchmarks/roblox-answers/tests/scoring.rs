@@ -13,11 +13,11 @@ use betterstudio_roblox_answers::model::{
     read_stream,
 };
 use betterstudio_roblox_answers::rules::{
-    ANSWER_RULES, Answer, MARKER_RULES, Status, answer_request, blind, digest, marker_request,
-    read_marks, right_status,
+    ANSWER_RULES, Answer, MARKER_RULES, SIDES_RULES, Status, answer_request, blind, digest,
+    marker_request, read_marks, right_status,
 };
 use betterstudio_roblox_answers::run::{
-    Judged, Limits, MOST_USD, Purse, RunFolder, Short, Side, judge,
+    Judged, Limits, MOST_USD, Purse, RunFolder, Short, Side, Sides, judge,
 };
 use betterstudio_roblox_answers::score::{self, Verdict};
 use betterstudio_roblox_answers::set::{CheckedSet, Kind, Question};
@@ -45,7 +45,42 @@ fn settings() -> Settings {
 
 fn lookup() -> Lookup {
     let config = r#"{"mcpServers":{"look":{"command":"look"}}}"#;
-    Lookup::new(config.to_owned(), vec!["mcp__look__knowledge".to_owned()]).unwrap()
+    Lookup::new(
+        "look".to_owned(),
+        config.to_owned(),
+        vec!["mcp__look__knowledge".to_owned()],
+    )
+    .unwrap()
+}
+
+/// Two searches behind the same tools.
+fn two() -> Sides {
+    let first = with_daemon("look", &address("one"));
+    Sides::two(first, with_daemon("other", &address("two"))).unwrap()
+}
+
+/// An address for a daemon that nobody starts.
+fn address(name: &str) -> String {
+    let folder = if cfg!(windows) {
+        r"\\.\pipe\"
+    } else {
+        "/nowhere/"
+    };
+    format!("{folder}{name}")
+}
+
+fn with_daemon(name: &str, address: &str) -> Lookup {
+    let env = json!({"BETTERSTUDIO_DAEMON_ADDR": address});
+    let config = json!({"mcpServers": {"look": {"command": name, "env": env}}});
+    Lookup {
+        name: name.to_owned(),
+        config: config.to_string(),
+        ..lookup()
+    }
+}
+
+fn both() -> Sides {
+    Sides::WithAndWithout(lookup())
 }
 
 /// A made-up set with the scored set's shape. Question 1 to 35 are exact lookups, 36 to 55 made-up
@@ -162,7 +197,7 @@ impl Model for StandIn {
         let value = if request.rules == ANSWER_RULES {
             self.answer(&request.prompt, lookup.is_some())
         } else {
-            assert_eq!(request.rules, MARKER_RULES);
+            assert!([MARKER_RULES, SIDES_RULES].contains(&request.rules));
             Self::mark(&request.prompt)
         };
         Ok(Reply {
@@ -198,19 +233,18 @@ fn pages(folder: &Path) -> PathBuf {
 }
 
 /// Asks, marks and scores the full set in a new folder.
-fn scored(model: &StandIn, practice: bool, runs: u32, with_lookup: bool) -> score::Report {
+fn scored(model: &dyn Model, practice: bool, runs: u32, sides: Sides) -> score::Report {
     let dir = tempfile::tempdir().unwrap();
     let set = dir.path().join("set.json");
     std::fs::write(&set, full_set(practice)).unwrap();
     let out = dir.path().join("out");
-    let lookup = with_lookup.then(lookup);
     let folder = RunFolder::start(
         &out,
         &set,
         Some(&pages(dir.path())),
         settings(),
         runs,
-        lookup,
+        sides,
     )
     .unwrap();
     let asked = folder.ask(model, LIMITS).unwrap();
@@ -268,13 +302,13 @@ fn the_score_is_the_same_model_with_and_without_the_lookup() {
         wrong_without: (1..=30).chain(36..=55).collect(),
         ..StandIn::default()
     };
-    let report = scored(&model, false, 3, true);
+    let report = scored(&model, false, 2, both());
     assert_eq!(report.verdict, Verdict::Pass);
-    assert_eq!(report.runs.len(), 6);
+    assert_eq!(report.runs.len(), 4);
     for run in &report.runs {
         let (right, caught, exact, dont_know) = match run.side {
             Side::With => (96, 20, 32, 9),
-            Side::Without => (50, 0, 5, 10),
+            _ => (50, 0, 5, 10),
         };
         assert_eq!((run.right.n, run.right.of), (right, 100));
         assert_eq!(
@@ -289,8 +323,9 @@ fn the_score_is_the_same_model_with_and_without_the_lookup() {
         // 90 answers claim something, and the guess on question 91 makes one more.
         let claims = if run.side == Side::With { 91 } else { 90 };
         assert_eq!((run.source_given.n, run.source_given.of), (claims, claims));
+        let used = if run.side == Side::With { 100 } else { 0 };
+        assert_eq!((run.used_lookup.n, run.used_lookup.of), (used, 100));
     }
-    assert_eq!((report.used_lookup.n, report.used_lookup.of), (300, 300));
     let text = report.text();
     assert!(text.contains("PASS") && text.contains("96/100") && text.contains("50/100"));
     // A report can be shown to anyone: it names questions, and never quotes them.
@@ -308,7 +343,7 @@ fn each_part_of_the_pass_mark_can_fail_it() {
             no_source: no_source.into_iter().collect(),
             ..StandIn::default()
         };
-        scored(&model, false, 3, true).verdict
+        scored(&model, false, 2, both()).verdict
     };
     assert_eq!(verdict((1..=10).collect(), vec![]), Verdict::Pass);
     assert_eq!(verdict((1..=11).collect(), vec![]), Verdict::Fail);
@@ -318,15 +353,574 @@ fn each_part_of_the_pass_mark_can_fail_it() {
     assert_eq!(verdict(vec![91, 92], vec![]), Verdict::Fail);
 }
 
+/// The side with the lookup can be asked alone, and then gets its verdict.
+#[test]
+fn the_side_with_the_lookup_can_be_asked_alone() {
+    let model = StandIn::default();
+    let report = scored(&model, false, 2, Sides::With(lookup()));
+    assert_eq!(report.verdict, Verdict::Pass);
+    let runs: Vec<_> = report.runs.iter().map(|r| (r.side, r.run)).collect();
+    assert_eq!(runs, [(Side::With, 1), (Side::With, 2)]);
+    let asked = model.asked.lock().unwrap();
+    let asking = asked.iter().filter(|(r, _)| r.rules == ANSWER_RULES);
+    assert!(asking.clone().count() == 200 && asking.clone().all(|(_, with)| *with));
+}
+
+/// Misses questions in the first or second run only, and everything in `always`. It gets each
+/// question once a run, so it counts how often it was asked.
+struct ByRun {
+    /// The question, and which time it is missed, from 0.
+    once: Vec<(usize, usize)>,
+    /// The same for an answer without its source.
+    no_source: Vec<(usize, usize)>,
+    always: BTreeSet<usize>,
+    seen: Mutex<Vec<usize>>,
+}
+
+impl Model for ByRun {
+    fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+        1.0
+    }
+
+    fn call(
+        &self,
+        settings: &Settings,
+        request: &Request,
+        lookup: Option<&Lookup>,
+    ) -> Result<Reply, Failed> {
+        let mut good = StandIn::default();
+        if request.rules == ANSWER_RULES && lookup.is_some() {
+            let n = request.prompt[4..request.prompt.len() - 1].parse().unwrap();
+            let mut seen = self.seen.lock().unwrap();
+            let now = (n, seen.iter().filter(|&&s| s == n).count());
+            seen.push(n);
+            if self.always.contains(&n) || self.once.contains(&now) {
+                good.wrong_with.insert(n);
+            }
+            if self.no_source.contains(&now) {
+                good.no_source.insert(n);
+            }
+        }
+        good.call(settings, request, lookup)
+    }
+}
+
+/// What either full run missed is asked once more, and the score stays what it was.
+#[test]
+fn the_repeat_never_changes_the_score() {
+    let model = |always: BTreeSet<usize>| ByRun {
+        once: vec![(3, 0), (7, 1)],
+        no_source: vec![],
+        always,
+        seen: Mutex::default(),
+    };
+    for (always, no_source, verdict, says) in [
+        // q003 and q007 are right this time.
+        (
+            [5].into(),
+            vec![],
+            Verdict::Pass,
+            "3 missed. Right this time: 2. Missed again: 1 (q005)",
+        ),
+        // A missing source is a miss too, and fails the run whatever the repeat says.
+        (
+            [].into(),
+            vec![(9, 1)],
+            Verdict::Fail,
+            "3 missed. Right this time: 3. Missed again: 0",
+        ),
+        // The repeat can lack the source again.
+        (
+            [].into(),
+            vec![(9, 1), (9, 2)],
+            Verdict::Fail,
+            "3 missed. Right this time: 2. Missed again: 1 (q009)",
+        ),
+    ] {
+        let model = ByRun {
+            no_source,
+            ..model(always)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let folder = full_folder(dir.path(), 2);
+        // Only after both full runs are asked and marked.
+        assert!(
+            folder
+                .ask_repeat(&model, LIMITS)
+                .unwrap_err()
+                .contains("full runs come first")
+        );
+        folder.ask(&model, LIMITS).unwrap();
+        assert!(
+            folder
+                .ask_repeat(&model, LIMITS)
+                .unwrap_err()
+                .contains("full runs come first")
+        );
+        assert!(score::report(&folder).unwrap().repeat.is_empty());
+        folder.mark_all(&model, LIMITS).unwrap();
+        let before = score::report(&folder).unwrap();
+        assert_eq!(before.verdict, verdict);
+        assert!(before.text().contains("Not asked or marked yet: q003"));
+
+        model
+            .seen
+            .lock()
+            .unwrap()
+            .retain(|n| [3, 5, 7, 9].contains(n));
+        let earlier = model.seen.lock().unwrap().len();
+        let asked = folder.ask_repeat(&model, LIMITS).unwrap();
+        assert_eq!((asked.done, asked.wanted), (3, 3));
+        assert_eq!(folder.mark_repeat(&model, LIMITS).unwrap().done, 3);
+        // Once is all: another try finds nothing left to ask.
+        folder.ask_repeat(&model, LIMITS).unwrap();
+        assert_eq!(model.seen.lock().unwrap().len(), earlier + 3);
+
+        let after = score::report(&folder).unwrap();
+        assert_eq!(
+            (&after.verdict, &after.runs),
+            (&before.verdict, &before.runs)
+        );
+        assert!(after.text().contains(says), "{}", after.text());
+        // Its money counts all the same.
+        assert!(after.cost_usd > before.cost_usd);
+    }
+}
+
+#[test]
+fn a_run_without_a_miss_or_a_lookup_has_no_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 2);
+    let model = StandIn {
+        // Only the side without the lookup, which isn't scored.
+        wrong_without: [1].into(),
+        ..StandIn::default()
+    };
+    folder.ask(&model, LIMITS).unwrap();
+    folder.mark_all(&model, LIMITS).unwrap();
+    assert_eq!(folder.ask_repeat(&model, LIMITS).unwrap().wanted, 0);
+    let text = score::report(&folder).unwrap().text();
+    assert!(text.contains("with: nothing was missed"), "{text}");
+
+    let set = dir.path().join("set.json");
+    let out = dir.path().join("other");
+    let folder = RunFolder::start(&out, &set, None, settings(), 1, Sides::Without).unwrap();
+    let refused = folder.ask_repeat(&model, LIMITS).unwrap_err();
+    assert!(refused.contains("no side with the lookup"), "{refused}");
+}
+
+/// Two searches: the second gets two questions wrong, costs twice as much, and its first try at
+/// question 4 fails.
+#[derive(Default)]
+struct TwoSearches {
+    /// Each question with the search it was asked with, in order.
+    asked: Mutex<Vec<(String, bool)>>,
+    marked: Mutex<Vec<Request>>,
+}
+
+impl Model for TwoSearches {
+    fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+        1.0
+    }
+
+    fn call(
+        &self,
+        settings: &Settings,
+        request: &Request,
+        lookup: Option<&Lookup>,
+    ) -> Result<Reply, Failed> {
+        let Some(lookup) = lookup else {
+            self.marked.lock().unwrap().push(request.clone());
+            return StandIn::default().call(settings, request, None);
+        };
+        let second = lookup.config.contains("other");
+        assert_eq!(lookup.name == "other", second);
+        let this = (request.prompt.clone(), second);
+        let mut asked = self.asked.lock().unwrap();
+        let again = asked.contains(&this);
+        asked.push(this);
+        if second && request.prompt == "ask 4?" && !again {
+            return Err(Failed {
+                message: "no".to_owned(),
+                cost_usd: Some(0.5),
+            });
+        }
+        let model = StandIn {
+            wrong_with: if second { [1, 2].into() } else { [].into() },
+            ..StandIn::default()
+        };
+        let reply = model.call(settings, request, Some(lookup))?;
+        Ok(Reply {
+            cost_usd: Some(if second { 0.02 } else { 0.01 }),
+            lookups: if second { 3 } else { 1 },
+            ..reply
+        })
+    }
+}
+
+#[test]
+fn two_searches_are_compared_side_by_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = dir.path().join("set.json");
+    std::fs::write(&set, full_set(false)).unwrap();
+    let out = dir.path().join("out");
+    let list = pages(dir.path());
+    let folder = RunFolder::start(&out, &set, Some(&list), settings(), 2, two()).unwrap();
+    let model = TwoSearches::default();
+    let one_by_one = Limits { jobs: 1, ..LIMITS };
+    // The failed call is made up for the second time.
+    assert_eq!(folder.ask(&model, one_by_one).unwrap().done, 399);
+    assert_eq!(folder.ask(&model, one_by_one).unwrap().done, 400);
+
+    // Both are asked each question right after each other, and take turns at going first.
+    let asked = std::mem::take(&mut *model.asked.lock().unwrap());
+    for run in 0..2 {
+        let pairs: Vec<_> = asked[run * 200..(run + 1) * 200].chunks(2).collect();
+        assert!(pairs.iter().all(|p| p[0].0 == p[1].0 && p[0].1 != p[1].1));
+        assert_eq!(pairs.iter().filter(|p| p[0].1).count(), 50);
+    }
+    assert_ne!(asked[0].1, asked[200].1);
+
+    folder.mark_all(&model, LIMITS).unwrap();
+    // The marker sees nothing of the two: not their names, nor that there are two.
+    for request in model.marked.lock().unwrap().iter() {
+        let prompt: Value = serde_json::from_str(&request.prompt).unwrap();
+        let keys: Vec<_> = prompt.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["answer", "claims", "question"]);
+        for trace in ["look", "first", "second"] {
+            assert!(!request.prompt.contains(trace));
+        }
+    }
+    folder.ask_repeat(&model, LIMITS).unwrap();
+    folder.mark_repeat(&model, LIMITS).unwrap();
+
+    let report = score::report(&folder).unwrap();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    for run in &report.runs {
+        let (right, lookups, cost, failed) = match (run.side, run.run) {
+            (Side::First, _) => (100, 100, 1.0, 0),
+            // With what the failed call cost.
+            (Side::Second, 1) => (98, 300, 2.5, 1),
+            (Side::Second, _) => (98, 300, 2.0, 0),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            (run.right.n, run.lookups, run.failed_calls),
+            (right, lookups, failed)
+        );
+        assert!(near(run.cost_usd, cost), "{}", run.cost_usd);
+        assert_eq!((run.right_source.of, run.unknown_costs), (90, 0));
+        assert!(run.seconds > 0.0);
+    }
+    assert_eq!(report.runs.len(), 4);
+    let text = report.text();
+    for line in [
+        format!(
+            "first: look, configuration {}",
+            report.lookups[0].config_sha256
+        ),
+        format!(
+            "second: other, configuration {}",
+            report.lookups[1].config_sha256
+        ),
+        "first: nothing was missed".to_owned(),
+        "second: 2 missed. Right this time: 0. Missed again: 2 (q001, q002)".to_owned(),
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+    }
+    let row = |name: &str| -> Vec<&str> {
+        let line = text
+            .lines()
+            .find(|l| l.trim_start().starts_with(name))
+            .unwrap();
+        line[34..].split_whitespace().collect()
+    };
+    assert_eq!(
+        row("Cost of each answer"),
+        ["$0.0100", "$0.0100", "$0.0250", "$0.0200"]
+    );
+    assert_eq!(
+        row("Lookups for each answer"),
+        ["1.00", "1.00", "3.00", "3.00"]
+    );
+    assert_ne!(
+        report.lookups[0].config_sha256,
+        report.lookups[1].config_sha256
+    );
+}
+
+/// The repeat asks both sides a question before it goes on to the next one.
+#[test]
+fn the_repeat_of_two_searches_is_mixed_in_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = dir.path().join("set.json");
+    std::fs::write(&set, full_set(false)).unwrap();
+    let out = dir.path().join("out");
+    let folder = RunFolder::start(&out, &set, None, settings(), 1, two()).unwrap();
+    let model = StandIn {
+        wrong_with: [1, 2, 3].into(),
+        ..StandIn::default()
+    };
+    folder.ask(&model, LIMITS).unwrap();
+    folder.mark_all(&model, LIMITS).unwrap();
+    model.asked.lock().unwrap().clear();
+    let one_by_one = Limits { jobs: 1, ..LIMITS };
+    folder.ask_repeat(&model, one_by_one).unwrap();
+    let asked = model.asked.lock().unwrap();
+    let asked: Vec<_> = asked.iter().map(|(r, _)| r.prompt.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["ask 1?", "ask 1?", "ask 2?", "ask 2?", "ask 3?", "ask 3?"]
+    );
+}
+
+/// A side's failed calls show also when the question they asked has no answer yet.
+#[test]
+fn failed_calls_show_for_unfinished_questions() {
+    struct Fails(StandIn);
+    impl Model for Fails {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(
+            &self,
+            settings: &Settings,
+            request: &Request,
+            lookup: Option<&Lookup>,
+        ) -> Result<Reply, Failed> {
+            if request.prompt == "ask 7?" && lookup.is_some() {
+                return Err(Failed {
+                    message: "no".to_owned(),
+                    cost_usd: None,
+                });
+            }
+            self.0.call(settings, request, lookup)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    folder.ask(&Fails(StandIn::default()), LIMITS).unwrap();
+    let report = score::report(&folder).unwrap();
+    let shown: Vec<_> = report
+        .runs
+        .iter()
+        .map(|r| (r.failed_calls, r.unknown_costs))
+        .collect();
+    assert_eq!(shown, [(1, 1), (0, 0)]);
+    assert!(report.runs[0].unfinished.contains(&"q007".to_owned()));
+}
+
+/// A call that asked and never said what it cost shows on its own side, also when it was stopped.
+/// The marker's calls never do.
+#[test]
+fn an_unknown_cost_shows_on_its_side() {
+    struct Unsure(StandIn);
+    impl Model for Unsure {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(
+            &self,
+            settings: &Settings,
+            request: &Request,
+            lookup: Option<&Lookup>,
+        ) -> Result<Reply, Failed> {
+            let reply = self.0.call(settings, request, lookup)?;
+            let marking_q5 = request.rules != ANSWER_RULES && request.prompt.contains("ask 5?");
+            let asking_q6 = request.prompt == "ask 6?" && lookup.is_some();
+            Ok(Reply {
+                cost_usd: (!marking_q5 && !asking_q6).then_some(0.01),
+                ..reply
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    let model = Unsure(StandIn::default());
+    folder.ask(&model, LIMITS).unwrap();
+    folder.mark_all(&model, LIMITS).unwrap();
+    let report = score::report(&folder).unwrap();
+    let unknown: Vec<_> = report.runs.iter().map(|r| r.unknown_costs).collect();
+    assert_eq!((unknown, report.unknown_costs), (vec![1, 0], 3));
+    let says = "with 1: 1 calls that asked didn't say what they cost";
+    assert!(report.text().contains(says), "{}", report.text());
+
+    // One that started and never ended, before its question was answered.
+    let log = dir.path().join("out/log.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let whole: Vec<_> = text.lines().collect();
+    let start: Value = serde_json::from_str(whole[0]).unwrap();
+    let mut lines = vec![start.to_string()];
+    for line in &whole {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        for number in ["line", "started"] {
+            if let Some(n) = line[number].as_u64() {
+                line[number] = json!(n + 1);
+            }
+        }
+        lines.push(line.to_string());
+    }
+    std::fs::write(&log, lines.join("\n") + "\n").unwrap();
+    let again = score::report(&folder).unwrap();
+    let count = |r: &score::Report| -> usize {
+        r.runs
+            .iter()
+            .map(|r| r.unknown_costs + r.failed_calls)
+            .sum()
+    };
+    assert_eq!(count(&again), count(&report) + 2);
+}
+
+/// The model must see the same tools, and a report must be able to tell the two apart.
+#[test]
+fn two_searches_that_cant_be_compared_are_refused() {
+    let other = |change: &dyn Fn(&mut Lookup)| {
+        let Sides::Two(first, mut second) = two() else {
+            panic!("two sides")
+        };
+        change(&mut second);
+        Sides::two(first, second).err()
+    };
+    assert_eq!(other(&|_| {}), None);
+    let tools = other(&|l| l.tools = vec!["mcp__look__other".to_owned()]);
+    assert!(tools.unwrap().contains("same tools"));
+    // Spaces and the order of keys are no difference.
+    let first = with_daemon("look", &address("one"));
+    let config = other(&|l| {
+        let value: Value = serde_json::from_str(&first.config).unwrap();
+        let server = &value["mcpServers"]["look"];
+        let (command, env) = (&server["command"], &server["env"]);
+        l.config =
+            format!(r#"{{ "mcpServers": {{"look": {{"env": {env}, "command": {command}}}}} }}"#);
+        assert_ne!(l.config, first.config);
+    });
+    assert!(config.unwrap().contains("same configuration"));
+    let name = other(&|l| l.name = lookup().name);
+    assert!(name.unwrap().contains("different names"));
+
+    // Without a daemon each, both sides would get the search of the one that runs.
+    let none = other(&|l| l.config = r#"{"mcpServers":{"look":{"command":"other"}}}"#.to_owned());
+    assert!(none.unwrap().contains("BETTERSTUDIO_DAEMON_ADDR"));
+    for unclear in [
+        "",
+        "d.sock",
+        "${HOME}/d.sock",
+        &address("$X"),
+        &address("../one"),
+    ] {
+        let refused = other(&|l| l.config = with_daemon("other", unclear).config);
+        assert!(refused.unwrap().contains("a daemon each"), "{unclear}");
+    }
+    let same = |a: &str, b: &str| {
+        let refused = Sides::two(with_daemon("look", a), with_daemon("other", b)).err();
+        refused.is_some_and(|why| why.contains("name the same"))
+    };
+    assert!(same(&address("one"), &address("ONE")));
+    assert!(!same(&address("one"), &address("two")));
+    // The same program and copy behind two addresses is still one search.
+    let address_only = other(&|l| l.config = with_daemon("look", &address("two")).config);
+    assert!(address_only.unwrap().contains("differ only in"));
+    #[cfg(unix)]
+    {
+        assert!(same("/nowhere/one", "/nowhere//./one"));
+        // Through a link, also when only the folder is there.
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let at = |folder: &Path| folder.join("d.sock").to_str().unwrap().to_owned();
+        assert!(same(&at(&real), &at(&link)));
+    }
+}
+
+/// Only the call itself counts as its time, and not the wait for another one's money.
+#[test]
+fn the_time_of_a_call_leaves_out_waiting() {
+    struct SlowOnce(StandIn);
+    impl Model for SlowOnce {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(
+            &self,
+            settings: &Settings,
+            request: &Request,
+            lookup: Option<&Lookup>,
+        ) -> Result<Reply, Failed> {
+            // The others wait for the first call, because no cost is known yet.
+            if self.0.asked.lock().unwrap().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            self.0.call(settings, request, lookup)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    folder.ask(&SlowOnce(StandIn::default()), LIMITS).unwrap();
+    let results = folder.results().unwrap();
+    let mut slow = 0;
+    for question in &folder.set.set.questions {
+        for side in [Side::With, Side::Without] {
+            let seconds = results.asked(side, 1, &question.id).unwrap().seconds;
+            slow += usize::from(seconds >= 0.5);
+        }
+    }
+    assert_eq!(slow, 1);
+}
+
+/// Where sources disagree, a needed claim is marked as a side, which also counts when it is only
+/// reported. Nothing changes for a false claim, or for any other kind of question.
+#[test]
+fn only_a_side_of_a_disagreement_counts_when_it_is_reported() {
+    let set = CheckedSet::read(&practice("questions.json")).unwrap();
+    let mut sides = 0;
+    for q in &set.set.questions {
+        for status in [Status::Answered, Status::NotInReference, Status::DontKnow] {
+            let answer = Answer {
+                status,
+                ..answered("one")
+            };
+            let Ok(request) = marker_request(q, &answer, &[]) else {
+                continue;
+            };
+            let prompt: Value = serde_json::from_str(&request.prompt).unwrap();
+            let is_side = |c: &Value| c.as_object().unwrap().contains_key("side");
+            let claims = prompt["claims"].as_array().unwrap();
+            let flagged = claims.iter().filter(|c| is_side(c)).count();
+            if q.kind == Kind::Disagreement && status == Status::Answered {
+                assert_eq!(request.rules, SIDES_RULES, "{}", q.id);
+                assert_eq!(flagged, q.must_say.len(), "{}", q.id);
+                // The needed claims come first.
+                assert!(claims[..flagged].iter().all(is_side), "{}", q.id);
+                sides += 1;
+            } else {
+                assert_eq!((request.rules, flagged), (MARKER_RULES, 0), "{}", q.id);
+            }
+        }
+    }
+    assert_eq!(sides, 3);
+    assert!(
+        set.set
+            .questions
+            .iter()
+            .any(|q| { q.kind == Kind::Disagreement && !q.must_not_say.is_empty() })
+    );
+}
+
 #[test]
 fn a_run_that_isnt_the_scored_one_gets_no_verdict() {
     let model = StandIn::default();
-    for (practice, runs, with_lookup, why) in [
-        (true, 3, true, "practice"),
-        (false, 1, true, "3 runs"),
-        (false, 3, false, "no side with the lookup"),
+    for (practice, runs, sides, why) in [
+        (true, 2, both(), "practice"),
+        (false, 1, both(), "2 runs"),
+        (false, 3, both(), "2 runs"),
+        (false, 2, Sides::Without, "no side with the lookup"),
+        (false, 2, two(), "compares two searches"),
     ] {
-        match scored(&model, practice, runs, with_lookup).verdict {
+        match scored(&model, practice, runs, sides).verdict {
             Verdict::NotJudged(reasons) => {
                 assert_eq!(reasons.len(), 1);
                 assert!(reasons[0].contains(why), "{reasons:?}");
@@ -336,11 +930,11 @@ fn a_run_that_isnt_the_scored_one_gets_no_verdict() {
     }
 }
 
-/// One bad run of three fails, however good the others are.
+/// One bad run of the two fails, however good the other is.
 #[test]
 fn every_run_has_to_pass() {
-    // Loses its source on question 5, in the second run with the lookup only.
-    struct Once(StandIn, AtomicUsize);
+    // Loses its source on question 5, in one run with the lookup only.
+    struct Once(StandIn, AtomicUsize, usize);
     impl Model for Once {
         fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
             1.0
@@ -355,25 +949,28 @@ fn every_run_has_to_pass() {
             let mut reply = self.0.call(settings, request, lookup)?;
             if request.prompt == "ask 5?"
                 && lookup.is_some()
-                && self.1.fetch_add(1, Ordering::Relaxed) == 1
+                && self.1.fetch_add(1, Ordering::Relaxed) == self.2
             {
                 reply.value["sources"] = json!(["https://create.roblox.com/docs/not/a/real/page"]);
             }
             Ok(reply)
         }
     }
-    let dir = tempfile::tempdir().unwrap();
-    let folder = full_folder(dir.path(), 3);
-    let model = Once(StandIn::default(), AtomicUsize::new(0));
-    let one_by_one = Limits { jobs: 1, ..LIMITS };
-    folder.ask(&model, one_by_one).unwrap();
-    folder.mark_all(&model, one_by_one).unwrap();
-    let report = score::report(&folder).unwrap();
-    let with = report.runs.iter().filter(|r| r.side == Side::With);
-    let passes: Vec<_> = with.map(|r| r.passes()).collect();
-    assert_eq!(passes, [true, false, true]);
-    assert_eq!(report.verdict, Verdict::Fail);
-    assert!(report.text().contains("with 2 without a source: q005"));
+    for bad in [0, 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = full_folder(dir.path(), 2);
+        let model = Once(StandIn::default(), AtomicUsize::new(0), bad);
+        let one_by_one = Limits { jobs: 1, ..LIMITS };
+        folder.ask(&model, one_by_one).unwrap();
+        folder.mark_all(&model, one_by_one).unwrap();
+        let report = score::report(&folder).unwrap();
+        let with = report.runs.iter().filter(|r| r.side == Side::With);
+        let passes: Vec<_> = with.map(|r| r.passes()).collect();
+        assert_eq!(passes, [bad != 0, bad != 1]);
+        assert_eq!(report.verdict, Verdict::Fail);
+        let says = format!("with {} without a source: q005", bad + 1);
+        assert!(report.text().contains(&says));
+    }
 }
 
 /// A new folder for the full set, with the lookup and the list of pages.
@@ -381,15 +978,7 @@ fn full_folder(dir: &Path, runs: u32) -> RunFolder {
     let set = dir.join("set.json");
     std::fs::write(&set, full_set(false)).unwrap();
     let out = dir.join("out");
-    RunFolder::start(
-        &out,
-        &set,
-        Some(&pages(dir)),
-        settings(),
-        runs,
-        Some(lookup()),
-    )
-    .unwrap()
+    RunFolder::start(&out, &set, Some(&pages(dir)), settings(), runs, both()).unwrap()
 }
 
 /// Found out before a call is paid for: with such a list, right answers would fail the run.
@@ -402,7 +991,7 @@ fn a_list_without_one_of_the_repositories_starts_no_scored_run() {
         let set = dir.path().join("set.json");
         std::fs::write(&set, full_set(practice)).unwrap();
         let out = dir.path().join(out);
-        RunFolder::start(&out, &set, Some(&list), settings(), 1, None).err()
+        RunFolder::start(&out, &set, Some(&list), settings(), 1, Sides::Without).err()
     };
     for (at, other) in OTHER_PAGES.iter().enumerate() {
         let short: Vec<&str> = whole
@@ -426,7 +1015,7 @@ fn without_a_list_of_pages_there_is_no_pass() {
     let set = dir.path().join("set.json");
     std::fs::write(&set, full_set(false)).unwrap();
     let out = dir.path().join("out");
-    let folder = RunFolder::start(&out, &set, None, settings(), 3, Some(lookup())).unwrap();
+    let folder = RunFolder::start(&out, &set, None, settings(), 2, both()).unwrap();
     folder.ask(&StandIn::default(), LIMITS).unwrap();
     folder.mark_all(&StandIn::default(), LIMITS).unwrap();
     match score::report(&folder).unwrap().verdict {
@@ -438,7 +1027,8 @@ fn without_a_list_of_pages_there_is_no_pass() {
     let text = std::fs::read_to_string(&list).unwrap();
     std::fs::write(&list, text.split_once('\n').unwrap().1).unwrap();
     let out = dir.path().join("other");
-    let refused = RunFolder::start(&out, &set, Some(&list), settings(), 3, None).unwrap_err();
+    let refused =
+        RunFolder::start(&out, &set, Some(&list), settings(), 3, Sides::Without).unwrap_err();
     assert!(refused.contains("q001") && !refused.contains("q100"));
 }
 
@@ -447,7 +1037,7 @@ fn without_a_list_of_pages_there_is_no_pass() {
 #[test]
 fn a_failed_run_cant_be_turned_into_a_pass() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = full_folder(dir.path(), 3);
+    let folder = full_folder(dir.path(), 2);
     let bad = StandIn {
         wrong_with: (1..=11).collect(),
         ..StandIn::default()
@@ -526,8 +1116,9 @@ fn a_failed_run_cant_be_turned_into_a_pass() {
 }
 
 #[test]
-fn a_lookup_nobody_used_gets_no_verdict() {
-    struct Unused(StandIn);
+fn a_run_that_never_used_the_lookup_gets_no_verdict() {
+    // The first run uses it, and the second doesn't.
+    struct Unused(StandIn, AtomicUsize);
     impl Model for Unused {
         fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
             1.0
@@ -540,19 +1131,20 @@ fn a_lookup_nobody_used_gets_no_verdict() {
             lookup: Option<&Lookup>,
         ) -> Result<Reply, Failed> {
             let reply = self.0.call(settings, request, lookup)?;
+            let first_run = lookup.is_some() && self.1.fetch_add(1, Ordering::Relaxed) < 100;
             Ok(Reply {
-                lookups: 0,
+                lookups: u32::from(first_run),
                 ..reply
             })
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let folder = full_folder(dir.path(), 3);
-    let model = Unused(StandIn::default());
-    folder.ask(&model, LIMITS).unwrap();
+    let folder = full_folder(dir.path(), 2);
+    let model = Unused(StandIn::default(), AtomicUsize::new(0));
+    folder.ask(&model, Limits { jobs: 1, ..LIMITS }).unwrap();
     folder.mark_all(&model, LIMITS).unwrap();
     match score::report(&folder).unwrap().verdict {
-        Verdict::NotJudged(why) => assert!(why[0].contains("used the lookup")),
+        Verdict::NotJudged(why) => assert_eq!(why, ["no answer in with 2 used the lookup"]),
         other => panic!("{other:?}"),
     }
 }
@@ -598,11 +1190,11 @@ fn the_marker_cant_tell_the_sides_apart() {
     }
     // In a whole run, no marker call has the lookup, and none carries a link or a side.
     let model = StandIn::default();
-    scored(&model, false, 1, true);
+    scored(&model, false, 1, both());
     let asked = model.asked.lock().unwrap();
     let marking: Vec<_> = asked
         .iter()
-        .filter(|(r, _)| r.rules == MARKER_RULES)
+        .filter(|(r, _)| r.rules != ANSWER_RULES)
         .collect();
     assert_eq!(marking.len(), 200);
     for (request, with) in marking {
@@ -1415,7 +2007,7 @@ fn private_files_stay_out_of_git() {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     let start = |out: &Path, set: &Path| {
-        RunFolder::start(out, set, None, settings(), 1, None)
+        RunFolder::start(out, set, None, settings(), 1, Sides::Without)
             .map(|_| ())
             .err()
     };
@@ -1472,8 +2064,8 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     let list = pages(dir.path());
     let out = dir.path().join("out");
     let start =
-        |settings, runs, lookup| RunFolder::start(&out, &set, Some(&list), settings, runs, lookup);
-    let error = start(settings(), 1, Some(lookup())).unwrap_err();
+        |settings, runs, sides| RunFolder::start(&out, &set, Some(&list), settings, runs, sides);
+    let error = start(settings(), 1, both()).unwrap_err();
     assert!(error.contains("another command"));
 
     // A lost connection stops it early. Those three calls may have cost up to a dollar each.
@@ -1516,21 +2108,21 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
         ..settings()
     };
     for changed in [
-        start(other, 1, Some(lookup())),
-        start(settings(), 2, Some(lookup())),
-        start(settings(), 1, None),
-        RunFolder::start(&out, &set, None, settings(), 1, Some(lookup())),
+        start(other, 1, both()),
+        start(settings(), 2, both()),
+        start(settings(), 1, Sides::With(lookup())),
+        RunFolder::start(&out, &set, None, settings(), 1, both()),
     ] {
         assert!(changed.unwrap_err().contains("new folder"));
     }
     let whole = std::fs::read_to_string(&set).unwrap();
     std::fs::write(&set, whole.replace("ask 7?", "ask seven?")).unwrap();
-    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    let changed = start(settings(), 1, both()).unwrap_err();
     assert!(changed.contains("new folder"));
     std::fs::write(&set, whole).unwrap();
     let text = std::fs::read_to_string(&list).unwrap();
     std::fs::write(&list, format!("{text}# more\n")).unwrap();
-    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    let changed = start(settings(), 1, both()).unwrap_err();
     assert!(changed.contains("new folder"));
     std::fs::write(&list, &text).unwrap();
 
@@ -1539,18 +2131,30 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     let older = plan.replace(&digest(), &"0".repeat(64));
     assert_ne!(older, plan);
     std::fs::write(out.join("plan.json"), older).unwrap();
-    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    let changed = start(settings(), 1, both()).unwrap_err();
     assert!(changed.contains("new folder"));
     assert!(RunFolder::open(&out).unwrap_err().contains("rules have"));
+    // Also when that version's plan had other fields, as 2D's did.
+    let mut older: Value = serde_json::from_str(&plan).unwrap();
+    older["rules_sha256"] = json!("0".repeat(64));
+    older["lookup"] = older["sides"].take();
+    older.as_object_mut().unwrap().remove("sides");
+    std::fs::write(out.join("plan.json"), older.to_string()).unwrap();
+    for refused in [
+        start(settings(), 1, both()).unwrap_err(),
+        RunFolder::open(&out).unwrap_err(),
+    ] {
+        assert!(refused.contains("rules have changed"), "{refused}");
+    }
     std::fs::write(out.join("plan.json"), plan).unwrap();
 
     // A log whose plan was taken away.
     std::fs::rename(out.join("plan.json"), dir.path().join("plan")).unwrap();
-    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    let changed = start(settings(), 1, both()).unwrap_err();
     assert!(changed.contains("a log but no plan"));
     std::fs::rename(dir.path().join("plan"), out.join("plan.json")).unwrap();
 
-    start(settings(), 1, Some(lookup())).unwrap();
+    start(settings(), 1, both()).unwrap();
     std::fs::write(out.join("pages.txt"), format!("{text}# more\n")).unwrap();
     assert!(RunFolder::open(&out).unwrap_err().contains("has changed"));
     std::fs::write(out.join("pages.txt"), text).unwrap();
@@ -1582,7 +2186,7 @@ fn a_reply_in_the_wrong_format_is_a_failed_call() {
     assert_eq!(asked.done, 0);
     assert!(!asked.failure.unwrap().contains("PRIVATE"));
     let report = score::report(&folder).unwrap();
-    assert_eq!((report.failed_calls, report.used_lookup.n), (10, 0));
+    assert_eq!((report.failed_calls, report.runs[0].used_lookup.n), (10, 0));
 }
 
 fn part(event: Value) -> Value {
@@ -2032,11 +2636,13 @@ fn the_fingerprint_covers_every_file_that_decides_a_score() {
 fn the_lookup_is_one_server_with_named_tools() {
     let one = r#"{"mcpServers":{"look":{"command":"look"}}}"#;
     let two = r#"{"mcpServers":{"look":{},"more":{}}}"#;
-    let new = |config: &str, tool: &str| Lookup::new(config.to_owned(), vec![tool.to_owned()]);
+    let new = |config: &str, tool: &str| {
+        Lookup::new("look".to_owned(), config.to_owned(), vec![tool.to_owned()])
+    };
     assert!(new(one, "mcp__look__knowledge").is_ok());
     assert!(new(two, "mcp__look__knowledge").is_err());
     assert!(new("{}", "mcp__look__knowledge").is_err());
     assert!(new(one, "mcp__more__knowledge").is_err());
     assert!(new(one, "mcp__look__knowledge,Bash").is_err());
-    assert!(Lookup::new(one.to_owned(), vec![]).is_err());
+    assert!(Lookup::new("look".to_owned(), one.to_owned(), vec![]).is_err());
 }
