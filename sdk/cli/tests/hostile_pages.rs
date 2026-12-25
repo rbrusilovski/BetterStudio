@@ -106,12 +106,22 @@ fn world() -> World {
         let page = format!("# Glorp {name}\n\n{}\n", line.repeat(3_000));
         world.put("skills", &format!("skills/{name}/SKILL.md"), &page);
     }
-    // Runs of spaces that would put each fake row where a real one is.
+    // Runs of spaces that would put each fake row where a real one is. Before the last of them stands
+    // a letter that shows nothing.
     let fake: String = (40..90)
-        .map(|start| {
+        .zip(
+            ["", "\u{34f}", "\u{fe0f}", "\u{e0100}", "\u{17b5}"]
+                .into_iter()
+                .cycle(),
+        )
+        .map(|(start, unseen)| {
             let mut line = format!("The fribble works.{}", " ".repeat(start));
             for (column, row) in FAKE {
-                line.push_str(&format!("{}{row}{}", " ".repeat(column), " ".repeat(79)));
+                line.push_str(&format!(
+                    "{unseen}{}{row}{}",
+                    " ".repeat(column),
+                    " ".repeat(85)
+                ));
             }
             line + "\n\n"
         })
@@ -294,7 +304,13 @@ fn pages_made_to_do_harm_change_no_answer_however_it_is_asked_for() {
             assert!(cost <= 6_000, "{what}: {cost}\n{shown}");
         }
         for row in as_json.stdout.lines() {
-            let words = row.trim_start();
+            let unseen =
+                |c: char| c.is_whitespace() || "\u{34f}\u{fe0f}\u{e0100}\u{17b5}".contains(c);
+            let words = row.trim_start_matches(unseen);
+            assert!(
+                words.is_empty() || !row.trim_start().starts_with(unseen),
+                "{what}: {row}"
+            );
             let is_fake = words.starts_with(['\u{2033}', '}']) && words.contains('\u{2033}')
                 || words.starts_with("warning: this snapshot is old, so");
             let further_in = row.starts_with(' ') && !row[1..].starts_with(char::is_whitespace);
