@@ -1,6 +1,8 @@
 # 2H: is search by meaning better than the word search?
 
-Stage 2H, pull request 2. **State on 2026-12-25: the cheap trial is done, and the candidate passed the first gate, narrowly.** Nothing here is in the product. The second gate, with an agent that answers, is NOT RUN.
+**The stage was stopped on 2026-12-25, and nothing of it is shipped: see [outcome.md](outcome.md).** This page is the record of the cheap trial (pull request 2), as it stood before the search was built.
+
+The candidate passed the first gate, narrowly. The second gate, with an agent that answers, is NOT RUN.
 
 **Short answer: on hidden everyday questions, the word search joined with one small model finds more right pages, and it passed with little to spare.** As a person types them, 26 of 100 instead of 16. As an agent would search, 67 instead of 57. One question fewer gained as typed would have been a FAIL. Whether it helps an agent that answers isn't known yet.
 
@@ -124,7 +126,7 @@ None of the 60 is lost at either number.
 | 4. Rules fixed first | **PASS.** The rules, the candidate, the model and the hidden questions were fixed, each with a hash, before either search was asked a hidden question. Nothing was changed afterwards |
 | 5. First gate | **PASS**, narrowly, in both wordings. Scored by a separate thread on hidden questions that the builder never saw |
 | 6. Exact names first | **PASS** on the trial: 12,034 names (10,016 real, 2,000 made up from them, 18 questions with a made-up or misplaced name). The first passage is the same for all. Further down, 9,613 answers do differ: a bare name now brings up more passages than its entry. What this doesn't cover is under the table |
-| 7. Second gate, paid | **NOT RUN.** It waits for the search in the product and for Rik's yes |
+| 7. Second gate, paid | **NOT RUN.** Rik stopped the stage before it: [outcome.md](outcome.md) |
 | 8. Fits on a computer | A first look, on 4 cloud cores. **NOT RUN** on Rik's Mac |
 | 8, open | **Over the limit as measured:** 1.1 GB of memory while preparing against 300 MB more, and mostly 131 to 142 s against 2 minutes (131 s in the scored run, 114 s in a reviewer's). Both must be solved, and measured on Rik's Mac, before anything ships |
 | Shipping, open | It needs ONNX Runtime, a C++ library, on every system. Nobody has built BetterStudio with it on Windows or macOS, or decided to take it on |
