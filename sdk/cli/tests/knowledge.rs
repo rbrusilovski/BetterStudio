@@ -224,7 +224,7 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
     world.put(
         "docs",
         "content/en-us/whirring.md",
-        "# Whirring\n\nIt stopped.\n",
+        &PAGE.replace("Widgets", "Gadgets"),
     );
     world.move_to('3', "2026-02-03T00:00:00Z");
     world.only_fetch(&setup.place()).unwrap();
@@ -307,7 +307,9 @@ fn an_update_that_makes_answers_worse_is_never_offered() {
     assert_eq!(answers["worse"], true);
     assert_eq!(
         answers["reasons"],
-        json!(["1 of 3 pages are gone, and at most 2% may be"])
+        json!([
+            "1 of 3 pages are gone or lost more than half of their text, and at most 2% may be"
+        ])
     );
     let right_page = json!({"before": 1, "after": 0, "of": 94});
     assert_eq!(answers["right_page"], right_page);

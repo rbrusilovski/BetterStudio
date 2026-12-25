@@ -270,20 +270,36 @@ If a `fetch` stops for any reason, the copy in use and the one from before stay 
 
 ### When an update is worse
 
-`fetch` and `changes` say it, and `use` refuses such an update. `use` compares again at that moment, whatever was shown before. This BetterStudio asks the copy in use and the update the same things, without a model or the internet ([`src/worse.rs`](src/worse.rs)). It takes a few seconds. The update is worse when any of these is true:
+`fetch` and `changes` say it, and `use` refuses such an update. `use` compares again at that moment, whatever was shown before, and then looks at the update once more: one that changed during the comparison isn't used. This BetterStudio asks the copy in use and the update the same things, without a model or the internet ([`src/worse.rs`](src/worse.rs)). It takes a few seconds. The update is worse when any of these is true:
 
 - More than 2 of the 124 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
 - One of our findings or listed disagreements no longer comes up when somebody asks about it in its own words. A disagreement comes up only when no side of it is missing.
-- More than 2% of the names, or of the pages, are gone.
+- More than 2% of the names, or of the pages, are gone. A page that lost more than half of its text counts as gone, because its path and title are still found, and the questions look at nothing else.
 
-The refusal names each question, finding and disagreement that was lost, and ten of the names and of the pages. `changes --all` names all of them. **No option overrides it.**
+The refusal names each question, finding and disagreement that was lost, and ten of the names and of the pages. In those ten, a `?` stands for any letter that isn't usual in a name or path, so that none can pass for a sentence of BetterStudio's. `changes --all` names all of them. **No option overrides it.**
 
-- **What a source was right to remove** goes in `right_losses` in [`sources.json`](sources.json), one exact name or page at a time, as `changes --all` writes it, in the pull request that moves the pins. It stays there when they move on, because another computer may come from an older copy. A question whose page is rightly gone is changed in the practice questions, and a disagreement in `findings.json`.
+- **What a source was right to remove,** or to cut by more than half, goes in `right_losses` in [`sources.json`](sources.json), one exact name or page at a time, as `changes --all` writes it, in the pull request that moves the pins. It stays there when they move on, because another computer may come from an older copy. A question whose page is rightly gone is changed in the practice questions, and a disagreement in `findings.json`.
 - **The copy that passed counts as checked.** `current.json` has the content id that passed, beside the copy it belongs to, so it goes with that copy when you go back, and no other content can have it. A mark in the copy's own `manifest.json` does nothing. Whoever can write in the knowledge folder is trusted: they could also write that mark, or change the copy in use.
-- **Without a copy that answers there is nothing to compare,** so the first copy, or one that takes the place of a damaged one, is used without it. It counts as checked only when its content is what this BetterStudio expects.
-- **Going back is never refused for this.** When a newer update waits that is worse than the copy you go back to, it is deleted, and the copy you leave waits instead.
-- **It notices a big loss, not every one.** 29 of the questions are answered by one guide each and nothing else, because many of the others have a second page that counts as right. In trials that emptied guides but kept their files, on 2026-12-25, half of them empty lost 15 or 22 questions, a tenth lost 5, and both were refused. With one in 20 it depends on which: 2 or 3. One in 50 lost none. `changes` counts all of those pages as changed, so look at that number.
+- **When the copy in use is damaged, the one from before it is compared.** Only when no copy on the computer can answer is an update used without a comparison, and `use` says so. A `fetch` is used at once in place of a copy that can't answer, whatever else is there: it is exactly what this BetterStudio pins, and the pull request that moved the pins compared that.
+- **Going back is never refused for this.** When a newer update waits, it is compared with the copy you go back to, which takes the same few seconds. If it is worse, or can't be compared, it is deleted, and the copy you leave waits instead.
+- **It notices a big loss, not every one.** 29 of the questions are answered by one guide each and nothing else, because many of the others have a second page that counts as right. Trials with the real docs on 2026-12-25:
+
+  | Every guide, unless it says otherwise | Questions fewer | Pages gone or cut | Result |
+  |---|---|---|---|
+  | Emptied | 34 | 934 of 1,178 | refused |
+  | One half of them emptied, or the other | 15 or 22 | 467 | refused |
+  | Cut after 300 characters | 19 | 917 | refused |
+  | Its last 40% cut off | 4 | 0 | refused |
+  | Its last 30% cut off | 4 | 0 | refused |
+  | One in 30 emptied | 2 | 32 | refused |
+  | One in 45 emptied | 1 | 21 | **allowed** |
+  | Its last 20% cut off | 2 | 0 | **allowed** |
+  | Each digit changed to another | 0 | 0 | **allowed** |
+  | All texts of the reference emptied, guides left alone | 4 | 0 | refused |
+
+  The number of questions is a difference, so pages that are added can make up for some that are lost. `changes` counts every one of those pages as changed, so look at that number too.
 - **It can't see a right fact that became a wrong one.** `changes` counts the names and pages that changed, and a person looks. Our findings come with BetterStudio and are asked for by their own titles, so they nearly always come up: mostly it is a disagreement that loses a side.
+- **A BetterStudio from between pull requests 112 and 117** doesn't know what `current.json` says after this one's `use`. It calls the file damaged, and its `use`, `back` and `discard` refuse until its next `fetch`. Lookups still work. An older one ignores it.
 - **A raised `REVISION` or `FORMAT`** can give the same thing another id or kind. Before raising one, try an update from a copy that the older BetterStudio made.
 
 ## What is in it
@@ -335,7 +351,7 @@ BETTERSTUDIO_TRIAL_DOCS="<commit>@<date> pinned <commit>@<date>" cargo test -p b
 
 Only name commits that you found to be on the official branch, as in step 2 above.
 
-Another one changes the pinned docs in eleven ways, seven of them bad, and checks that only those are refused:
+Another one changes the pinned docs in twelve ways, eight of them bad, and checks that only those are refused:
 
 ```sh
 cargo test -p betterstudio-knowledge --test real_worse --release --locked -- --ignored --nocapture

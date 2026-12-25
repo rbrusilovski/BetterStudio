@@ -39,8 +39,8 @@ pub struct Switched {
     pub left: Left,
     /// Why nobody can go back to the one that was, when an update is used and that is so.
     pub no_way_back: Option<String>,
-    /// Whether the update was compared with the copy that was in use, and passed. False when that one
-    /// couldn't answer, and after going back.
+    /// Whether the update was compared with the copy that was in use, or with the one before it when
+    /// that one couldn't answer, and passed. False when no copy could, and after going back.
     pub compared: bool,
     /// Whether what isn't kept is gone from the disk. One still open on Windows is deleted later.
     pub old_one_deleted: bool,
@@ -48,14 +48,20 @@ pub struct Switched {
 
 /// Puts the update that waits in use, unless it makes answers worse ([`crate::worse`]). `accepted`
 /// is what decision 0016 accepts today, and what an update may lose: the sources this build pins.
-pub fn use_update(place: &Place, accepted: &Sources) -> Result<Switched> {
-    switch(place, accepted, Spare::Waiting)
+/// `comparing` is called when the comparison begins, which takes seconds.
+pub fn use_update(
+    place: &Place,
+    accepted: &Sources,
+    comparing: &mut dyn FnMut(),
+) -> Result<Switched> {
+    switch(place, accepted, Spare::Waiting, comparing)
 }
 
 /// Puts the copy from before the last update back in use, exactly as it was. The one in use then
-/// waits, unless something newer does.
-pub fn go_back(place: &Place, accepted: &Sources) -> Result<Switched> {
-    switch(place, accepted, Spare::Before)
+/// waits, unless something newer does. `comparing` is as in [`use_update`]: something newer is
+/// compared too.
+pub fn go_back(place: &Place, accepted: &Sources, comparing: &mut dyn FnMut()) -> Result<Switched> {
+    switch(place, accepted, Spare::Before, comparing)
 }
 
 /// Deletes the update that waits, damaged or not. Returns whether nothing of it is left on disk.
@@ -98,7 +104,12 @@ pub fn nothing(which: Spare) -> Error {
     Error::new(ErrorKind::NoOther, message)
 }
 
-fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
+fn switch(
+    place: &Place,
+    accepted: &Sources,
+    which: Spare,
+    comparing: &mut dyn FnMut(),
+) -> Result<Switched> {
     let change = place.change()?;
     place.check_names()?;
     let refused = |why: String| {
@@ -135,32 +146,45 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
         Err(err) if err.kind == ErrorKind::Damaged => None,
         Err(err) => return Err(err),
     };
-    // Without a copy that answers, there are no answers that this one could make worse.
-    let answers = |copy: &&Snapshot| copy.manifest().standing() != Standing::Wrong;
-    let mut passed = None;
-    if which == Spare::Waiting
-        && let Some(was) = was.as_ref().filter(answers)
-    {
-        if let Some(why) = judged(accepted, was, &next)?.refusal() {
-            return Err(worse(&why));
+    // Without a copy that answers, there are no answers that this one could make worse. The one from
+    // before still has some when the one in use is damaged.
+    let mut compared = None;
+    if which == Spare::Waiting {
+        let in_use = was.as_ref().filter(|copy| answers(copy));
+        let before = match in_use {
+            Some(_) => None,
+            None => opened(place, Spare::Before)?.filter(answers),
+        };
+        if let Some(old) = in_use.or(before.as_ref()) {
+            comparing();
+            compared = Some(judged(accepted, old, &next));
         }
-        passed = Some(next.manifest().content_id.clone());
     }
     let no_way_back = match &was {
         Some(was) if which == Spare::Waiting => unusable(place, accepted, was)?,
         _ => None,
     };
-    // One that can't be used is no reason to give up a copy that can.
-    let newer_waits = which == Spare::Before
-        && match place.open_spare(Spare::Waiting) {
-            Ok(Some(newer)) => {
-                unusable(place, accepted, &newer)?.is_none()
-                    && judged(accepted, &next, &newer)?.refusal().is_none()
-            }
-            Ok(None) => false,
-            Err(err) if err.kind == ErrorKind::Damaged => false,
-            Err(err) => return Err(err),
-        };
+    // One that can't be used, or compared, is no reason to give up a copy that can.
+    let mut newer_waits = false;
+    if which == Spare::Before
+        && let Ok(Some(newer)) = place.open_spare(Spare::Waiting)
+        && let Ok(None) = unusable(place, accepted, &newer)
+    {
+        comparing();
+        let judged = judged(accepted, &next, &newer);
+        newer_waits = judged.is_ok_and(|judged| judged.refusal().is_none())
+            && matches!(changed_since(place, Spare::Waiting, &newer), Ok(None));
+    }
+    // Comparing takes seconds, and others can write to the disk meanwhile. Only what was looked at
+    // goes in use, and what is wrong with it now explains why comparing it failed.
+    if let Some(why) = changed_since(place, which, &next)? {
+        return Err(refused(why));
+    }
+    let compared = compared.transpose()?;
+    if let Some(why) = compared.as_ref().and_then(Judged::refusal) {
+        return Err(worse(&why, was.is_some()));
+    }
+    let passed = compared.map(|_| next.manifest().content_id.clone());
     // Windows deletes no file that is open.
     let now = next.manifest().clone();
     drop(next);
@@ -183,21 +207,51 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
     })
 }
 
+/// A copy that isn't in use, unless it is damaged.
+fn opened(place: &Place, which: Spare) -> Result<Option<Snapshot>> {
+    match place.open_spare(which) {
+        Err(err) if err.kind == ErrorKind::Damaged => Ok(None),
+        copy => copy,
+    }
+}
+
+/// Why `copy`, which isn't in use, is no longer what it was when it was opened, if so.
+fn changed_since(place: &Place, which: Spare, copy: &Snapshot) -> Result<Option<String>> {
+    match place.open_spare(which) {
+        Ok(Some(now)) if now.manifest_sha256() == copy.manifest_sha256() => Ok(None),
+        Ok(_) => Ok(Some("another copy took its place meanwhile".into())),
+        Err(err) if err.kind == ErrorKind::Damaged => Ok(Some(err.why.unwrap_or(err.message))),
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether anything can be looked up in a copy that isn't damaged.
+fn answers(copy: &Snapshot) -> bool {
+    copy.manifest().standing() != Standing::Wrong && copy.manifest().symbols > 0
+}
+
 /// How the answers of `new` compare with those of `old`.
 fn judged(accepted: &Sources, old: &Snapshot, new: &Snapshot) -> Result<Judged> {
     let changes = compare(old, new, &Findings::ours())?;
     judge(old, new, &changes, &accepted.right_losses)
 }
 
-/// The update that waits makes answers worse.
-fn worse(why: &str) -> Error {
+/// The update that waits makes answers worse than the copy in use, or than the one before it when
+/// that one is damaged. What to do goes first: the losses can be many.
+fn worse(why: &str, in_use_is_whole: bool) -> Error {
+    let first = if in_use_is_whole {
+        "The copy in use wasn't changed. `betterstudio knowledge changes --all` names everything \
+         that is gone"
+    } else {
+        "The copy in use is damaged, so it was compared with the one from before, and `betterstudio \
+         knowledge back` returns to that one"
+    };
     Error::new(
         ErrorKind::Refused,
         format!(
-            "the update that waits wasn't used, because it makes answers worse: {why}. The copy in \
-             use wasn't changed. `betterstudio knowledge changes --all` names everything that is \
-             gone, and `betterstudio knowledge discard` deletes the update. No option uses it \
-             anyway: tell Rik or Tay"
+            "the update that waits wasn't used, because it makes answers worse. No option uses it \
+             anyway: tell Rik or Tay. {first}. `betterstudio knowledge discard` deletes the \
+             update. What is worse: {why}"
         ),
     )
 }
@@ -213,6 +267,9 @@ pub fn unusable(place: &Place, accepted: &Sources, copy: &Snapshot) -> Result<Op
     }
     if manifest.standing() == Standing::Wrong {
         return Ok(Some("it isn't what its commits give".into()));
+    }
+    if manifest.symbols == 0 {
+        return Ok(Some("it doesn't have a single API name".into()));
     }
     if manifest.engine_data && place.engine_data_refused() {
         return Ok(Some(

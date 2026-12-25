@@ -39,6 +39,8 @@ pub struct Changes {
     pub pages_gone: Vec<String>,
     /// The ids of pages whose title or text differs.
     pub pages_changed: Vec<String>,
+    /// Those of them that lost more than half of their text.
+    pub pages_cut: Vec<String>,
     /// Listed disagreements with a side whose page says something else now, or is gone.
     pub disagreements: Vec<ChangedDisagreement>,
 }
@@ -104,6 +106,8 @@ pub fn compare(old: &Snapshot, new: &Snapshot, findings: &Findings) -> Result<Ch
         old.is_some_and(|old| old != *page)
     });
     let pages_changed: Vec<String> = both.map(|(id, _)| id.clone()).collect();
+    let cut = |id: &&String| letters(&new_pages[*id]) * 2 < letters(&old_pages[*id]);
+    let pages_cut = pages_changed.iter().filter(cut).cloned().collect();
     let pages_added: Vec<String> = only_in(&new_pages, &old_pages).cloned().collect();
     let pages_gone: Vec<String> = only_in(&old_pages, &new_pages).cloned().collect();
     let pages = [&pages_changed, &pages_added, &pages_gone];
@@ -120,10 +124,16 @@ pub fn compare(old: &Snapshot, new: &Snapshot, findings: &Findings) -> Result<Ch
         newly_deprecated,
         names_changed,
         pages_changed,
+        pages_cut,
         pages_added,
         pages_gone,
         disagreements,
     })
+}
+
+/// How much text a page has. Blanks say nothing.
+fn letters([_, _, text]: &[String; 3]) -> usize {
+    text.chars().filter(|c| !c.is_whitespace()).count()
 }
 
 fn only_in<'a, K: Ord, V>(

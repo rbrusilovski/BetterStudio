@@ -102,7 +102,7 @@
           "minimum": 0
         },
         "pages_lost": {
-          "description": "Pages that are gone, without those that a person looked at and allowed.",
+          "description": "Pages that are gone or lost more than half of their text, without those that a person looked\nat and allowed.",
           "$ref": "#/$defs/KnowledgeList"
         },
         "questions_lost": {
@@ -188,6 +188,10 @@
           "description": "Pages whose title or text differs.",
           "$ref": "#/$defs/KnowledgeList"
         },
+        "pages_cut": {
+          "description": "Those of them that lost more than half of their text.",
+          "$ref": "#/$defs/KnowledgeList"
+        },
         "pages_gone": {
           "description": "Pages that only the snapshot in use has.",
           "$ref": "#/$defs/KnowledgeList"
@@ -201,6 +205,7 @@
         "pages_added",
         "pages_gone",
         "pages_changed",
+        "pages_cut",
         "disagreements",
         "engine_data_not_compared",
         "answers"

@@ -1348,4 +1348,46 @@ mod tests {
             ["polish", "Widget.Speed"]
         );
     }
+
+    /// Each finding and each disagreement is asked about by itself, and one that doesn't come up is
+    /// seen: here there are more about one thing than an answer has room for.
+    #[test]
+    fn a_finding_that_no_longer_comes_up_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = crate::place::Place::at(dir.path().join("knowledge")).unwrap();
+        let mut world = crate::testing::World::new();
+        world.put(
+            "docs",
+            "content/en-us/oil.md",
+            "# Oil\n\n## Daily\n\nOil it daily.\n",
+        );
+        world.publish();
+        world.fetch(&place).unwrap();
+        let finding = |id: &str, about: &str| {
+            serde_json::json!({"id": id, "about": about, "says": format!("It is so: {id}."),
+                "applies_to": "Widgets.", "studio_build": "0.1.2.3", "system": "macOS",
+                "date": "2026-01-01", "evidence": "docs/made-up.md"})
+        };
+        let same =
+            ["a", "b", "c", "d", "e"].map(|id| finding(id, "How loud a brass gong hums in winter"));
+        let mut findings = same.to_vec();
+        findings.push(finding("oil", "How often a spindle needs oil"));
+        let side = |page: &str| {
+            serde_json::json!({"about": format!("Who oils the {page}"), "positions": [
+                {"finding": "oil"},
+                {"page": format!("docs:content/en-us/{page}.md"), "heading": "Daily", "sha256": "0",
+                    "says": "You.", "applies_to": "Widgets."}]})
+        };
+        let all = serde_json::json!({
+            "findings": findings,
+            "disagreements": [side("oil"), side("gone")]
+        });
+        let findings = Findings::parse(&all.to_string()).unwrap();
+        let snapshot = place.open().unwrap();
+        let reference = Reference::to_compare(snapshot.folder()).unwrap();
+        let shown = reference.brought_up(&findings).unwrap();
+        let shown: Vec<bool> = shown.into_iter().map(|(_, shown)| shown).collect();
+        assert_eq!(shown[..5].iter().filter(|shown| **shown).count(), 3);
+        assert_eq!(shown[5..], [true, true, false]);
+    }
 }

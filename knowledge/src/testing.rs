@@ -330,7 +330,7 @@ impl World {
     pub fn fetch(&self, place: &Place) -> Result<Fetched> {
         let mut fetched = self.only_fetch(place)?;
         if fetched.now == Now::Waits {
-            let switched = use_update(place, &self.sources)?;
+            let switched = use_update(place, &self.sources, &mut || {})?;
             fetched.old_one_deleted &= switched.old_one_deleted;
             fetched.now = Now::InUse;
         }

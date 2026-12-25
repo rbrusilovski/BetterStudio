@@ -134,8 +134,8 @@ fn a_real_update_can_be_used_and_taken_back() {
             let took = started.elapsed();
             println!(
                 "{} to {}, Studio {} to {}: names {} added, {} gone, {} newly deprecated, {} \
-                 otherwise changed; pages {} added, {} gone, {} changed; {} disagreements to read \
-                 again",
+                 otherwise changed; pages {} added, {} gone, {} changed, {} \
+                 cut by more than half; {} disagreements to read again",
                 &old.manifest().sources[0].commit[..12],
                 &new.manifest().sources[0].commit[..12],
                 old.manifest().studio_build,
@@ -147,6 +147,7 @@ fn a_real_update_can_be_used_and_taken_back() {
                 changes.pages_added.len(),
                 changes.pages_gone.len(),
                 changes.pages_changed.len(),
+                changes.pages_cut.len(),
                 changes.disagreements.len(),
             );
             // The questions, findings and disagreements are our own words.
@@ -165,7 +166,7 @@ fn a_real_update_can_be_used_and_taken_back() {
             );
             assert_eq!(judged.reasons(), [""; 0], "an ordinary update is refused");
         }
-        let used = use_update(&place, &Sources::pinned()).unwrap();
+        let used = use_update(&place, &Sources::pinned(), &mut || {}).unwrap();
         assert_eq!((&used.now, used.no_way_back), (&fetched.manifest, None));
         assert!(used.compared);
         assert!(
@@ -174,11 +175,13 @@ fn a_real_update_can_be_used_and_taken_back() {
         );
         let after = answers(&place);
         assert!(after != before, "it answers from the copy before");
-        let back = go_back(&place, &Sources::pinned()).unwrap();
+        let back = go_back(&place, &Sources::pinned(), &mut || {}).unwrap();
         assert_eq!(back.now, in_use);
         assert!(answers(&place) == before, "an answer isn't what it was");
         assert_eq!(
-            use_update(&place, &Sources::pinned()).unwrap().now,
+            use_update(&place, &Sources::pinned(), &mut || {})
+                .unwrap()
+                .now,
             fetched.manifest
         );
         assert!(answers(&place) == after, "an answer isn't what it was");

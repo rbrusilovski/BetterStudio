@@ -59,7 +59,7 @@ impl Shop {
     }
 
     fn use_it(&self) -> Switched {
-        use_update(&self.place, &self.world.sources).unwrap()
+        use_update(&self.place, &self.world.sources, &mut || {}).unwrap()
     }
 
     /// Switches as `use_update` does, with the rule about worse answers turned off.
@@ -71,7 +71,7 @@ impl Shop {
     }
 
     fn back(&self) -> Switched {
-        go_back(&self.place, &self.world.sources).unwrap()
+        go_back(&self.place, &self.world.sources, &mut || {}).unwrap()
     }
 
     fn in_use(&self) -> Manifest {
@@ -175,7 +175,7 @@ fn an_update_waits_until_it_is_used_and_going_back_is_exact() {
     assert_eq!((&back.now, back.left), (&first, Left::Waits));
     assert_eq!(shop.answers(), before, "to the byte");
     // Going back twice, and forward again without the internet.
-    let nothing = go_back(&shop.place, &shop.world.sources).unwrap_err();
+    let nothing = go_back(&shop.place, &shop.world.sources, &mut || {}).unwrap_err();
     assert_eq!(nothing.kind, ErrorKind::NoOther, "{nothing}");
     assert_eq!(shop.answers(), before);
     assert_eq!(shop.use_it().now, second);
@@ -215,8 +215,8 @@ fn an_update_can_be_thrown_away() {
     assert_eq!(shop.in_use(), first);
     for err in [
         throw_away(&shop.place).unwrap_err(),
-        use_update(&shop.place, &shop.world.sources).unwrap_err(),
-        go_back(&shop.place, &shop.world.sources).unwrap_err(),
+        use_update(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
+        go_back(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
     ] {
         assert_eq!(err.kind, ErrorKind::NoOther, "{err}");
         assert!(err.message.contains("on this computer"), "{err}");
@@ -309,6 +309,7 @@ fn every_kind_of_change_is_counted_and_named() {
             engine_data_differs: false,
             names: 10,
             pages: 2,
+            pages_cut: list(&[]),
             names_added: list(&["Widget:Shine (method)"]),
             names_gone: list(&["Widget:Polish (method)"]),
             newly_deprecated: list(&["Enum.Finish (enum)", "Widget.Blueprint (property)"]),
@@ -556,7 +557,7 @@ fn a_copy_that_was_altered_while_it_waited_is_never_used() {
             } else {
                 use_update
             };
-            let err = use_it(&shop.place, &shop.world.sources).unwrap_err();
+            let err = use_it(&shop.place, &shop.world.sources, &mut || {}).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Refused, "{what}: {err}");
             // The real reason, and no other.
             let said = err.message.split(": ").nth(1).unwrap();
@@ -625,7 +626,7 @@ fn a_copy_that_is_built_in_another_way_is_never_used() {
             } else {
                 use_update
             };
-            let err = use_it(&shop.place, &shop.world.sources).unwrap_err();
+            let err = use_it(&shop.place, &shop.world.sources, &mut || {}).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Refused, "{what}: {err}");
             assert_eq!(shop.in_use(), in_use, "{what}");
             assert_eq!(shop.answers(), before, "{what}");
@@ -706,7 +707,7 @@ fn a_copy_that_would_not_be_accepted_today_is_never_used() {
         ),
     ] {
         for use_it in [use_update, go_back] {
-            let err = use_it(&shop.place, &today).unwrap_err();
+            let err = use_it(&shop.place, &today, &mut || {}).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Refused, "{err}");
             assert!(err.message.contains(says), "{says}: {err}");
         }
@@ -725,9 +726,9 @@ fn a_copy_of_another_version_is_never_used_again() {
         assert!(text.contains("\"revision\":1,"));
         fs::write(&path, text.replace("\"revision\":1,", "\"revision\":2,")).unwrap();
     };
-    let refused = |shop: &Shop, use_it: fn(&Place, &Sources) -> _| {
+    let refused = |shop: &Shop, use_it: fn(&Place, &Sources, &mut dyn FnMut()) -> _| {
         let used: betterstudio_knowledge::error::Result<Switched> =
-            use_it(&shop.place, &shop.world.sources);
+            use_it(&shop.place, &shop.world.sources, &mut || {});
         let err = used.unwrap_err();
         assert_eq!(err.kind, ErrorKind::Refused, "{err}");
         let why = "another version of BetterStudio";
@@ -791,8 +792,8 @@ fn without_their_names_no_copy_is_deleted() {
         shop.update('4');
         lose(&shop.place.root().join("current.json"));
         for err in [
-            use_update(&shop.place, &shop.world.sources).unwrap_err(),
-            go_back(&shop.place, &shop.world.sources).unwrap_err(),
+            use_update(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
+            go_back(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
             throw_away(&shop.place).unwrap_err(),
         ] {
             assert_eq!(err.kind, ErrorKind::Damaged, "{what}: {err}");
@@ -868,8 +869,8 @@ fn a_name_with_one_wrong_character_costs_nobody_a_copy() {
         fs::write(&file, &spoiled).unwrap();
         for _ in 0..2 {
             for err in [
-                use_update(&shop.place, &shop.world.sources).unwrap_err(),
-                go_back(&shop.place, &shop.world.sources).unwrap_err(),
+                use_update(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
+                go_back(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
                 throw_away(&shop.place).unwrap_err(),
             ] {
                 assert_eq!(err.kind, ErrorKind::Damaged, "{what}: {err}");
@@ -969,8 +970,8 @@ fn a_fetch_that_was_stopped_leaves_no_copy_that_counts() {
     }
     for command in [
         |place: &Place, _: &Sources| throw_away(place).map(|_| ()),
-        |place: &Place, sources: &Sources| use_update(place, sources).map(|_| ()),
-        |place: &Place, sources: &Sources| go_back(place, sources).map(|_| ()),
+        |place: &Place, sources: &Sources| use_update(place, sources, &mut || {}).map(|_| ()),
+        |place: &Place, sources: &Sources| go_back(place, sources, &mut || {}).map(|_| ()),
     ] {
         stop_a_fetch_at_the_end(&place, "current.json");
         let err = command(&place, &sources).unwrap_err();
@@ -1300,7 +1301,7 @@ fn a_removal_that_was_cut_off_lets_nothing_with_engine_data_come_in_use() {
         .refuse_engine_data(true)
         .unwrap();
     for use_it in [use_update, go_back] {
-        let err = use_it(&shop.place, &shop.world.sources).unwrap_err();
+        let err = use_it(&shop.place, &shop.world.sources, &mut || {}).unwrap_err();
         assert!(err.message.contains("remove-engine-data` again"), "{err}");
     }
     remove_engine_data(&shop.place).unwrap();
@@ -1373,7 +1374,7 @@ fn whatever_is_left_behind_the_copy_in_use_still_answers() {
         assert_eq!(after, before, "{what}");
         // Neither command may do harm, whether or not there is still such a copy.
         for command in [throw_away(&shop.place).map(|_| ()), {
-            let back = go_back(&shop.place, &shop.world.sources);
+            let back = go_back(&shop.place, &shop.world.sources, &mut || {});
             back.map(|_| ())
         }] {
             if let Err(err) = command {
@@ -1432,8 +1433,8 @@ fn only_one_command_at_a_time_changes_the_copies() {
     shop.update('3');
     let turn = shop.place.change().unwrap();
     for err in [
-        use_update(&shop.place, &shop.world.sources).unwrap_err(),
-        go_back(&shop.place, &shop.world.sources).unwrap_err(),
+        use_update(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
+        go_back(&shop.place, &shop.world.sources, &mut || {}).unwrap_err(),
         throw_away(&shop.place).unwrap_err(),
         shop.world.only_fetch(&shop.place).unwrap_err(),
     ] {

@@ -7,7 +7,9 @@
 //!
 //! - more than [`MOST_QUESTIONS`] practice questions fewer get their right page, or rightly nothing
 //! - one of our findings or listed disagreements no longer comes up when somebody asks about it
-//! - more than [`MOST_GONE`] percent of the names, or of the pages, are gone
+//! - more than [`MOST_GONE`] percent of the names, or of the pages, are gone. A page that lost more
+//!   than half of its text counts as gone: its path and title are still found, and the questions
+//!   look at nothing else
 //!
 //! What a source was right to remove doesn't count once a person has written it beside the pins, in
 //! `sources.json`.
@@ -89,7 +91,7 @@ pub struct Judged {
     pub names_lost: Vec<String>,
     /// How many pages the copy in use has.
     pub pages: usize,
-    /// Those that are gone, without the ones that are right to be.
+    /// Those that are gone or lost more than half of their text, without the ones that are right to.
     pub pages_lost: Vec<String>,
 }
 
@@ -117,7 +119,10 @@ pub fn judge(
         names: changes.names,
         names_lost: without(&changes.names_gone, |name| right.names.contains(name)),
         pages: changes.pages,
-        pages_lost: without(&changes.pages_gone, |page| right.pages.contains(page)),
+        pages_lost: without(
+            &[&*changes.pages_gone, &changes.pages_cut].concat(),
+            |page| right.pages.contains(page),
+        ),
         ..Judged::default()
     };
     let both = old.questions.into_iter().zip(new.questions);
@@ -197,10 +202,12 @@ impl Judged {
     /// The same in one sentence, with what was lost: every question, finding and disagreement, and
     /// some of the names and pages. `None` when it isn't worse.
     pub fn refusal(&self) -> Option<String> {
-        let with_lost = |(says, lost): (String, &[String])| {
-            // Those are few, and in our own words.
-            let ours = lost == self.questions_lost || lost == self.ours_lost;
-            let most = if ours { lost.len() } else { MOST_NAMED };
+        let with_lost = |(says, lost): (String, Lost<'_>)| {
+            let (lost, most): (Vec<String>, usize) = match lost {
+                // Those are few.
+                Lost::Ours(lost) => (lost.to_vec(), lost.len()),
+                Lost::Theirs(lost) => (lost.iter().map(|of| plain(of)).collect(), MOST_NAMED),
+            };
             let named: Vec<String> = lost.iter().take(most).map(|of| format!("`{of}`")).collect();
             let more = match lost.len() - named.len() {
                 0 => String::new(),
@@ -212,17 +219,23 @@ impl Judged {
         (!reasons.is_empty()).then(|| reasons.join("; "))
     }
 
-    fn broken(&self) -> Vec<(String, &[String])> {
-        let mut broken: Vec<(String, &[String])> = Vec::new();
+    fn broken(&self) -> Vec<(String, Lost<'_>)> {
+        let mut broken = Vec::new();
         // Each by itself: a copy with fewer pages finds nothing more often, and that must not make
         // up for the pages.
         let fewer = self.right_page.fewer() + self.right_nothing.fewer();
         if fewer > MOST_QUESTIONS {
+            let lost = self.questions_lost.len();
+            let others = if lost > fewer {
+                format!(" ({lost} aren't right any more, but others are now)")
+            } else {
+                String::new()
+            };
             let says = format!(
                 "{fewer} practice questions fewer get their right page, or rightly nothing, and at \
-                 most {MOST_QUESTIONS} may"
+                 most {MOST_QUESTIONS} may{others}"
             );
-            broken.push((says, &self.questions_lost));
+            broken.push((says, Lost::Ours(&self.questions_lost)));
         }
         if !self.ours_lost.is_empty() {
             let says = format!(
@@ -230,21 +243,57 @@ impl Judged {
                  asked about",
                 self.ours_lost.len()
             );
-            broken.push((says, &self.ours_lost));
+            broken.push((says, Lost::Ours(&self.ours_lost)));
         }
-        for (what, lost, of) in [
-            ("names", &self.names_lost, self.names),
-            ("pages", &self.pages_lost, self.pages),
-        ] {
-            if lost.len() * 100 > of * MOST_GONE {
-                let gone = lost.len();
-                let says =
-                    format!("{gone} of {of} {what} are gone, and at most {MOST_GONE}% may be");
-                broken.push((says, lost));
-            }
+        let too_many = |lost: &[String], of: usize| lost.len() * 100 > of * MOST_GONE;
+        if too_many(&self.names_lost, self.names) {
+            let says = format!(
+                "{} of {} names are gone, and at most {MOST_GONE}% may be",
+                self.names_lost.len(),
+                self.names
+            );
+            broken.push((says, Lost::Theirs(&self.names_lost)));
+        }
+        if too_many(&self.pages_lost, self.pages) {
+            let says = format!(
+                "{} of {} pages are gone or lost more than half of their text, and at most \
+                 {MOST_GONE}% may be",
+                self.pages_lost.len(),
+                self.pages
+            );
+            broken.push((says, Lost::Theirs(&self.pages_lost)));
         }
         broken
     }
+}
+
+/// What an update lost, by whose words it is in.
+enum Lost<'a> {
+    Ours(&'a [String]),
+    /// Names with their kinds, or ids of pages: other people's text.
+    Theirs(&'a [String]),
+}
+
+/// `lost`, a name or a page's id, for a sentence of ours. Whatever isn't usual in one is a `?`. Without
+/// a blank or a quote it can't end its own quoting, and nothing in it reads like a line of ours,
+/// wherever a terminal breaks the sentence.
+fn plain(lost: &str) -> String {
+    let safe = |text: &str| -> String {
+        let usual = |c: char| c.is_ascii_alphanumeric() || "_.:-/".contains(c);
+        let letters = text.chars();
+        letters.map(|c| if usual(c) { c } else { '?' }).collect()
+    };
+    // BetterStudio puts a name's kind behind it. A page's id has none.
+    match lost.rsplit_once(" (") {
+        Some((name, kind)) if is_kind(kind) => format!("{} ({kind}", safe(name)),
+        _ => safe(lost),
+    }
+}
+
+/// Whether `text` is the rest of a kind in brackets, which is one word.
+fn is_kind(text: &str) -> bool {
+    let word = text.strip_suffix(')');
+    word.is_some_and(|word| word.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
 }
 
 #[cfg(test)]

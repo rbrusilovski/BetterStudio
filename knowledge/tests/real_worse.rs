@@ -71,6 +71,19 @@ fn empty(files: &mut Files, which: impl Fn(usize) -> bool) {
     }
 }
 
+/// Keeps this many characters of each guide's text, and all of what stands before it.
+fn cut(files: &mut Files, keep: impl Fn(usize) -> usize) {
+    for (_, text) in files.iter_mut().filter(|(path, _)| is_page(path)) {
+        let before = text
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.find("\n---\n"));
+        let start = before.map_or(0, |at| at + "---\n\n---\n".len());
+        let all = text[start..].chars().count();
+        *text =
+            text[..start].to_string() + &text[start..].chars().take(keep(all)).collect::<String>();
+    }
+}
+
 fn practice() -> Vec<(String, Vec<String>)> {
     let all = include_str!("practice-questions.json");
     let all: serde_json::Value = serde_json::from_str(all).unwrap();
@@ -84,7 +97,7 @@ fn practice() -> Vec<(String, Vec<String>)> {
 #[ignore = "downloads the real sources"]
 fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
     type Change = fn(&mut Files);
-    let cases: [(&str, Option<&str>, Change); 11] = [
+    let cases: [(&str, Option<&str>, Change); 12] = [
         ("enums gone", Some("names are gone"), |files| {
             delete(files, |path, at| {
                 path.starts_with(&format!("{ENGINE}enums/")) && at % 10 == 0
@@ -107,6 +120,11 @@ fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
             "the other half without their text",
             Some("practice questions fewer"),
             |files| empty(files, |at| at % 2 == 1),
+        ),
+        (
+            "every page cut after 300 characters",
+            Some("lost more than half of their text"),
+            |files| cut(files, |_| 300),
         ),
         (
             "pages that answer what nobody can",
@@ -204,7 +222,7 @@ fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
             judged.pages_lost.len(),
             judged.reasons()
         );
-        let used = use_update(&place, &pinned);
+        let used = use_update(&place, &pinned, &mut || {});
         let is_right = match (&used, expected) {
             (Ok(_), None) => true,
             (Err(err), Some(why)) => err.kind == ErrorKind::Refused && err.message.contains(why),
@@ -214,7 +232,7 @@ fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
             wrong.push(what);
         }
         if used.is_ok() {
-            go_back(&place, &pinned).unwrap();
+            go_back(&place, &pinned, &mut || {}).unwrap();
         }
     }
     assert_eq!(wrong, [""; 0]);

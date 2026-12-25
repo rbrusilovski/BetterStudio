@@ -380,6 +380,8 @@ pub struct KnowledgeChanges {
     pub pages_gone: KnowledgeList,
     /// Pages whose title or text differs.
     pub pages_changed: KnowledgeList,
+    /// Those of them that lost more than half of their text.
+    pub pages_cut: KnowledgeList,
     /// BetterStudio's listed disagreements with a page that changed anywhere, is new or is gone.
     /// Somebody has to read them again. Always all of them.
     pub disagreements: Vec<KnowledgeDisagreement>,
@@ -413,7 +415,8 @@ pub struct KnowledgeAnswers {
     pub names_lost: KnowledgeList,
     /// How many names the snapshot in use has.
     pub names: usize,
-    /// Pages that are gone, without those that a person looked at and allowed.
+    /// Pages that are gone or lost more than half of their text, without those that a person looked
+    /// at and allowed.
     pub pages_lost: KnowledgeList,
     /// How many pages the snapshot in use has.
     pub pages: usize,
