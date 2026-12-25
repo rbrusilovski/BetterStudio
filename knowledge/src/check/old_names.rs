@@ -200,7 +200,13 @@ pub(super) fn were_tried(class: &str) -> bool {
 
 /// Whether this member works although the reference has no entry for it.
 pub(super) fn works_without_entry(of: &str, member: &str) -> bool {
-    NO_ENTRY.contains(&(of, member))
+    have_without_entry(member).any(|has| has == of)
+}
+
+/// The types that have this member although the reference has no entry for it.
+pub(super) fn have_without_entry(member: &str) -> impl Iterator<Item = &'static str> {
+    let all = NO_ENTRY.iter().filter(move |(_, name)| *name == member);
+    all.map(|(of, _)| *of)
 }
 
 /// Whether Studio lists this item although the reference has no entry for it.
@@ -211,6 +217,8 @@ pub(super) fn is_an_item_without_entry(of: &str, item: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+
+    use betterstudio_protocol::digest::sha256_hex;
 
     use super::*;
 
@@ -225,6 +233,18 @@ mod tests {
         let not_tried: HashSet<_> = NOT_TRIED.iter().collect();
         assert_eq!((not_tried.len(), NOT_TRIED.len()), (75, 75));
         assert_eq!((OLD_MEMBERS.len(), NO_ENTRY.len()), (5, 3));
+    }
+
+    /// These were compared with what Studio showed, row by row. Whoever changes one does that again,
+    /// and then puts the new digest here.
+    #[test]
+    fn the_lists_say_what_was_seen() {
+        let all =
+            format!("{NOT_TRIED:?}{OLD_ITEMS:?}{OLD_MEMBERS:?}{NO_ENTRY:?}{ITEMS_WITHOUT_ENTRY:?}");
+        assert_eq!(
+            sha256_hex(all.as_bytes()),
+            "68a61c25ca6d718fe83e0baad3823d6736fa667f79c19196251ad561d0e4c7e5"
+        );
     }
 
     #[test]

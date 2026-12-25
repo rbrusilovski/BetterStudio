@@ -747,12 +747,16 @@ impl Reference {
                 sets,
             } => {
                 self.tell_use(*of, *sets, kind, &mut told)?;
-                let against = std::mem::take(&mut told.says);
+                let why = std::mem::take(&mut told.says);
+                let against = access::against(&self.snapshot, names, *of, *sets, kind)?;
+                let is = match against.map(|against| against.reason.verdict()) {
+                    Some(Verdict::Mistake) => "isn't",
+                    _ => "may not be",
+                };
                 told.link = Some(self.link(*class)?);
                 self.tell_missing(found.reason, Some(*class), asked, &mut told);
-                told.says.push_str(&format!(
-                    " And today's name isn't right here either: {against}"
-                ));
+                told.says
+                    .push_str(&format!(" And today's name {is} right here either: {why}"));
             }
         }
         if found.reason == Reason::WrittenType {

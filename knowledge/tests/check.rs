@@ -2897,6 +2897,19 @@ fn a_method_without_an_entry_is_right_when_it_is_called_right() {
             &[],
         ),
         ("print(Enum.Finish.Matte:IsA('Finish'))", &[]),
+        ("local i: EnumItem = ... print(i:IsA('Finish'))", &[]),
+        // It can be a Player, for all the text says. An exact Thing can't.
+        (
+            "local t: Thing = ... t:RemoveCharacter() t:FindFirstChild('Bob'):RemoveCharacter()",
+            &[
+                "1:24 only_mentioned t:RemoveCharacter",
+                "1:66 only_mentioned t:FindFirstChild('Bob'):RemoveCharacter",
+            ],
+        ),
+        (
+            "Thing.new('Thing'):RemoveCharacter()",
+            &["1:20 made_up Thing.new('Thing'):RemoveCharacter"],
+        ),
         ("local i = Enum.Finish.Matte print(i.IsA(i, 'Finish'))", &[]),
         // Nobody knows what the argument is.
         ("local p: Player = ... p.RemoveCharacter(...)", &[]),
@@ -2989,6 +3002,11 @@ fn an_untried_old_name_says_what_is_against_todays() {
         told.contains("Only plugins may use `Vault:Audit`"),
         "{told}"
     );
+    // In a plugin's module, today's name is the right one.
+    for kind in [None, Some(ScriptKind::Module)] {
+        let told = says(kind, audit);
+        assert!(told.contains("may not be right here either"), "{told}");
+    }
     // For a plugin's script there is nothing against it.
     let told = says(Some(ScriptKind::Plugin), audit);
     assert!(!told.contains("either"), "{told}");
@@ -3072,6 +3090,14 @@ fn an_old_name_is_closed_to_the_same_scripts() {
         assert!(found.says.contains("old name"), "{found:?}");
         assert!(found.says.contains("Only plugins may"), "{found:?}");
     }
+    // This one is outdated by today's name, and set by its old one it is no less so.
+    let sets = |name: &str| {
+        let found = shop.check(&format!("local v: Vault = ... v.{name} = 1"));
+        let found = &found.findings[0];
+        (found.reason, found.says.clone())
+    };
+    assert_eq!(sets("OldMotto").0, Reason::Deprecated);
+    assert_eq!(sets("oldMotto"), sets("OldMotto"));
     // With our own tools it can be read, which have what a plugin has.
     shop.finds_as(
         Some(ScriptKind::Plugin),

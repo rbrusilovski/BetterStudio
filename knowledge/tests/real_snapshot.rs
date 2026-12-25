@@ -1500,6 +1500,11 @@ fn old_names_seen_working_in_studio_are_no_mistakes() {
             "local h: Humanoid = ... h:SetClickToWalkEnabled(true)",
             None,
         ),
+        ("local i: EnumItem = ... print(i:IsA('KeyCode'))", None),
+        (
+            "local i: Instance = ... i:SetClickToWalkEnabled(true)",
+            Some((Reason::OnlyMentioned, "")),
+        ),
         (
             "local p = RaycastParams.new() p.FilterType = Enum.RaycastFilterType.Blacklist",
             Some((Reason::OldName, "Enum.RaycastFilterType.Exclude")),
@@ -1547,5 +1552,46 @@ fn old_names_seen_working_in_studio_are_no_mistakes() {
             })
             .collect();
         assert_eq!(found, Vec::from_iter(expected), "{script}");
+    }
+}
+
+/// As Studio showed them. When the pinned commits move, today's name can be gone.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn every_old_item_has_todays_name() {
+    let (place, _snapshot, _db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    for (of, old, today) in [
+        ("AccessoryType", "TeeShirt", "TShirt"),
+        ("AssetType", "TeeShirtAccessory", "TShirtAccessory"),
+        ("AssetType", "TeeShirt", "TShirt"),
+        ("AvatarAssetType", "TeeShirtAccessory", "TShirtAccessory"),
+        ("Axis", "Back", "Z"),
+        ("Axis", "Bottom", "Y"),
+        ("Axis", "Front", "Z"),
+        ("Axis", "Left", "X"),
+        ("Axis", "Right", "X"),
+        ("Axis", "Top", "Y"),
+        ("ContextActionPriority", "Default", "Medium"),
+        ("DomainType", "EXPERIENCE", "Experience"),
+        ("DomainType", "OAUTH", "OAuth"),
+        ("FluidForces", "Enabled", "Experimental"),
+        ("FormFactor", "Block", "Brick"),
+        ("InputType", "Action2", "NoInput"),
+        ("InputType", "Action3", "NoInput"),
+        ("InputType", "Action4", "NoInput"),
+        ("KeyCode", "Touch", "TouchPosition"),
+        ("KeyCode", "Unknown", "None"),
+        ("Material", "Aluminum", "Foil"),
+        ("RaycastFilterType", "Blacklist", "Exclude"),
+        ("RaycastFilterType", "Whitelist", "Include"),
+        ("SurfaceType", "Bumps", "Glue"),
+        ("SurfaceType", "Spawn", "Smooth"),
+    ] {
+        let (found, _, _) = check(&reference, &format!("print(Enum.{of}.{old})"));
+        assert_eq!(found.len(), 1, "{of}.{old}");
+        assert_eq!(found[0].reason, Reason::OldName, "{of}.{old}");
+        let expected = format!("Enum.{of}.{today}");
+        assert_eq!(found[0].right_name.as_deref(), Some(&*expected));
     }
 }

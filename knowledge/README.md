@@ -111,12 +111,12 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 | `unsure` | `unknown_type` | The text doesn't say what this is a member of. |
 | | `maybe_child` | No member has this name, but a child of the object can have it. |
 | | `maybe_subclass` | Classes below this one have it, and the object can be one of those. When none of them has it for every script, `says` tells that too. Where the script only reads it, it can also be a child with that name, and `says` tells that. |
-| | `maybe_old_name` | Only the first letter is small, as in an [old name](#old-names), and nobody knows whether Studio takes it here. When today's name isn't right for this script either, `says` tells that. |
+| | `maybe_old_name` | Only the first letter is small, as in an [old name](#old-names), and nobody knows whether Studio takes it here. When today's name isn't right for this script either, or may not be, `says` tells that. |
 | | `built_name` | The name is put together while the script runs. |
 | | `maybe_wrong_sign` | A method called with `.`, and its first argument may or may not be what it is called on. |
 | | `type_or_value` | The reference has it on a datatype's values and the script asks the datatype itself, such as `Datatype.Property`, or the other way round. |
 | | `not_set_here` | A global that neither the reference has nor the script sets. |
-| | `only_mentioned` | An enum, one of its items or a type that Roblox's reference itself uses, or one of 24 items that Studio lists, such as `Enum.EasingStyle.Bezier`, without an entry in the reference. So nobody can look up what it is. |
+| | `only_mentioned` | An enum, one of its items or a type that Roblox's reference itself uses, or one of 24 items that Studio lists, such as `Enum.EasingStyle.Bezier`, without an entry in the reference. Also the two methods that the reference [lacks](#old-names), on something that is only known as an `Instance`. So nobody can look up what it is. |
 | | `inheritance_unknown` | Only after `remove-engine-data`: the class itself doesn't have it, and what it inherits isn't known. |
 | | `maybe_not_allowed` | Not every script may use it, and nobody knows whether this one may: only plugins may, and nobody has said what kind of script this is. The same goes for an event that needs `PluginOrOpenCloud`, which every script gets hold of, and for what needs a capability that Roblox doesn't explain. Also reading a property that scripts don't have (`NotScriptable`), because a child can have its name. |
 | | `maybe_read_only` | Setting a property of a datatype. The reference has no field for whether that works. It is only taken as right for a datatype that nothing can be given when it is made. Also setting what is in a library, such as `table.find`: that fails wherever it runs, but code for where it is missing never runs. |
@@ -128,7 +128,7 @@ Both are in [`findings.json`](src/search/findings.json), which is public. So use
 Studio still takes many old names that the reference leaves out. BetterStudio looked for them in real Studio 0.751 on a Mac, in a server script, a client script and a module that each of them asks for ([`src/check/old_names.rs`](src/check/old_names.rs)):
 
 - **Today's name with a small first letter works** for every member of a class that could be tried, about 3,700 of them, such as `part.anchored`. A property that is `NotScriptable` has none. One that is closed to a script, such as `Workspace.StreamingMinRadius` to a game's, can't be read by its old name either, so both spellings get the same verdict. A name of several words in small letters only, such as `findfirstchild`, is a mistake unless the reference has it.
-- **Some others work too:** `connect`, `connectParallel` and `wait` on an event, `connected` and `disconnect` on a connection, and 25 items of enums, such as `Enum.RaycastFilterType.Blacklist`. `IsA` on an item of an enum, `Humanoid:SetClickToWalkEnabled` and `Player:RemoveCharacter` work and have no other name, so they give no finding.
+- **Some others work too:** `connect`, `connectParallel` and `wait` on an event, `connected` and `disconnect` on a connection, and 25 items of enums, such as `Enum.RaycastFilterType.Blacklist`. `IsA` on an item of an enum, `Humanoid:SetClickToWalkEnabled` and `Player:RemoveCharacter` work and have no other name, so they give no finding. On something that is only known as an `Instance`, those two methods are `unsure`.
 - **What wasn't tried is `unsure`:** members of 75 classes that there was no object of, those of classes for plugins and of Studio's own, callbacks, which can only be set, and what not every script may read.
 
 The names were only looked up. Nobody tried to set a property or to call a method by its old name. Some objects are only there on one side, such as `Mouse` on the client, and were tried there. The list is from that one version of Studio.
@@ -270,7 +270,7 @@ To move to newer commits:
 2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
 3. Change `commit` and `commit_date`, then run a fetch.
 4. Put the new content ids in `EXPECTED` in [`src/store.rs`](src/store.rs): the one `knowledge status` shows, and the one it shows after `remove-engine-data` on a copy. Until then, lookups refuse the new snapshot. The same goes for a raised `REVISION`.
-5. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them.
+5. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them. The tests on the real snapshot say when an item's name of today is gone.
 
 The fetch stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
 

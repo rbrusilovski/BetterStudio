@@ -1512,15 +1512,11 @@ impl<'a> Judge<'a> {
             not_allowed(self, found);
             return Ok(());
         }
-        let by_old_name = self.by_old_name.contains(&id);
         // Seen in Studio: a property that is closed to a script can't be read by its old name either.
-        if by_old_name
-            && let Some(found @ (of, Reason::MaybeNotAllowed)) = against
-            && self.kind(of) == "property"
-        {
-            not_allowed(self, found);
-            return Ok(());
-        }
+        // So both spellings get the same finding then.
+        let is_closed = matches!(against, Some((of, Reason::MaybeNotAllowed))
+            if self.kind(of) == "property");
+        let by_old_name = !is_closed && self.by_old_name.contains(&id);
         let mut outdated = !hits.is_empty();
         for hit in hits {
             outdated &= by_old_name || self.is_deprecated(*hit)?;
@@ -1836,6 +1832,11 @@ impl<'a> Judge<'a> {
             Ty::Value(datatype) | Ty::Table(datatype) => {
                 let hits = self.on_by_any_name(id, datatype, sign, name)?;
                 if hits.is_empty() {
+                    if matches!(self.types[on], Ty::Value(_))
+                        && self.works_without_entry(id, datatype, (sign, name, usage))
+                    {
+                        return Ok(Ty::Unknown);
+                    }
                     let word = if self.kind(datatype) == "library" {
                         "Library"
                     } else {
@@ -2166,6 +2167,17 @@ impl<'a> Judge<'a> {
                 self.is_missing_on_class(on, class, exact, ('.', event, Use::Read))?;
                 self.in_reference(id, at_text, &hits, usage)?;
             }
+            return Ok(Ty::Unknown);
+        }
+        // `character:WaitForChild("Humanoid"):SetClickToWalkEnabled(false)`
+        let has_no_entry = usage != Use::Set
+            && !exact
+            && old_names::have_without_entry(name).any(|below| {
+                let below = self.names.types(Some("class"), below);
+                below.iter().any(|at| self.above(*at).contains(&class))
+            });
+        if has_no_entry {
+            self.unsure(id, Reason::OnlyMentioned);
             return Ok(Ty::Unknown);
         }
         self.is_missing_on_class(id, class, exact, (sign, name, usage))?;
