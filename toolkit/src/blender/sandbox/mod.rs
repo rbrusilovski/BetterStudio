@@ -93,7 +93,8 @@ pub trait Holder: std::fmt::Debug + Send + Sync {
     /// alone, and beyond it only what Blender can't do without.
     ///
     /// The check prints what it found, so stdout has to be what was printed from the first byte on, or
-    /// nothing at all, and only what runs in the sandbox may write to it. Nor may that read it.
+    /// nothing at all, and then [`all_gone`](Finished::all_gone) is `false`. Only what runs in the sandbox
+    /// may write to it, and nor may that read it.
     ///
     /// Whatever else it makes, such as a profile, it takes away again before this returns. If it can't
     /// start the sandbox it gives [`NotStarted::Sandbox`] and never runs the command without one.
@@ -216,7 +217,8 @@ pub enum Checked {
         before_the_file: bool,
     },
     /// The check's word isn't there. Blender may have ended before it, but a Blender that a file has taken
-    /// over can also keep what was printed from coming through. So this says nothing of the file.
+    /// over can also keep what was printed from coming through. So by itself this says nothing of the file:
+    /// see [`Ran::never_opened_the_file`](super::Ran::never_opened_the_file).
     Unknown,
 }
 

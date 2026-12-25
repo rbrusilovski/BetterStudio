@@ -79,7 +79,7 @@ A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,
 
 **What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants. In the sandbox (below) that reaches little, but its answer can be false. Without one it has the rights of the person whose computer it is: treat a `.blend` from a stranger with the care you would take before opening it yourself.
 
-**On Windows, Blender runs in a sandbox (stage 2I). On macOS it isn't switched on yet.** Every answer says whether there was one, and so does every error of a run that started Blender on a file. Asking Blender only its version doesn't count.
+**On macOS and Windows, Blender opens a file only inside a sandbox** ([decision 0020](../docs/decisions/0020-blender-sandbox.md)). Linux has none. Every answer says whether there was one, and so does every error of a run that started Blender on a file. Asking Blender only its version opens no file, so that runs without a sandbox and doesn't count.
 
 | `sandbox`, in the answer or in an error's `details` | Means |
 |---|---|
@@ -87,11 +87,19 @@ A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,
 | `{ "on": false, "reason": "not_on_this_system" }` | There was none. A warning says what that means |
 | `{ "on": false, "reason": "not_confirmed" }` | It was started in one, but something got through it, or nothing shows that it held. Only ever in an error |
 
-An answer made without the sandbox is never given again for a run with it. For every system that has one:
+An answer made without the sandbox is never given again for a run with it. On both systems:
 
 - **It can't be turned off.** Which sandbox a system has is decided in `src/blender/sandbox/`, with a file for each system. No input, project file, setting or environment variable has a say.
-- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). The script prints what it found, because Blender can't take that back once it has opened the file. If its word doesn't come through, that is `sandbox_not_confirmed`, or the error of how the run ended: its time limit, a cancel, `program_killed`, `result_lost` or `tools_use_too_much_memory`. None of them clears the file: it may have broken Blender. If something was written outside though the script had found nothing, that is `sandbox_open` too, and the message says that the file may have done it.
+- **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). On macOS it also asks for BetterStudio's own arguments, as a stand-in for any other program's. If any of it works, the run ends there (`sandbox_open`). The script prints what it found, because Blender can't take that back once it has opened the file. If its word doesn't come through, that is `sandbox_not_confirmed`, or the error of how the run ended: its time limit, a cancel, `program_killed`, `result_lost` or `tools_use_too_much_memory`. None of them clears the file: it may have broken Blender. There is one exception. If Blender ended by itself and all it printed came through, without the script's word, it never opened the file. The message then says so, and that the sandbox may keep something from Blender that it needs. If something was written outside though the script had found nothing, that is `sandbox_open` too, and the message says that the file may have done it.
 - **If it can't start, Blender doesn't run** (`capability_unavailable`, `sandbox_not_started`). The message says why and what to do.
+
+**On macOS** the sandbox is `sandbox-exec`, which is part of macOS, with a profile of our own (rule 3). [`macos.sb`](src/blender/sandbox/macos.sb) is the whole list of what Blender may do, with a reason for each line.
+
+- *Closed to Blender:* everything but its own app, macOS's libraries and its run's folder: no other file, no network, no second program, and no question about other programs.
+- *Still open to a broken Blender:* the graphics driver, macOS's own libraries, the names in `/`, the account's name and where its home folder is, the computer's name and model, and what macOS says of the Mac's parts. That tells this Mac from others, for example by its network card's address, but not by its serial number or hardware ID. It can't send any of it anywhere, but it could put it in the answer.
+- *Blender has to be an app* (`….app/Contents/MacOS/Blender`), in any folder. Another one is refused.
+- *BetterStudio's daemon can't be in a sandbox itself*, such as an agent's, because macOS starts none inside another. Then Blender is refused.
+- *If the sandbox starts but keeps something from Blender that it needs*, as could happen on an untried graphics processor or after an update, Blender breaks down in it. That is `sandbox_not_confirmed`.
 
 **On Windows** the sandbox is a less privileged AppContainer, which is part of Windows: no install, no administrator and no question to the person ([decision 0020](../docs/decisions/0020-blender-sandbox.md), rule 4; `src/blender/sandbox/windows.rs`).
 
@@ -113,7 +121,7 @@ A Blender, or a saved choice, inside the project folder is refused. `details.rea
 
 A Blender that breaks down gives `blender_crashed`. Running the same file again won't help then.
 
-The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if a file has broken Blender and Blender then made its folder one that can't be deleted; nobody is told. They also stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
+The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. A Blender that a file has broken can't keep them there by closing its folders to their owner: BetterStudio opens those again. On Windows it still can, and nobody is told. They also stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
 
 ### `asset.import` and `asset.check`
 
@@ -334,9 +342,9 @@ What the tool must do itself:
 
 ## What stopping a program promises
 
-At the limit on its time or memory, or when the run is cancelled, the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs.
+At the limit on its time or memory, or when the run is cancelled, the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs. On macOS and Linux a program gets none of the files and connections that BetterStudio has open, or was started with.
 
-- **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. A program that deliberately leaves the group (`setsid`) isn't found, so never choose one that does. If it still holds the output open, the run fails (`result_lost`). On macOS a kill can miss a program that is just being started, so the daemon kills until nothing answers, and a second guard outside the group does the same if the daemon is gone.
+- **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. The program itself is also killed by its own number, so it ends even if it has left the group (`setsid`). A second program that *it* started and that leaves the group isn't found, so never choose one that does that. If such a one still holds the output open, the run fails (`result_lost`). In the macOS sandbox Blender can start none. On macOS a kill can miss a program that is just being started, so the daemon kills until nothing answers, and a second guard outside the group does the same if the daemon is gone.
 - **Windows:** they are in a job object that Windows closes with the daemon. A daemon killed in the instant between starting a program and adding it to the job leaves that program behind, suspended, so it never does anything.
 
 If the computer doesn't confirm within 4 s that all of it is gone, the result says so: the first warning of any run, and a failed run's `details.all_gone` (`false`) too. That counts every program the run started, not only the last.
@@ -355,7 +363,7 @@ BETTERSTUDIO_TEST_BLENDER=/path/to/blender cargo test -p betterstudio-core --tes
 
 In PowerShell, set `$env:BETTERSTUDIO_TEST_BLENDER` first. Only the tests read that variable.
 
-`core/tests/blender_sandbox.rs` has a script in a real Blender misbehave on purpose, and looks at what it could reach. These tests show that without a sandbox everything can be reached, and what BetterStudio's own stops. On Windows they also try limits in it, eight runs at once, a killed daemon and what a broken Blender could leave. Run them the same way, with `--test blender_sandbox` and `--test-threads 1` at the end.
+`core/tests/blender_sandbox.rs` has a script in a real Blender misbehave on purpose, and looks at what it could reach. These tests show that without a sandbox everything can be reached, that nothing it tries can in BetterStudio's own, and that files give the same answers in it and take at most a second longer (the middle of five times). They also try limits, eight runs at once, a killed daemon and what a broken Blender could leave. Run them the same way, with `--test blender_sandbox` and `--test-threads 1` at the end.
 
 - On Windows they replace what is on the clipboard, and show a small colored window in the corner of the screen.
 - `BETTERSTUDIO_TEST_OTHER_DRIVE=<folder>` also tries a folder on another drive, such as a USB stick. `BETTERSTUDIO_TEST_OUTSIDE=1` also asks github.com for a page. On Windows `BETTERSTUDIO_TEST_BLENDER_ELSEWHERE=<blender.exe>` names one outside Program Files, which has to be refused. GitHub's run sets all of them.

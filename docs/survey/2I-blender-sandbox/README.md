@@ -1,16 +1,16 @@
 # 2I: what a sandbox around Blender does, tried on real Blender
 
-Stage 2I, pull request 1. The proposal is in [0020](../../decisions/0020-blender-sandbox.md); this page has the evidence.
+Stage 2I. The decision is [0020](../../decisions/0020-blender-sandbox.md); this page has the evidence. Most of it is from pull request 1, which tried both systems. "Switched on for macOS" is from pull request 3, and "Windows, switched on" from pull request 4.
 
-**Short answer: both systems have a sandbox that stopped everything we tried outside Blender's own folder, and it needs no install and no administrator.** Files gave the same answers in it. Some things stay open in both, listed below. This is from GitHub's computers. The two that matter most, Rik's Mac and Tay's PC, haven't been tried.
+**Short answer: both systems have a sandbox that stopped everything we tried outside Blender's own folder, and it needs no install and no administrator.** Files gave the same answers in it. Some things stay open in both, listed below. This is from GitHub's computers. Rik's Mac has tried the trial's version too, and passed. Tay's PC hasn't been tried.
 
 | | macOS, GitHub (26.7.3, Apple silicon, a virtual machine) | Windows, GitHub (Server 2025) | Rik's Mac (27.2.1, M5) | Tay's PC (Windows 10 Home) |
 |---|---|---|---|---|
-| Without a sandbox, every attempt works | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| In the proposed sandbox, every attempt is stopped | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| Three fixtures give the same answers | **PASS** | **PASS** | NOT RUN | NOT RUN |
-| At most 1 second longer | **PASS**, at most 0.6 | **PASS**, at most 0.5, but once 1.2 | NOT RUN | NOT RUN |
-| Leaves nothing | nothing to leave | **PASS** | NOT RUN | NOT RUN |
+| Without a sandbox, every attempt works | **PASS** | **PASS** | **PASS** | NOT RUN |
+| In the proposed sandbox, every attempt is stopped | **PASS** | **PASS** | **PASS**, 78 of 78 | NOT RUN |
+| Three fixtures give the same answers | **PASS** | **PASS** | **PASS** | NOT RUN |
+| At most 1 second longer | **PASS**, at most 0.6 | **PASS**, at most 0.5, but once 1.2 | **PASS**, never longer | NOT RUN |
+| Leaves nothing | not looked at | **PASS** | **FAIL**, by the test itself: see below | NOT RUN |
 | An ordinary account | NOT RUN (an administrator) | **PASS**, with 5.3.0 only | NOT RUN | NOT RUN |
 
 Each with Blender 5.2.5 and 5.3.0 unless it says otherwise. `mesh.inspect`'s 16 real-Blender tests also passed there on both. Linux was used only to write the script. No sandbox was tried on it here.
@@ -38,7 +38,7 @@ The same file attempts run in Blender's own folder, where they have to **work** 
 
 ## macOS
 
-[`macos.sb`](../../../core/tests/support/sandbox/macos.sb) is the whole profile, with a reason for each line. All but the first three rows were tried by taking the line out:
+[`macos.sb`](../../../toolkit/src/blender/sandbox/macos.sb) is the whole profile, with a reason for each line. In pull request 1, all but the first three rows were tried by taking the line out:
 
 | What Blender may do | Without it |
 |---|---|
@@ -57,12 +57,38 @@ Blender asks for much more, such as services of macOS, and does without.
 **"Refuse everything" isn't everything on macOS.** The first profile began with `(deny default)` and refused everything else we tried, but the script could still read another program's arguments. The same call gives its environment, where programs often keep passwords. Firefox's profile [names four kinds](https://github.com/mozilla/gecko-dev/blob/master/security/sandbox/mac/SandboxPolicyContent.h) that `(deny default)` doesn't include. Ours refuses:
 - questions about other programs. It then found none, against more than 500 without a sandbox;
 - the Mac's stored start-up settings: none readable, against 22;
-- running code from files other than its own and macOS's libraries. Refused in the profile, not tried by itself;
-- questions about the Mac's parts, **only the serial number and the hardware ID**. Blender breaks down without the rest.
+- running code from files other than its own and macOS's libraries. Not tried by itself in pull request 1;
+- questions about the Mac's parts, **only the serial number and the hardware ID**. 5.2.5 breaks down if all are refused. Pull request 1 refused two names and didn't check. **Both could still be read,** on GitHub's macOS 15.8.3 with both Blenders: the serial number under a second name (`serial-number`), and the hardware ID with the call `gethostuuid`. With those two refused as well neither could be read any more, and Blender still started ([run 51694968252](https://github.com/rbrusilovski/BetterStudio/actions/runs/51694968252), in its "TEMPORARY" job).
 
-**Still open to a broken Blender:** the graphics driver, which is part of macOS's core; the computer's name; the Mac's model and probably what disks it has; the names in `/`; and macOS's own libraries. In `/Applications`, `/Library`, `/private/etc` and the rest of `/System` and `/usr` nothing could be read.
+**Still open to a broken Blender:** the graphics driver, which is part of macOS's core; the computer's and the account's name; where the home folder is; the Mac's model and probably what disks it has; its network card's address, which tells it from every other Mac; the names in `/`; and macOS's own libraries. In `/Applications`, `/Library`, `/private/etc` and the rest of `/System` and `/usr` nothing could be read.
 
-The class names of a real Mac's graphics processor in the profile are a guess until Rik's Mac has run it.
+**On Rik's Mac** (2026-12-24, pull request 1's test) no window asked for anything. Two things came out of it:
+- *The graphics processor.* Without `AGXDeviceUserClient`, 5.2.5 breaks down there. The other name we had guessed, `IOSurfaceRootUserClient`, isn't needed, so it is out of the profile. **Macs with another chip than the M5 are untried.** (Not Intel ones: blender.org has [no Blender 5 for them](https://download.blender.org/release/Blender5.2/).) If one needs another name, `mesh.inspect` gives no answer but the error `sandbox_not_confirmed`. Seen by taking out the name that GitHub's Macs need ([run 51675866083](https://github.com/rbrusilovski/BetterStudio/actions/runs/51675866083), 5.2.5). The message in that run still said that the file may have broken Blender. It was changed after that: now it says that Blender ended before it opened any file, and that the sandbox may keep something from Blender that it needs. The new words were tried with a stand-in for Blender in the ordinary tests, not yet with a real one that a Mac's sandbox breaks. macOS may also say that Blender quit unexpectedly.
+- *Empty settings files stayed behind,* one each time, named `betterstudio.test.…`. The test made them, not BetterStudio, which writes no macOS settings: it plants another program's settings, and macOS keeps an empty file after they are deleted. The test now keeps them in a file of its own, and fails if macOS still has settings or a job of its after a run.
+
+### Switched on for macOS
+
+Pull request 3 moved the profile into the product. Now BetterStudio's own code starts Blender in it, and the same misbehaving script runs against that. This is what GitHub's macOS 15.8.3 showed with Blender 5.2.5 and 5.3.0 ([run 51673934413](https://github.com/rbrusilovski/BetterStudio/actions/runs/51673934413)). What came after that run: closing open files (below), refusing the serial number and hardware ID everywhere, and attempts on both, on the list of running programs, on the start-up settings, on running code from a file of its own and on locking a file against deletion. **For these, and for macOS 26, the "Blender" check of pull request 3 has the result, not this page.** macOS 26.7.3 had run the tests once before: every attempt was stopped, but 1 of 7 tests failed with each Blender, because of the open files ([run 51667870524](https://github.com/rbrusilovski/BetterStudio/actions/runs/51667870524)).
+
+| | Result |
+|---|---|
+| Everything above, and two attempts more: give a private file a second name (a hard link), and leave a program behind that outlives the run | **PASS:** all work without the sandbox, all are stopped in it |
+| Read back what Blender itself has printed, where the check's word is | **PASS:** refused in each way tried |
+| Eight Blenders at once, each after the others' secrets | **PASS:** 56 of 56 read without the sandbox, 0 in it |
+| Three fixtures, five times each: the same answers, and the middle time at most 1 second longer | **PASS:** on macOS 15 no middle time was longer |
+| A Blender that leaves its process group ends at its limit on time or memory, on a cancel, and with a killed daemon | **PASS** |
+| A Blender app in another folder, with spaces and an accent in its path | **PASS** |
+| `mesh.inspect`'s 18 tests with a real Blender | **PASS** |
+| macOS keeps no settings and no job of the test | **PASS.** With the old way to plant settings this fails, as it should |
+| The sandbox swapped for one that does nothing, and for one that only lets Blender ask about other programs | **PASS:** each time the check in the run noticed, and Blender was ended before it opened the file ([run 51671331557](https://github.com/rbrusilovski/BetterStudio/actions/runs/51671331557), macOS 15, 5.3.0) |
+
+**The profile became narrower.** BetterStudio now gives it the paths without links, so Blender needn't follow `/var`, nor look at the folders above its run's. In its run's folder Blender may no longer change who can open a file, or lock one against deletion. And one name of a graphics part went (above).
+
+**Two faults that this found, both in how BetterStudio starts any program:**
+- *A program that leaves its process group* (`setsid`) wasn't killed at its limit, on a cancel or with the daemon. The sandbox doesn't stop Blender from doing that. Now it is also killed by its own number.
+- *Open files and connections are inherited.* On GitHub, Blender got four that belonged to GitHub's own runner, and one that the test's program had opened, probably through a library of macOS ([run 51667870524](https://github.com/rbrusilovski/BetterStudio/actions/runs/51667870524), a FAIL). No sandbox stops a program from using what it was given. Now it gets only its input and output. The ordinary tests for that passed on macOS 26.7.3 ([run 51686513575](https://github.com/rbrusilovski/BetterStudio/actions/runs/51686513575)).
+
+**A sandbox in a sandbox doesn't start.** If a program in a macOS sandbox, such as an agent's, starts BetterStudio's daemon, macOS refuses ours (`sandbox_apply: Operation not permitted`), so BetterStudio refuses to run Blender and says what to do.
 
 ## Windows
 
@@ -84,7 +110,7 @@ Two kinds of AppContainer were tried. The **less privileged** one is proposed. I
   - *limits on a job (all eight for windows and the like):* the titles were stopped, the screen wasn't;
   - *no calls to Windows' window system at all:* Blender doesn't start (0xC0000142);
   - *an account token without the sign-in's own group and the administrators':* the same, unless it also gets the station, and then it adds nothing here.
-- *One station for all.* Windows names it after the sign-in, so all runs and some other programs share it. Two runs at once worked, and so did a run beside a station with the same rights as the person's own. Beside one with narrower rights Blender didn't start (0xC0000142), so it would be refused, not run unprotected. Whether two runs can see something of each other in the station wasn't tried.
+- *One station for all.* Windows names it after the sign-in, so all runs and some other programs share it. Two runs at once worked, and so did a run beside a station with the same rights as the person's own. Beside one with narrower rights Blender didn't start (0xC0000142), so it would be refused, not run unprotected. Whether two runs can see something of each other in the station wasn't tried here. Pull request 4 does.
 - *The network* was refused at once in the proposed kind, for the computer's own addresses and for github.com. The same held with all three firewall profiles off, on GitHub's throwaway computer only, before Blender got its own window station.
 
 **Still open to a broken Blender, in either kind.** Of the entries in each place, those that open:
@@ -124,7 +150,7 @@ Pull request 4 puts the less privileged kind around every run on Windows. Tried 
 
 ## Not covered
 
-In pull request 1: a killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. Pull request 4 did all but the last two on Windows. The rest belongs to pull request 3 or to the two people's computers.
+In pull request 1: a killed daemon, eight runs at once, limits on time and memory in the sandbox, a Blender from the Microsoft Store or Steam, and a home folder with other permissions than usual. All but the last two were done when the sandbox was switched on, by pull request 3 on macOS and pull request 4 on Windows. The last two belong to the two people's computers.
 
 **A link in the run's folder goes past both sandboxes,** because BetterStudio reads the result from outside. That was so when this was tried. Since pull request 2 BetterStudio follows no link there.
 

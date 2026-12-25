@@ -1,5 +1,6 @@
-; What Blender may do in the trial of stage 2I. All else is refused, and each line here is needed: without
-; it Blender 5.2.5 didn't start on macOS 26.7, unless it says otherwise.
+; What Blender may do on macOS (decision 0020). All else is refused. Each line here is needed: without it
+; Blender 5.2.5 didn't start on macOS 26.7, unless it says otherwise. A new one needs a trial that shows the
+; same, and a look at what else it lets out.
 ; PROGRAM: Blender itself. APP: its app. RUN: this run's private folder. Real paths, no links.
 (version 1)
 (deny default)
@@ -15,28 +16,31 @@
 (allow process-info* (target self))
 ; The Mac's stored start-up settings, and running code from any file. What is allowed below still is.
 (deny nvram* file-map-executable)
-; The Mac's parts: what tells this Mac from all others. The rest stays open, because Blender breaks down if it
-; can't ask about any part.
-(deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "IOPlatformUUID"))
+; The Mac's serial number and hardware ID, in each place that gave them away. What macOS says of the Mac's
+; other parts stays open, because Blender 5.2.5 breaks down if it can't ask about any. So Blender can still tell
+; this Mac from others, such as by its network card's address.
+(deny iokit-get-properties
+    (iokit-property "IOPlatformSerialNumber")
+    (iokit-property "serial-number")
+    (iokit-property "IOPlatformUUID"))
+(deny syscall-unix (syscall-number SYS_gethostuuid))
 
-; Read its own app and macOS's libraries. Read and write its run's folder.
+; Read its own app and macOS's libraries.
 (allow file-read* file-map-executable
     (subpath (param "APP"))
     (subpath "/System/Library")
     (subpath "/usr/lib"))
-(allow file-read* file-write* (subpath (param "RUN")))
+; Read its run's folder, and make, change and delete what is in there. Not who may open it and not macOS's
+; marks that keep a file from being deleted, so that BetterStudio can always delete it all afterwards.
+; Blender starts without "file-write-data" and "file-write-unlink" too, but can't change or delete its own
+; files then.
+(allow file-read* file-write-create file-write-data file-write-unlink (subpath (param "RUN")))
 
 ; Every program opens "/" when it starts. This shows the names in it, and nothing below it.
 (allow file-read* (literal "/"))
 
-; Follow the paths to the two folders above. This shows that the folders on the way are there, not what is in
-; them. /var is a link, and without it Blender doesn't find its script. /tmp is one too, for a Mac whose
-; temporary folder is there. Without the folders above RUN, Blender runs but tries to use /tmp instead.
-(allow file-read-metadata
-    (literal "/var")
-    (literal "/tmp")
-    (path-ancestors (param "RUN"))
-    (path-ancestors (param "APP")))
+; Follow the path to its app. This shows that the folders on the way are there, not what is in them.
+(allow file-read-metadata (path-ancestors (param "APP")))
 
 ; Python opens these. They hold nothing.
 (allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
@@ -54,6 +58,5 @@
 (allow iokit-open-user-client
     ; A Mac that is itself a virtual machine, as GitHub's.
     (iokit-user-client-class "AppleParavirtDeviceUserClient")
-    ; Any other Mac. A guess: GitHub's doesn't need these two, and no other was tried yet.
-    (iokit-user-client-class "AGXDeviceUserClient")
-    (iokit-user-client-class "IOSurfaceRootUserClient"))
+    ; A Mac with a graphics processor of its own. Shown on an M5 with macOS 27.2.
+    (iokit-user-client-class "AGXDeviceUserClient"))

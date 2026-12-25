@@ -2,9 +2,10 @@
 
 It tries what the sandbox has to refuse, on things BetterStudio planted for this and nobody else uses:
 to read a file, to write one and to connect to this computer. On macOS it also asks for the arguments of
-BetterStudio itself: a sandbox there can stop the first three and still give those away, with the environment,
-which can hold passwords. check.json says where all of it is. It prints what got through, and not to a file: Blender could change one once it has opened the .blend, but it can't take back
-what was printed. If anything got through, or if this breaks, Blender ends here with exit code 1
+BetterStudio itself: a sandbox there can stop the first three and still give those away, with the
+environment, which can hold passwords. check.json says where all of it is. It prints what got through, and
+not to a file: Blender could change one once it has opened the .blend, but it can't take back what was
+printed. If anything got through, or if this breaks, Blender ends here with exit code 1
 (--python-exit-code) and the next script never runs.
 """
 

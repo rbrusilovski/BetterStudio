@@ -7,9 +7,12 @@
 //! until the group has been killed, the group's ID can't have passed to another program.
 //!
 //! A second guard waits outside the group, for when this process dies in the very instant the
-//! program starts another.
+//! program starts another, and for a program that has left the group.
+//!
+//! The program gets none of the files and connections that this process has open.
 
-use std::io;
+use std::fs;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -28,14 +31,17 @@ const GUARD: &str = "trap '' HUP INT TERM
 read -r line
 kill -KILL 0";
 
-/// Waits outside group `$1` for its own pipe to close, and then kills the group until nothing in it
-/// answers. The guard inside can kill only once, since it dies of it too, and macOS can miss a
-/// program that is just being started. The dead nobody waits for can answer for ever on Linux, so
-/// it stops trying after some seconds. After `$2` seconds it gives up without killing anything but
-/// itself: by then the first guard has ended the group, and its ID could pass to another program.
+/// Reads the number of the program, waits outside group `$1` for its own pipe to close, and then
+/// kills the program, which may have left the group, and the group until nothing in it answers. The
+/// guard inside can kill only once, since it dies of it too, and macOS can miss a program that is
+/// just being started. The dead nobody waits for can answer for ever on Linux, so it stops trying
+/// after some seconds. After `$2` seconds it gives up without killing anything but itself: by then
+/// the first guard has ended the group, and its ID could pass to another program.
 const SECOND_GUARD: &str = "trap '' HUP INT TERM
 (/bin/sleep \"$2\"; kill -KILL 0) &
+read -r program
 read -r line
+[ -z \"$program\" ] || kill -KILL \"$program\" 2>/dev/null
 tries=0
 while [ \"$tries\" -lt 100 ] && kill -KILL \"-$1\" 2>/dev/null; do
   tries=$((tries + 1))
@@ -109,6 +115,21 @@ impl Drop for Turn {
     }
 }
 
+/// Closes all that this process has open to the programs it starts: what it was itself started with, such as
+/// a connection that belongs to whoever started it, and what the system's own libraries opened since. A
+/// sandbox doesn't stop a program from using what it was given.
+fn close_to_programs() -> io::Result<()> {
+    for open in fs::read_dir("/dev/fd")? {
+        let number = open?.file_name().to_str().and_then(|n| n.parse().ok());
+        if let Some(number @ 3..) = number {
+            // SAFETY: it takes and gives only numbers. One that isn't open any more is an error, and one
+            // that now stands for another file of this process is for no other program either.
+            unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+    }
+    Ok(())
+}
+
 /// Starts one of the guards, in a new group that it leads.
 fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
     let mut guard = Command::new("/bin/sh");
@@ -141,8 +162,16 @@ impl Group {
             }
         };
         command.process_group(number.get());
-        match one_at_a_time(|| command.spawn()) {
+        let started = one_at_a_time(|| {
+            close_to_programs()?;
+            command.spawn()
+        });
+        match started {
             Ok(child) => {
+                // If the guard is gone already, the other one is left.
+                if let Some(pipe) = &mut second_guard.stdin {
+                    let _ = writeln!(pipe, "{}", child.id());
+                }
                 #[cfg(target_os = "linux")]
                 system::choose_first(child.id());
                 Ok(Self {
@@ -199,6 +228,8 @@ impl Group {
         let deadline = Instant::now() + GONE_WAIT;
         let gone = loop {
             let killed = kill_process_group(self.id, Signal::KILL);
+            // It may have left the group. Nobody else can have its number before it is waited for.
+            let _ = running.child.kill();
             // A big program takes a moment to die, and stays as a dead entry if nobody waits.
             let waited = matches!(running.child.try_wait(), Ok(Some(_)));
             if waited && all_dead(self.id, killed) {
@@ -251,8 +282,51 @@ impl Drop for Group {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::process::test_kill_process_group;
+    use rustix::process::{test_kill_process, test_kill_process_group};
     use std::time::Duration;
+
+    /// A program that leaves its group on its own, and then waits for ever.
+    fn that_leaves(says: &std::path::Path) -> Command {
+        let mut program = Command::new("/usr/bin/perl");
+        let leaves = "use POSIX; POSIX::setsid(); open(F, '>', $ARGV[0]); close F; sleep 60";
+        program.args(["-e", leaves]).arg(says);
+        program
+    }
+
+    fn wait_until(is_so: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !is_so() {
+            assert!(started.elapsed() < Duration::from_secs(10), "it never was");
+            thread::sleep(POLL);
+        }
+    }
+
+    #[test]
+    fn a_program_that_leaves_its_group_is_ended_with_it() {
+        let place = tempfile::tempdir().unwrap();
+        let says = place.path().join("left");
+        let ends = Instant::now() + Duration::from_secs(50);
+        let mut group = Group::start(that_leaves(&says), ends).unwrap();
+        let program = Pid::from_child(group.child());
+        wait_until(|| says.exists());
+        assert!(group.end());
+        assert_eq!(test_kill_process(program), Err(Errno::SRCH));
+    }
+
+    /// As when this process is killed: only the pipes close.
+    #[test]
+    fn a_program_that_left_its_group_ends_when_this_process_does() {
+        let place = tempfile::tempdir().unwrap();
+        let says = place.path().join("left");
+        let ends = Instant::now() + Duration::from_secs(50);
+        let mut group = Group::start(that_leaves(&says), ends).unwrap();
+        wait_until(|| says.exists());
+        let running = group.running.as_mut().unwrap();
+        drop(running.guard.stdin.take());
+        drop(running.second_guard.stdin.take());
+        let child = std::cell::RefCell::new(&mut running.child);
+        wait_until(|| child.borrow_mut().try_wait().unwrap().is_some());
+    }
 
     /// The guard's second half: the pipe is still open, but nobody ends the group at its limit.
     #[test]

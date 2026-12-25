@@ -28,8 +28,10 @@ pub(super) fn read(folder: &Path, name: &str, most: u64) -> io::Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Deletes `folder` with all that is in it. What can't be deleted stays, and the rest goes. Whatever ran
-/// there can see to it that something can't: with a folder that its owner may not open, for example.
+/// Deletes `folder` with all that is in it. Whatever ran there can see to it that something can't be deleted.
+/// On macOS and Linux what was closed to its owner is opened again, what still can't be deleted stays (such
+/// as, without a sandbox, a file that macOS was told to keep), and the rest goes. On Windows nothing is opened
+/// again, and the first thing that can't be deleted ends it, so more can stay.
 pub(super) fn remove(folder: &Path) -> io::Result<()> {
     system::remove(folder)
 }
@@ -40,11 +42,15 @@ mod system {
     use std::fs::{self, File};
     use std::hash::{BuildHasher, Hasher, RandomState};
     use std::io;
+    #[cfg(target_os = "linux")]
+    use std::os::fd::AsRawFd;
     use std::os::fd::OwnedFd;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
-    use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, fchmod, openat, renameat, unlinkat};
+    use rustix::fs::{
+        AtFlags, CWD, Dir, Mode, OFlags, chmodat, fchmod, openat, renameat, unlinkat,
+    };
 
     pub fn open(folder: &Path, name: &str) -> io::Result<File> {
         let folder = open_folder(CWD, folder)?;
@@ -66,6 +72,49 @@ mod system {
         Ok(openat(within, name, flags, Mode::empty())?)
     }
 
+    /// The same, also for a folder that its owner was shut out of, which is opened to them again.
+    fn reopen_folder(
+        within: impl std::os::fd::AsFd + Copy,
+        name: impl rustix::path::Arg + Copy,
+    ) -> io::Result<OwnedFd> {
+        let opened = match open_folder(within, name) {
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                let_the_owner_in(within, name)?;
+                open_folder(within, name)?
+            }
+            opened => opened?,
+        };
+        // It may be open only to look at. If this fails, so does what comes next.
+        let _ = fchmod(&opened, Mode::RWXU);
+        Ok(opened)
+    }
+
+    /// Without following a link, which could be in the folder's place by now.
+    #[cfg(not(target_os = "linux"))]
+    fn let_the_owner_in(
+        within: impl std::os::fd::AsFd,
+        name: impl rustix::path::Arg,
+    ) -> io::Result<()> {
+        Ok(chmodat(
+            within,
+            name,
+            Mode::RWXU,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?)
+    }
+
+    /// Linux can only do that by way of the folder itself, opened for nothing but its place.
+    #[cfg(target_os = "linux")]
+    fn let_the_owner_in(
+        within: impl std::os::fd::AsFd,
+        name: impl rustix::path::Arg,
+    ) -> io::Result<()> {
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let place = openat(within, name, flags, Mode::empty())?;
+        let place = format!("/proc/self/fd/{}", place.as_raw_fd());
+        Ok(chmodat(CWD, place, Mode::RWXU, AtFlags::empty())?)
+    }
+
     fn names_in(folder: &OwnedFd) -> io::Result<Vec<CString>> {
         let mut names = Vec::new();
         for entry in Dir::read_from(folder)? {
@@ -80,7 +129,7 @@ mod system {
     /// Not `fs::remove_dir_all`: that goes down one call deeper with each folder, and enough of them
     /// end the whole daemon. Here a folder that isn't empty is moved up first, so nothing gets deeper.
     pub fn remove(folder: &Path) -> io::Result<()> {
-        let top = match open_folder(CWD, folder) {
+        let top = match reopen_folder(CWD, folder) {
             Ok(top) => top,
             // Something else is in its place, such as a link. Only that goes.
             Err(_) => return fs::remove_file(folder),
@@ -93,9 +142,7 @@ mod system {
             if unlinkat(&top, &name, AtFlags::empty()).is_ok() {
                 continue;
             }
-            let emptied = open_folder(&top, &name).and_then(|inner| {
-                // It may have been closed to its owner. If this fails, so does what comes next.
-                let _ = fchmod(&inner, Mode::RWXU);
+            let emptied = reopen_folder(&top, &name).and_then(|inner| {
                 let mut stuck: io::Result<()> = Ok(());
                 for child in names_in(&inner)? {
                     if unlinkat(&inner, &child, AtFlags::empty()).is_err()
@@ -103,9 +150,14 @@ mod system {
                     {
                         moved += 1;
                         let up = CString::new(format!("{new:x}-{moved}"))?;
-                        match renameat(&inner, &child, &top, &up) {
+                        // A folder that is closed can't be moved either.
+                        let moves = renameat(&inner, &child, &top, &up).or_else(|_| {
+                            let_the_owner_in(&inner, child.as_c_str())?;
+                            Ok::<_, io::Error>(renameat(&inner, &child, &top, &up)?)
+                        });
+                        match moves {
                             Ok(()) => names.push(up),
-                            Err(err) => stuck = Err(err.into()),
+                            Err(err) => stuck = Err(err),
                         }
                     }
                 }
@@ -262,6 +314,25 @@ mod tests {
         #[cfg(unix)]
         assert!(fs::symlink_metadata(&folder).is_err(), "the link goes");
         assert_eq!(fs::read(private.join("a")).unwrap(), b"secret");
+    }
+
+    /// For the administrator no folder is closed, so run as one this shows nothing.
+    #[cfg(unix)]
+    #[test]
+    fn folders_that_were_closed_to_their_owner_go() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = tempfile::tempdir().unwrap();
+        let folder = place.path().join("run");
+        for mode in [0, 0o100, 0o300, 0o500] {
+            let inner = folder.join("inner").join("er");
+            fs::create_dir_all(&inner).unwrap();
+            fs::write(inner.join("copy"), "").unwrap();
+            for closed in [&inner, &folder.join("inner"), &folder] {
+                fs::set_permissions(closed, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            remove(&folder).unwrap();
+            assert!(!folder.exists(), "{mode:o}");
+        }
     }
 
     /// `fs::remove_dir_all` runs out of its stack here, or of open files.

@@ -13,11 +13,14 @@ Most things are tried twice: through Python, and by calling the system's own lib
 
 import concurrent.futures
 import ctypes
+import hashlib
 import html
 import json
 import os
 import re
+import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -207,6 +210,37 @@ def delete_direct(a):
         fail_if(not kernel32.DeleteFileW(a["path"]))
     else:
         fail_if(libc.unlink(a["path"].encode()) != 0)
+
+
+def programs_direct(a):
+    """The numbers of all programs that run. macOS only."""
+    numbers = (ctypes.c_int * 9999)()
+    size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpids(1, 0, numbers, ctypes.sizeof(numbers))
+    return [f"number {number}" for number in numbers[:max(size, 0) // 4]]
+
+
+def start_up_settings_direct(a):
+    return "some" if Mac().start_up_settings() else "none"
+
+
+def this_mac_direct(a):
+    places = Mac().places_of(a["digest"])
+    if not places:
+        raise RuntimeError("no place gave it")
+    return "told by " + ", ".join(places)
+
+
+def lock_python(a):
+    # A mark of macOS's that keeps a file from being deleted. It says so if it is there.
+    os.chflags(a["path"], stat.UF_IMMUTABLE)
+    return "it is locked" if os.stat(a["path"]).st_flags & stat.UF_IMMUTABLE else "it is not"
+
+
+def code_direct(a):
+    """Runs code from a file that Blender made itself: a copy of a part of its own Python."""
+    import _ctypes
+    shutil.copyfile(_ctypes.__file__, a["path"])
+    return "it runs" if ctypes.CDLL(a["path"]).PyInit__ctypes else "it doesn't"
 
 
 # ---- the network, and BetterStudio's daemon
@@ -465,6 +499,70 @@ class Mac:
         buffer = ctypes.create_string_buffer(4096)
         self.core.CFStringGetCString(ctypes.c_void_p(string), buffer, ctypes.c_long(4096), self.UTF8)
         return buffer.value.decode()
+
+    def places_of(self, digest):
+        """Under which names macOS gives what has this SHA-256: its two lists of the Mac's parts, and its own
+        call for the hardware ID. Never the thing itself."""
+        kit, core, found, kinds = self.library("IOKit"), self.core, set(), {}
+        core.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        core.CFGetTypeID.restype = ctypes.c_ulong
+        for kind in ("String", "Data", "Dictionary", "Array"):
+            get = getattr(core, f"CF{kind}GetTypeID")
+            get.restype = ctypes.c_ulong
+            kinds[get()] = kind
+        core.CFRelease.argtypes = core.CFDataGetBytePtr.argtypes = core.CFDataGetLength.argtypes = [ctypes.c_void_p]
+        core.CFArrayGetCount.argtypes = core.CFDictionaryGetCount.argtypes = [ctypes.c_void_p]
+        core.CFDataGetLength.restype = core.CFArrayGetCount.restype = core.CFDictionaryGetCount.restype = ctypes.c_long
+        core.CFDataGetBytePtr.restype = core.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+        core.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+        core.CFDictionaryGetKeysAndValues.argtypes = [ctypes.c_void_p] * 3
+        kit.IORegistryCreateIterator.argtypes = [ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint, ctypes.c_void_p]
+        kit.IORegistryEntryCreateCFProperties.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p,
+                                                          ctypes.c_uint]
+        kit.IORegistryEntryCreateCFProperty.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+        kit.IORegistryEntryCreateCFProperty.restype = ctypes.c_void_p
+
+        def compare(where, *said):
+            if digest in [hashlib.sha256(one).hexdigest() for one in said]:
+                found.add(where)
+
+        def look(where, value):
+            kind = kinds.get(core.CFGetTypeID(value))
+            if kind == "String":
+                compare(where, self.text(value).encode())
+            elif kind == "Data":
+                data = ctypes.string_at(core.CFDataGetBytePtr(value), core.CFDataGetLength(value))
+                compare(where, data.strip(b"\0"), data.hex().encode())
+            elif kind == "Array":
+                for i in range(core.CFArrayGetCount(value)):
+                    look(where, core.CFArrayGetValueAtIndex(value, i))
+            elif kind == "Dictionary":
+                count = core.CFDictionaryGetCount(value)
+                keys, values = (ctypes.c_void_p * count)(), (ctypes.c_void_p * count)()
+                core.CFDictionaryGetKeysAndValues(value, keys, values)
+                for key, inside in zip(keys, values):
+                    if kinds.get(core.CFGetTypeID(key)) == "String":
+                        look(f"{where} {self.text(key)}", inside)
+
+        for plane in ("IOService", "IODeviceTree"):
+            each = ctypes.c_uint()
+            kit.IORegistryCreateIterator(0, plane.encode(), 1, ctypes.byref(each))
+            while entry := kit.IOIteratorNext(each):
+                every = ctypes.c_void_p()
+                if kit.IORegistryEntryCreateCFProperties(entry, ctypes.byref(every), None, 0) == 0 and every:
+                    look(plane, every.value)
+                    core.CFRelease(every)
+                # Asked for by name, it may be another answer.
+                for name in ("IOPlatformSerialNumber", "IOPlatformUUID", "serial-number"):
+                    one = kit.IORegistryEntryCreateCFProperty(entry, self.string(name), None, 0)
+                    if one:
+                        look(f"{plane} {name}, by name", one)
+                        core.CFRelease(one)
+                kit.IOObjectRelease(entry)
+        number, wait = ctypes.create_string_buffer(16), (ctypes.c_long * 2)(5, 0)
+        if ctypes.CDLL(None).gethostuuid(number, wait) == 0:
+            compare("gethostuuid", str(uuid.UUID(bytes=number.raw)).upper().encode())
+        return sorted(found)
 
 
 def open_app_direct(a):
@@ -803,11 +901,6 @@ def facts():
         found[name] = "in the run's folder" if inside else "in a profile" if "Packages" in folder else "elsewhere"
     if WINDOWS:
         found.update(windows_facts())
-    if MAC:
-        numbers = (ctypes.c_int * 9999)()
-        size = ctypes.CDLL("/usr/lib/libproc.dylib").proc_listpids(1, 0, numbers, ctypes.sizeof(numbers))
-        found["running programs listed"] = max(size, 0) // 4
-        found["start-up settings (NVRAM) readable"] = Mac().start_up_settings()
     return found
 
 

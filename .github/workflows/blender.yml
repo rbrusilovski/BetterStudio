@@ -132,7 +132,7 @@ jobs:
             echo 'BETTERSTUDIO_TEST_OTHER_DRIVE=X:\' >> "$GITHUB_ENV"
           fi
 
-      - name: What a script in Blender can reach, without a sandbox and in it
+      - name: What a script in Blender can reach, without a sandbox and in one
         if: ${{ !cancelled() }}
         env:
           BETTERSTUDIO_TEST_OUTSIDE: 1
