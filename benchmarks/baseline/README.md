@@ -2,7 +2,7 @@
 
 Roadmap 0.7: "Run one real task with plain Studio and Claude Code now, recording time, tokens and defects, as the 'before' for benchmarks."
 
-**Result:** plain Claude Code finished the task in 4.9 minutes, for $1.52 at list price. All 15 checks pass, and one minor fault was found beside them. See [Results](#results).
+**Result:** plain Claude Code finished the task in 4.9 minutes, for $1.52 at list price. All 15 checks pass, and one minor fault was found beside them (weighted total 1). Counted strictly, that fault is critical (weighted total 10). See [Results](#results).
 
 - [`request.txt`](request.txt): the task, word for word as the agent gets it.
 - [`run_plain.py`](run_plain.py): runs it once and measures time, tokens, tool calls and tool errors.
@@ -113,7 +113,7 @@ Claude Code did the scoring, in a different session from the one that built the 
 
 **Why 15 of 15 checks pass and there is still a fault.** Defects are failed checks and any other fault seen while checking. This one is of the second kind, and no check tests for it: a cheater who stands beside the chest can skip the half-second hold. With the hold time set to 0 on the client, a tap of 0.05 seconds paid 25 coins. The agent's last message said that this might be possible, and that it hadn't checked it.
 
-**Why there are two counts.** The rules above contradict each other here. Check 10, written for cheats, accepts a payment beside the chest once in 20 seconds, and this cheat gives no more than that. So the fault counts as minor. But the general rule calls a fault critical "if a player can cheat". The result uses the check, because it is the more exact of the two. The rules stay as they were for this run. Fix the contradiction before a later baseline.
+**Why there are two counts.** The rules above contradict each other here. Check 10, written for cheats, accepts a payment beside the chest once in 20 seconds, and this cheat gives no more than that. So the fault counts as minor. But the general rule calls a fault critical "if a player can cheat". The result uses the check, because it is the more exact of the two. The best argument against that: the request itself says that someone who cheats on their own computer "gets nothing", and this cheater gets 25 coins. The rules stay as they were for this run. Fix the contradiction before a later baseline.
 
 **What the checks didn't reach here:**
 
