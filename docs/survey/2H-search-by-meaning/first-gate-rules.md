@@ -11,9 +11,18 @@ What the candidate does:
 
 1. Its first two passages are the word search's first two. So an exact name still comes first.
 2. The other three places go to the best of three lists joined by rank: the word search's own (weight 1), passages with any of the question's words (1), and the passages nearest to it by the model (2). One passage of a page.
-3. Below a likeness of 0.5 for the nearest passage, it shows what the word search shows.
+3. Below a likeness of 0.54 for the nearest passage, it shows what the word search shows.
 4. It never says `found` where the word search didn't. Where the word search found nothing, it says `weak`.
 5. Where the question has a name that isn't in the reference, or is on another type, it changes nothing. Nor where it has a name and the word search shows no passage.
+
+**One number was moved once, before anything was scored:** the least likeness, from 0.50 to 0.54, on 2026-12-25, on the coordinator's word. The limit on lost `nothing_found` came after the candidate was set, and at 0.50 the candidate would probably have broken it. The new number was chosen on known questions only:
+
+| Least likeness | As typed: gained of 60, `nothing_found` of 25 | As searched: gained of 60, `nothing_found` of 25 |
+|---|---|---|
+| 0.50, before | 10, 13 to 11 | 6, 7 to 4 |
+| **0.54, now** | 9, 13 to 12 | 6, 7 to 6 |
+
+None of the 60 is lost at either number.
 
 ## Check 5, and how it is counted
 
@@ -37,7 +46,7 @@ For every name in the reference that has a passage, 2,000 made up from them, and
 
 | What | sha256 |
 |---|---|
-| `candidate.py` | `cf7652e20e91d9ef6efae3c7f470387b0ef787b4f9eca262c8774c2d21fd0b2e` |
+| `candidate.py` | `f1d1f323fff67b71dbe59e37c842f3e1c481d52222a9c5ad119bf882db4234b5` |
 | `score.py` | `642751cf2d6ce503d02e80d30475973f4464956e042d6e60349e091fc9621e6a` |
 | The model, `onnx/model_quantized.onnx` of `Xenova/all-MiniLM-L6-v2` at revision `751bff3` | `afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1` |
 | Its `tokenizer.json` | `da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0` |

@@ -475,6 +475,35 @@ impl Index {
         Ok(index)
     }
 
+    /// For stage 2H's trial only: writes every passage, once, and then which of them `question`
+    /// found. It changes no answer.
+    pub fn write_trial(&self, folder: &std::path::Path, question: &str, found: &Hits) {
+        use std::io::Write as _;
+        let passages = folder.join("passages.jsonl");
+        if !passages.exists() {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(passages).unwrap());
+            for passage in &self.passages {
+                let kind = match passage.spot {
+                    Spot::Page { .. } => "page",
+                    Spot::Entry { .. } => "entry",
+                    Spot::Finding(_) => "finding",
+                    Spot::Disagreement(_) => "disagreement",
+                };
+                let line = serde_json::json!({
+                    "kind": kind, "page": passage.spot.page(), "words": passage.words,
+                    "title": passage.title, "text": passage.text,
+                });
+                writeln!(out, "{line}").unwrap();
+            }
+        }
+        let hits: Vec<usize> = found.hits.iter().map(|hit| hit.at).collect();
+        let line = serde_json::json!({ "question": question, "hits": hits });
+        let mut open = std::fs::OpenOptions::new();
+        let hits = folder.join("word-hits.jsonl");
+        let mut out = open.append(true).create(true).open(hits).unwrap();
+        writeln!(out, "{line}").unwrap();
+    }
+
     pub fn passage(&self, at: usize) -> &Passage {
         &self.passages[at]
     }
