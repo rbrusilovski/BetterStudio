@@ -302,8 +302,6 @@ impl Processor for Dot {
             vaddq_s32, vdotq_s32, vdupq_n_s32, vld1q_s8, vreinterpretq_s8_s32, vst1q_s32,
         };
         let mut out = [[0; COLUMNS]; ROWS];
-        // It has no step for a signed and an unsigned number, so 128 is taken off and added again.
-        let mut added = [vdupq_n_s32(0); 4];
         for (rows, out) in rows
             .as_chunks::<4>()
             .0
@@ -311,7 +309,8 @@ impl Processor for Dot {
             .zip(out.as_chunks_mut::<4>().0)
         {
             let mut sums = [[vdupq_n_s32(0); 4]; 4];
-            added = [vdupq_n_s32(0); 4];
+            // It has no step for a signed and an unsigned number, so 128 is taken off and added again.
+            let mut added = [vdupq_n_s32(0); 4];
             for (at, weights) in weights.iter().enumerate() {
                 let sixteen = weights.as_chunks::<16>().0;
                 let sixteen: [_; 4] = std::array::from_fn(|part| {
@@ -586,6 +585,16 @@ mod tests {
             assert!((erf(-x) + real).abs() < 3e-7, "{x}");
         }
         assert_eq!(erf(9.0), 1.0);
+        // Small changes don't always reach the model's own numbers in the tests, so these have fixed
+        // ones too.
+        let bits = |of: fn(f32) -> f32, from: i32, to: i32| {
+            (from..to).fold(0u64, |all, n| {
+                let bits = of(n as f32 / 4000.0).to_bits();
+                all.wrapping_mul(0x100_0000_01b3).wrapping_add(bits.into())
+            })
+        };
+        assert_eq!(bits(exp, -120_000, 1), 9_354_160_549_806_711_188);
+        assert_eq!(bits(erf, -20_000, 20_000), 13_445_617_506_877_997_592);
     }
 
     #[test]

@@ -7,9 +7,10 @@ use std::process::Command;
 
 use betterstudio_knowledge::fetch::KEEP_OUT;
 use betterstudio_knowledge::leaks::{Contents, Finding, Index};
+use betterstudio_knowledge::meaning;
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::store::APPLICATION_ID;
-use betterstudio_knowledge::testing::{PAGE, WIDGET, World};
+use betterstudio_knowledge::testing::{PAGE, WIDGET, World, turn_on_meaning};
 
 fn index() -> Index {
     let dir = tempfile::tempdir().unwrap();
@@ -364,6 +365,9 @@ fn sign_of_a_snapshot(bytes: &[u8]) -> Option<&'static str> {
     {
         return Some("it is a knowledge snapshot's database");
     }
+    if bytes.starts_with(b"betterstudio-meaning-") {
+        return Some("it is what a model made of a knowledge snapshot");
+    }
     let text = String::from_utf8_lossy(bytes);
     // The code that writes the line holds it too, as a constant.
     if text.starts_with(KEEP_OUT) {
@@ -398,6 +402,9 @@ fn the_signs_of_a_snapshot_are_recognised() {
         let bytes = std::fs::read(folder.join(name)).unwrap();
         assert!(sign_of_a_snapshot(&bytes).is_some(), "{name}");
     }
+    turn_on_meaning(&place, &[&["whir"]]);
+    let made = std::fs::read(meaning::folder(&place).join("prepared")).unwrap();
+    assert!(sign_of_a_snapshot(&made).is_some());
     assert!(sign_of_a_snapshot(WIDGET.repeat(5).as_bytes()).is_some());
     let header = "# Made by a machine.\n# See\n# https://example.com/documentation-issues/1\n";
     assert!(sign_of_a_snapshot(header.as_bytes()).is_some());

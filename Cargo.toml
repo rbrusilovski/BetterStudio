@@ -82,3 +82,7 @@ zune-jpeg = "0.5"
 # Running the model takes minutes without this, also with the small ones that tests make up.
 [profile.dev.package.betterstudio-text-meaning]
 opt-level = 3
+
+# Tests take the hash of large files, such as those models: 13 seconds of one test program became 6.
+[profile.dev.package.sha2]
+opt-level = 3

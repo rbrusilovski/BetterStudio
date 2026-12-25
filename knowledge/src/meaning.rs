@@ -17,12 +17,13 @@ use std::io::{self, ErrorKind as Kind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use betterstudio_protocol::digest::{sha256_hex, sha256_hex_of};
+use betterstudio_protocol::digest::sha256_hex;
+use betterstudio_skill_package::read_at_most;
 use betterstudio_text_meaning::{TextMeaning, Vector, WIDTH};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::lookup::names::Names;
-use crate::place::{Place, replace};
+use crate::place::{FOLDER_ENV, Place, replace};
 use crate::search::{Findings, texts};
 use crate::store::{Snapshot, Standing as Copy};
 
@@ -141,6 +142,41 @@ pub fn folder(place: &Place) -> PathBuf {
     place.root().with_file_name(name)
 }
 
+/// The most bytes that a file of a model may have. The real ones have 24 MB together.
+const MOST_MODEL_BYTES: usize = 100 << 20;
+
+/// Whether the folder is there and nobody else can have put anything in it. The folder can be in a
+/// place that others write to too, where somebody else could make it first.
+///
+/// Windows doesn't say here who made a folder. There, only a link in its place is noticed.
+fn is_only_mine(folder: &Path) -> io::Result<bool> {
+    let is = fs::symlink_metadata(folder)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let me = rustix::process::geteuid().as_raw();
+        Ok(is.is_dir() && belongs_only_to(me, is.uid(), is.mode()))
+    }
+    #[cfg(not(unix))]
+    Ok(is.is_dir())
+}
+
+#[cfg(unix)]
+fn belongs_only_to(me: u32, owner: u32, mode: u32) -> bool {
+    const OTHERS_WRITE: u32 = 0o022;
+    owner == me && mode & OTHERS_WRITE == 0
+}
+
+/// Whether there is an ordinary file, and not a link to one.
+fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|is| is.is_file())
+}
+
+/// Makes a file that isn't there yet. Never writes through a link.
+fn make_new(path: &Path) -> io::Result<File> {
+    File::options().write(true).create_new(true).open(path)
+}
+
 /// The turn to change the folder. Held until dropped, also by a crash.
 pub(crate) struct Change {
     pub folder: PathBuf,
@@ -160,7 +196,22 @@ impl Change {
         // It must not be in a project either, whatever a link in its place leads to.
         let folder = Place::at(folder)?.root().to_path_buf();
         let failed = |err: io::Error| Error::io("make the folder for the search by meaning", &err);
-        let is_ours = folder.join(OURS).is_file();
+        let check_mine = || match is_only_mine(&folder) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Error::new(
+                ErrorKind::Place,
+                format!(
+                    "{} is a link, or somebody else made it or can write in it, so nothing in it \
+                     was changed or used. Delete it, or have {FOLDER_ENV} name a folder in a place \
+                     that is only yours",
+                    folder.display()
+                ),
+            )),
+            Err(err) if err.kind() == Kind::NotFound => Ok(()),
+            Err(err) => Err(failed(err)),
+        };
+        check_mine()?;
+        let is_ours = is_file(&folder.join(OURS));
         let holds_something = match fs::read_dir(&folder) {
             Ok(mut entries) => entries.next().is_some(),
             Err(err) if err.kind() == Kind::NotFound => false,
@@ -181,12 +232,18 @@ impl Change {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
         make.create(&folder).map_err(failed)?;
-        fs::write(folder.join(OURS), OURS_TEXT).map_err(failed)?;
+        // Somebody else could have made it just now.
+        check_mine()?;
         // If a repository is ever made around this folder, Git still leaves it alone.
-        fs::write(folder.join(".gitignore"), "*\n").map_err(failed)?;
-        let mut open = File::options();
-        let open = open.create(true).truncate(false).write(true);
-        let lock = open.open(folder.join(LOCK)).map_err(failed)?;
+        for (name, text) in [(OURS, OURS_TEXT), (".gitignore", "*\n"), (LOCK, "")] {
+            match make_new(&folder.join(name)) {
+                Ok(mut file) => file.write_all(text.as_bytes()).map_err(failed)?,
+                Err(_) if is_file(&folder.join(name)) => {}
+                Err(err) => return Err(failed(err)),
+            }
+        }
+        let lock = File::options().write(true).open(folder.join(LOCK));
+        let lock = lock.map_err(failed)?;
         match lock.try_lock() {
             Ok(()) => Ok(Self { folder, lock }),
             Err(TryLockError::WouldBlock) => Err(Error::new(
@@ -210,19 +267,23 @@ impl Change {
     }
 }
 
-/// Whether the file has this SHA-256. False when there is none.
+/// Whether the file has this SHA-256. False when there is none, or something that isn't a file.
 pub(crate) fn is_whole(path: &Path, sha256: &str) -> Result<bool> {
-    match File::open(path).and_then(sha256_hex_of) {
-        Ok((found, _)) => Ok(found == sha256),
-        Err(err) if err.kind() == Kind::NotFound => Ok(false),
+    if !is_file(path) {
+        return Ok(false);
+    }
+    match read_at_most(path, MOST_MODEL_BYTES) {
+        Ok(bytes) => Ok(bytes.is_some_and(|bytes| sha256_hex(&bytes) == sha256)),
         Err(err) => Err(Error::io("read the model", &err)),
     }
 }
 
-/// Whether the model's files are there. They can still be damaged.
+/// Whether the model's files are there, in a folder that only this user can have filled. They can
+/// still be damaged.
 pub fn has_model(place: &Place) -> bool {
     let folder = folder(place);
-    folder.join(MODEL).is_file() && folder.join(TOKENIZER).is_file()
+    let files = [MODEL, TOKENIZER];
+    is_only_mine(&folder).unwrap_or(false) && files.iter().all(|name| is_file(&folder.join(name)))
 }
 
 /// Has the model read every passage of the snapshot in use, for searches with `findings`. Returns
@@ -258,6 +319,10 @@ pub fn prepare(
             ),
         )
     })?;
+    progress(
+        "preparing the search by meaning, which takes some minutes. If you stop it, searches go by \
+         words alone",
+    );
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let all = texts.len();
     let told = std::sync::Mutex::new((0, progress));
@@ -276,7 +341,9 @@ pub fn prepare(
         .flat_map(|number| number.to_le_bytes())
         .collect();
     let first = format!("{FORMAT} {key} {}\n", sha256_hex(&numbers));
-    let saved = File::create(change.folder.join(NEW)).and_then(|mut file| {
+    // Left over from one that was cut off.
+    change.clean();
+    let saved = make_new(&change.folder.join(NEW)).and_then(|mut file| {
         file.write_all(first.as_bytes())?;
         file.write_all(&numbers)?;
         file.sync_all()
@@ -364,7 +431,8 @@ pub(crate) fn seen(place: &Place) -> Seen {
 /// Reads the model, if both its files are as they were downloaded.
 fn read_model(folder: &Path, model: &Model) -> std::result::Result<TextMeaning, ()> {
     let read = |(name, file): (&str, &ModelFile)| {
-        let bytes = fs::read(folder.join(name)).map_err(|_| ())?;
+        let bytes = read_at_most(&folder.join(name), MOST_MODEL_BYTES);
+        let bytes = bytes.ok().flatten().ok_or(())?;
         let whole = sha256_hex(&bytes) == file.sha256;
         whole.then_some(bytes).ok_or(())
     };
@@ -405,7 +473,13 @@ fn read_numbers(
     key: &str,
     count: usize,
 ) -> std::result::Result<Vec<Vector>, Unusable> {
-    let mut file = File::open(folder.join(NUMBERS)).map_err(|_| Unusable::Other)?;
+    let path = folder.join(NUMBERS);
+    let is = fs::symlink_metadata(&path).map_err(|_| Unusable::Other)?;
+    // Opening a pipe would wait for who writes in it.
+    if !is.is_file() {
+        return Err(Unusable::Damaged);
+    }
+    let mut file = File::open(path).map_err(|_| Unusable::Damaged)?;
     let mut first = vec![0; format!("{FORMAT} {key} {key}\n").len()];
     file.read_exact(&mut first).map_err(|_| Unusable::Damaged)?;
     let first = String::from_utf8(first).map_err(|_| Unusable::Damaged)?;
@@ -416,11 +490,30 @@ fn read_numbers(
     if format != FORMAT || found != key {
         return Err(Unusable::Other);
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|_| Unusable::Damaged)?;
-    let whole = bytes.len() == count * size_of::<Vector>() && sha256_hex(&bytes) == sha256;
+    // Nothing of another size is read into memory.
+    let mut bytes = vec![0; count * size_of::<Vector>()];
+    if is.len() != (first.len() + bytes.len()) as u64 {
+        return Err(Unusable::Damaged);
+    }
+    file.read_exact(&mut bytes).map_err(|_| Unusable::Damaged)?;
+    let whole = sha256_hex(&bytes) == sha256;
     let numbers = bytes.as_chunks::<4>().0.as_chunks::<WIDTH>().0;
     let numbers = numbers.iter().map(|of| of.map(f32::from_le_bytes));
     whole.then(|| numbers.collect()).ok_or(Unusable::Damaged)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A test can't make a folder for somebody else.
+    #[test]
+    fn a_folder_of_somebody_else_or_that_others_write_in_is_not_mine() {
+        assert!(belongs_only_to(501, 501, 0o040_700));
+        assert!(belongs_only_to(501, 501, 0o040_755));
+        assert!(!belongs_only_to(501, 502, 0o040_700));
+        assert!(!belongs_only_to(501, 0, 0o040_755));
+        assert!(!belongs_only_to(501, 501, 0o040_770));
+        assert!(!belongs_only_to(501, 501, 0o041_777));
+    }
 }

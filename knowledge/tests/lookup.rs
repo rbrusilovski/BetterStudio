@@ -1890,6 +1890,14 @@ fn downloads(code: &str) -> Option<String> {
         .find(|word| NEVER.contains(&&**word))
 }
 
+/// The code in a file, without comments. Its own tests come last, and aren't in the daemon.
+fn without_tests(text: &str) -> String {
+    let code = text.split("\nmod tests {").next().unwrap();
+    let code = code.lines();
+    let code = code.filter(|line| !line.trim_start().starts_with("//"));
+    code.collect::<Vec<_>>().join("\n")
+}
+
 /// Every word of `code`'s imports, and of the paths written out where they are used.
 fn reached(code: &str) -> Vec<String> {
     let imports = code.split("use ").skip(1);
@@ -1942,18 +1950,23 @@ fn nothing_a_lookup_uses_can_download() {
         }
         for file in files {
             let text = fs::read_to_string(&file).unwrap();
-            // A file's own tests come last, and aren't in the daemon.
-            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
-            let code = code
-                .lines()
-                .filter(|line| !line.trim_start().starts_with("//"));
-            let code = code.collect::<Vec<_>>().join("\n");
+            let code = without_tests(&text);
             let found = downloads(&code);
             assert!(found.is_none(), "{found:?} in {}", file.display());
             let known = |word: &String| modules.contains(&format!("{word}.rs"));
             next.extend(reached(&code).into_iter().filter(known));
         }
         seen.push(module);
+    }
+    // Nor may what other parts of BetterStudio do for them.
+    for part in ["text-meaning", "skill-package"] {
+        let src = src.join("../../toolkit").join(part).join("src");
+        for file in fs::read_dir(src).unwrap() {
+            let file = file.unwrap().path();
+            let text = fs::read_to_string(&file).unwrap();
+            let found = downloads(&without_tests(&text));
+            assert!(found.is_none(), "{found:?} in {}", file.display());
+        }
     }
     seen.sort();
     assert!(seen.contains(&"store".to_string()), "{seen:?}");

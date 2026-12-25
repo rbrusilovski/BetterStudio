@@ -707,9 +707,7 @@ impl Reference {
         // Nothing may stand beside a name that isn't there, as if that were what it does. And a real
         // one that nothing else is said of is answered already.
         let is_there = |name: &NamedApi| matches!(name.status, Status::Found | Status::Several);
-        if !asked.names.iter().all(is_there)
-            || (!asked.names.is_empty() && asked.passages.is_empty())
-        {
+        if !asked.names.iter().all(is_there) {
             return Ok(None);
         }
         let (by_words, disagreements) = self.put_together(index, asked, 0, None, findings)?;
@@ -740,14 +738,17 @@ impl Reference {
             .collect();
         let rest = asked.passages.iter().filter(|hit| !first.contains(&hit.at));
         hits.extend(rest.cloned());
-        Ok(Some(Joined {
+        let joined = Joined {
             hits,
             alike,
             show,
             status: by_words.status,
             disagreements,
             doubtful: asked.found.is_guess || asked.found.weak || asked.only_aside,
-        }))
+        };
+        // Longer ones could leave no room for the last of them. Then the words alone show more.
+        let (answer, _) = self.put_together(index, asked, 0, Some(&joined), findings)?;
+        Ok((answer.passages.len() >= shown).then_some(joined))
     }
 
     /// The answer from passage `from` on, and which of the listed disagreements are in it.

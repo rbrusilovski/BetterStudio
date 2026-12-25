@@ -40,6 +40,10 @@ uuid.workspace = true
 # is written ("true", "0.10" and "" are not turned into anything else). MIT OR Apache-2.0.
 yaml-rust2 = { version = "0.13", default-features = false }
 
+# Who this user is, to tell whether somebody else made a folder.
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 # Scores answers. A test checks that it takes every link that an answer can give.
 betterstudio-roblox-answers = { path = "../benchmarks/roblox-answers" }

@@ -343,7 +343,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_way_to_run_it_gives_the_same_bits() {
+    fn every_way_to_run_it_gives_the_same_bits_as_ever() {
         let (file, _) = crate::testing::chance(&["door"; 400]);
         let model = Model::read(&file).unwrap();
         // Alone, together, and longer than what is worked on together.
@@ -373,5 +373,15 @@ mod tests {
         for other in others.iter().filter(|other| !other.is_empty()) {
             assert!(*other == plain);
         }
+        // And the same as when this was written. If a change to the code changes these, what users
+        // have prepared is wrong: read the crate's README first.
+        let all = plain.iter().fold(0u64, |all, bits| {
+            all.wrapping_mul(0x100_0000_01b3)
+                .wrapping_add((*bits).into())
+        });
+        assert_eq!(
+            (plain[0], plain[1], all),
+            (3_157_029_194, 3_158_972_578, 17_599_285_772_094_438_135)
+        );
     }
 }

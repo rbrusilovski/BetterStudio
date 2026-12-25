@@ -118,20 +118,19 @@ fn prepare_again(out: Output, place: &Place) -> Option<String> {
     if !meaning::has_model(place) {
         return None;
     }
-    out.note(PREPARING);
     let mut tell = |step: &str| out.note(step);
     let done = meaning::prepare(place, &Model::default(), &Findings::ours(), &mut tell);
     Some(match done {
         Ok(_) => "Search by meaning is on for it too.".into(),
-        Err(err) => format!(
-            "Search by meaning is off: {err}. Searches go by words alone. `{}` tries again.",
-            meaning::FETCH_MODEL
-        ),
+        Err(err) => {
+            let mut say = format!("Search by meaning is off: {err}. Searches go by words alone.");
+            if !say.contains(meaning::FETCH_MODEL) {
+                say.push_str(&format!(" `{}` tries again.", meaning::FETCH_MODEL));
+            }
+            say
+        }
     })
 }
-
-const PREPARING: &str = "preparing the search by meaning, which takes some minutes. If you stop it, \
-                         searches go by words alone";
 
 /// `knowledge fetch-model`.
 pub fn fetch_model(out: Output) -> u8 {
@@ -142,7 +141,6 @@ pub fn fetch_model(out: Output) -> u8 {
         let model = Model::default();
         let mut tell = |step: &str| out.note(step);
         let fetched = fetch::fetch_model(&place, &model, &CurlAcrossSites, &mut tell)?;
-        tell(PREPARING);
         let prepared = meaning::prepare(&place, &model, &Findings::ours(), &mut tell)?;
         let note = if fetched || prepared {
             "Search by meaning is on"
@@ -226,7 +224,12 @@ pub fn remove_engine_data(out: Output) -> u8 {
             ),
             Removed::AlreadyGone(manifest) => (Some(manifest), "It had already been removed."),
             Removed::Done(manifest) => {
-                (Some(manifest), "Removed all engine data from the snapshot.")
+                let note = "Removed all engine data from the snapshot.";
+                if meaning::has_model(&place) {
+                    // The rest takes minutes, and somebody may stop it.
+                    out.note(note);
+                }
+                (Some(manifest), note)
             }
         };
         let mut notes = vec![note.to_string(), "Later fetches leave it out too.".into()];

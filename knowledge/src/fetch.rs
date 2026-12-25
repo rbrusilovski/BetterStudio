@@ -291,6 +291,8 @@ pub fn fetch_model(
             continue;
         }
         progress(&format!("fetching the model's {name}"));
+        // Left over from one that was cut off.
+        change.clean();
         let new = change.folder.join(NEW);
         let done = download.get(&file.url, &new).and_then(|()| {
             if is_whole(&new, &file.sha256)? {

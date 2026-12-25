@@ -295,6 +295,91 @@ fn alike_passages_never_make_an_answer_found() {
     }
 }
 
+/// Pages about wind that share no other word with a question.
+fn windy() -> Vec<(&'static str, String, String)> {
+    let page = |n: usize| {
+        let text = format!("Gust number {n}, a breeze and wind.");
+        let path = format!("content/en-us/air{n}.md");
+        ("docs", path, page(&format!("Air {n}"), &text))
+    };
+    (0..4).map(page).collect()
+}
+
+/// The made-up sources with these pages beside them.
+fn with_pages(pages: &[(&str, String, String)]) -> Setup {
+    let pages: Vec<(&str, &str, &str)> = pages
+        .iter()
+        .map(|(repo, path, text)| (*repo, path.as_str(), text.as_str()))
+        .collect();
+    Setup::new(&pages)
+}
+
+#[test]
+fn what_comes_after_the_words_own_passages_is_never_found() {
+    let setup = with_pages(&windy()).on();
+    let question = "Widget:Polish wind";
+    let first = setup.ask(question);
+    assert_eq!(first.status, Fits::Found);
+    assert_eq!(
+        (titles(&first)[0], first.passages.len()),
+        ("Widget:Polish", 5)
+    );
+    for from in 1..5 {
+        let rest = setup.ask_with(&setup.reader, question, Some(from));
+        assert_eq!(rest.status, Fits::Weak, "{from}: {:?}", titles(&rest));
+        assert!(!rest.passages.is_empty());
+    }
+    let after = setup.ask_with(&setup.reader, question, Some(5));
+    assert_eq!(after.status, Fits::NothingFound);
+}
+
+/// Here only our finding makes the first answer `found`.
+#[test]
+fn passages_that_fit_weakly_still_do_when_read_on() {
+    let mut pages = windy();
+    for n in 0..2 {
+        let text = format!("A spindle that was never cared for is in note {n}.");
+        let path = format!("content/en-us/notes{n}.md");
+        pages.push(("docs", path, page(&format!("Notes {n}"), &text)));
+    }
+    let findings = json!({ "findings": with_disagreement()["findings"], "disagreements": [] });
+    let setup = with_pages(&pages).with(&findings).on();
+    let question = "a spindle never cared for in the wind";
+    let (words, both) = (setup.ask_by_words(question), setup.ask(question));
+    assert_eq!((words.status, both.status), (Fits::Found, Fits::Found));
+    assert_eq!(both.our_findings.len(), 1);
+    let by_words = |from| setup.ask_with(&setup.by_words, question, Some(from));
+    let rest = setup.ask_with(&setup.reader, question, Some(1));
+    assert_eq!(by_words(1).status, Fits::Weak);
+    assert!(
+        rest.passages
+            .iter()
+            .any(|passage| !is_marked(&rest, &passage.title))
+    );
+    assert_eq!(rest.status, Fits::Weak);
+}
+
+#[test]
+fn a_disagreement_that_the_words_bring_up_stays_when_its_page_loses_its_place() {
+    let text = "A dry spindle wears.";
+    let mut pages = windy();
+    pages.push(("docs", "content/en-us/oiling.md".into(), page("Care", text)));
+    for n in 0..4 {
+        let path = format!("content/en-us/dry{n}.md");
+        let text = format!("Number {n}: a dry spindle wears. Dry spindle wears.");
+        pages.push(("docs", path, page(&format!("Dry spindle wears {n}"), &text)));
+    }
+    let mut findings = with_disagreement();
+    findings["disagreements"][0]["positions"][1]["sha256"] = json!(sha256_hex(text.as_bytes()));
+    let setup = with_pages(&pages).with(&findings).on();
+    let question = "dry spindle wears in the wind";
+    let (words, both) = (setup.ask_by_words(question), setup.ask(question));
+    assert!(titles(&words).contains(&"Care"));
+    assert!(!titles(&both).contains(&"Care"));
+    assert_eq!(words.disagreements.len(), 1);
+    assert_eq!(both.disagreements, words.disagreements);
+}
+
 #[test]
 fn nothing_stands_beside_a_name_that_is_not_there() {
     let setup = oiling().on();
@@ -328,7 +413,8 @@ fn without_the_model_or_with_a_damaged_one_the_words_answer() {
         let good = fs::read(setup.file(name)).unwrap();
         let mut changed = good.clone();
         *changed.last_mut().unwrap() ^= 1;
-        for bad in [&changed[..], &good[..good.len() / 2], b""] {
+        let long = [&good[..], b"0"].concat();
+        for bad in [&changed[..], &good[..good.len() / 2], &long, b""] {
             fs::write(setup.file(name), bad).unwrap();
             assert_eq!(setup.standing(), standing, "{name}");
             // Also for a reader that already used it, as the daemon's.
@@ -534,6 +620,109 @@ fn a_folder_with_something_else_in_it_or_in_a_project_is_left_alone() {
     let err = setup.fetch_model(&setup.world).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Place);
     assert!(err.message.contains("repository"), "{err}");
+}
+
+/// Somebody else could have made the folder, where others can write in the place it is in.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_a_link_or_that_others_can_write_in_is_never_used() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let setup = oiling().on();
+    let (folder, theirs) = (setup.file(""), setup.dir.path().join("theirs"));
+    let refused = || {
+        assert_eq!(setup.standing(), Standing::NoModel);
+        setup.assert_only_words();
+        for err in [setup.fetch_model(&setup.world), setup.prepare()] {
+            let err = err.unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Place);
+            assert!(err.message.contains("somebody else"), "{err}");
+        }
+    };
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
+    refused();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(setup.standing(), Standing::Ready);
+    // `file` ends in a slash, which would follow the link.
+    let link = meaning::folder(&setup.place());
+    fs::rename(&link, &theirs).unwrap();
+    symlink(&theirs, &link).unwrap();
+    refused();
+    fs::remove_file(&link).unwrap();
+    fs::remove_dir_all(&theirs).unwrap();
+    fs::create_dir(&theirs).unwrap();
+    symlink(&theirs, &link).unwrap();
+    refused();
+    assert_eq!(fs::read_dir(&theirs).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_through_a_link_or_waited_for() {
+    let setup = oiling().on();
+    let victim = setup.dir.path().join("mine.txt");
+    fs::write(&victim, "mine").unwrap();
+    let names = [
+        "unfinished",
+        "prepared",
+        "model_quantized.onnx",
+        "tokenizer.json",
+        ".gitignore",
+        "prepare.lock",
+        "BetterStudio search by meaning.txt",
+    ];
+    for name in names {
+        let _ = fs::remove_file(setup.file(name));
+        std::os::unix::fs::symlink(&victim, setup.file(name)).unwrap();
+        setup.ask(ASKED);
+        let done = setup.fetch_model(&setup.world).and(setup.prepare());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mine", "{name}");
+        if done.is_err() {
+            fs::remove_file(setup.file(name)).unwrap();
+            fs::write(setup.file("BetterStudio search by meaning.txt"), "").unwrap();
+            setup.fetch_model(&setup.world).unwrap();
+            setup.prepare().unwrap();
+        }
+        assert_eq!(setup.standing(), Standing::Ready, "{name}");
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "mine", "{name}");
+    }
+    // Opening a pipe to read it waits until somebody writes in it.
+    fs::remove_file(setup.file("prepared")).unwrap();
+    let pipe = std::process::Command::new("mkfifo")
+        .arg(setup.file("prepared"))
+        .status();
+    assert!(pipe.unwrap().success());
+    assert_eq!(setup.standing(), Standing::PreparedDamaged);
+    setup.assert_only_words();
+    assert!(setup.prepare().unwrap());
+    assert_eq!(setup.ask(ASKED).status, Fits::Weak);
+}
+
+#[test]
+fn an_answer_never_shows_fewer_passages_than_the_words_alone() {
+    let mut pages = Vec::new();
+    for n in 0..5 {
+        let text = format!("A dry spindle wears, number {n}.");
+        let path = format!("content/en-us/dry{n}.md");
+        pages.push(("docs", path, page(&format!("Spindle {n}"), &text)));
+    }
+    // Pages that need far more room.
+    for (repo, path, text) in windy() {
+        pages.push((
+            repo,
+            path,
+            format!("{text}{}", " Gusty blusters.".repeat(400)),
+        ));
+    }
+    let mut findings = with_disagreement();
+    findings["disagreements"] = json!([]);
+    // It leaves just enough room for five short passages.
+    let long = "A dry spindle wears, as was seen. ".repeat(155);
+    findings["findings"][0]["says"] = json!(long);
+    let setup = with_pages(&pages).with(&findings).on();
+    let question = "dry spindle wears in the wind";
+    let (words, both) = (setup.ask_by_words(question), setup.ask(question));
+    assert_eq!((words.our_findings.len(), words.passages.len()), (1, 5));
+    assert_eq!(both.passages.len(), 5, "{:?}", titles(&both));
 }
 
 #[test]

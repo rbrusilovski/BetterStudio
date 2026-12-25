@@ -157,6 +157,7 @@ dependencies = [
  "flate2",
  "full_moon",
  "rusqlite",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

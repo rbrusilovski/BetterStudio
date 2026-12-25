@@ -35,15 +35,15 @@ pub fn groups(groups: &[&[&str]]) -> (Vec<u8>, Vec<u8>) {
             words.push(*word);
         }
     }
-    (file(table, |_| 0, 0.0), tokenizer(&words))
+    (file(&table, Filling(None)), tokenizer(&words))
 }
 
-/// A model in which every number counts, and that means nothing.
+/// A model in which every number counts and no two parts are the same, and that means nothing.
 pub fn chance(words: &[&str]) -> (Vec<u8>, Vec<u8>) {
-    let (mut one, mut other) = (Chance(2), Chance(3));
+    let mut chance = Chance(2);
     let rows = FIRST_WORD + words.len();
-    let table = (0..rows * WIDTH).map(|_| one.next()).collect();
-    (file(table, |_| other.next(), 0.002), tokenizer(words))
+    let table: Vec<u8> = (0..rows * WIDTH).map(|_| chance.next()).collect();
+    (file(&table, Filling(Some(Chance(3)))), tokenizer(words))
 }
 
 fn tokenizer(words: &[&str]) -> Vec<u8> {
@@ -55,7 +55,26 @@ fn tokenizer(words: &[&str]) -> Vec<u8> {
     format!(r#"{{"model":{{"vocab":{{{list}}}}}}}"#).into_bytes()
 }
 
-fn file(words: Vec<u8>, mut weight: impl FnMut(usize) -> u8, scale: f32) -> Vec<u8> {
+/// What a model's tables are filled with: chance, or else what changes nothing.
+struct Filling(Option<Chance>);
+
+impl Filling {
+    fn whole(&mut self, count: usize, nothing: u8) -> Vec<u8> {
+        let mut next = || self.0.as_mut().map_or(nothing, Chance::next);
+        (0..count).map(|_| next()).collect()
+    }
+
+    /// Between `low` and `high`.
+    fn floats(&mut self, count: usize, nothing: f32, low: f32, high: f32) -> Vec<u8> {
+        let mut next = || match &mut self.0 {
+            Some(chance) => low + f32::from(chance.next()) / 256.0 * (high - low),
+            None => nothing,
+        };
+        (0..count).flat_map(|_| next().to_le_bytes()).collect()
+    }
+}
+
+fn file(words: &[u8], mut filling: Filling) -> Vec<u8> {
     let mut graph = Vec::new();
     let mut add = |name: &str, dims: &[usize], raw: &[u8]| {
         let mut tensor = Vec::new();
@@ -67,32 +86,29 @@ fn file(words: Vec<u8>, mut weight: impl FnMut(usize) -> u8, scale: f32) -> Vec<
         field(&mut tensor, 9, raw);
         field(&mut graph, 5, &tensor);
     };
-    let floats = |value: f32, count: usize| value.to_le_bytes().repeat(count);
-    let mut table = |name: &str, values: &[u8]| {
+    let position = filling.whole(LONGEST * WIDTH, 128);
+    let kind = filling.whole(WIDTH, 128);
+    for (name, values) in [
+        ("word", words),
+        ("position", &position),
+        ("token_type", &kind),
+    ] {
         let name = format!("embeddings.{name}_embeddings.weight");
         let dims = [values.len() / WIDTH, WIDTH];
         add(&format!("{name}_quantized"), &dims, values);
-        add(&format!("{name}_scale"), &[], &floats(0.01, 1));
-    };
-    table("word", &words);
-    table("position", &vec![128; LONGEST * WIDTH]);
-    table("token_type", &[128; WIDTH]);
-    let mut norm = |name: &str| {
-        add(
-            &format!("{name}.LayerNorm.weight"),
-            &[WIDTH],
-            &floats(1.0, WIDTH),
-        );
-        add(
-            &format!("{name}.LayerNorm.bias"),
-            &[WIDTH],
-            &floats(0.0, WIDTH),
-        );
-    };
-    norm("embeddings");
+        add(&format!("{name}_scale"), &[], &0.01f32.to_le_bytes());
+    }
+    let mut norms = vec!["embeddings".to_string()];
     for layer in 0..LAYERS {
-        norm(&format!("encoder.layer.{layer}.attention.output"));
-        norm(&format!("encoder.layer.{layer}.output"));
+        norms.push(format!("encoder.layer.{layer}.attention.output"));
+        norms.push(format!("encoder.layer.{layer}.output"));
+    }
+    for name in norms {
+        let name = format!("{name}.LayerNorm");
+        let weight = filling.floats(WIDTH, 1.0, 0.5, 1.5);
+        add(&format!("{name}.weight"), &[WIDTH], &weight);
+        let bias = filling.floats(WIDTH, 0.0, -0.1, 0.1);
+        add(&format!("{name}.bias"), &[WIDTH], &bias);
     }
     for layer in 0..LAYERS {
         for (more, name, from, to) in [
@@ -104,11 +120,13 @@ fn file(words: Vec<u8>, mut weight: impl FnMut(usize) -> u8, scale: f32) -> Vec<
             (12, "output.dense", INNER, WIDTH),
         ] {
             let table = format!("onnx::MatMul_{}", 787 + 13 * layer + more);
-            let weights: Vec<u8> = (0..from * to).map(&mut weight).collect();
+            let weights = filling.whole(from * to, 0);
             add(&format!("{table}_quantized"), &[from, to], &weights);
-            add(&format!("{table}_scale"), &[to], &floats(scale, to));
-            let bias = format!("encoder.layer.{layer}.{name}.bias");
-            add(&bias, &[to], &floats(scale, to));
+            let scales = filling.floats(to, 0.0, 0.001, 0.003);
+            add(&format!("{table}_scale"), &[to], &scales);
+            let bias = filling.floats(to, 0.0, -0.1, 0.1);
+            let name = format!("encoder.layer.{layer}.{name}.bias");
+            add(&name, &[to], &bias);
         }
     }
     let mut file = Vec::new();

@@ -153,6 +153,17 @@ fn exact_names_still_come_first() {
     println!("{changed:?} answers have other passages, {length:?} quote more or less of the first");
 }
 
+/// What BetterStudio wrote itself needs the most room, so there the fewest passages fit.
+#[test]
+#[ignore = "needs the real knowledge snapshot and the model"]
+fn our_own_subjects_never_lose_what_the_words_find() {
+    let ours: Value = serde_json::from_str(include_str!("../src/search/findings.json")).unwrap();
+    let ours = ["findings", "disagreements"].map(|of| ours[of].as_array().unwrap().clone());
+    let about = ours.concat();
+    let about = about.iter().map(|of| of["about"].as_str().unwrap().into());
+    both(&about.collect::<Vec<_>>(), check);
+}
+
 /// The questions in this file, one on each line, or else the practice questions of the word search.
 const QUESTIONS_ENV: &str = "BETTERSTUDIO_QUESTIONS";
 /// Where to write both answers to each. They hold text of the sources: outside every repository.
