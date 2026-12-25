@@ -15,7 +15,7 @@ use crate::lookup::{Reference, Stated, Status};
 /// Asked with `.` throughout: the lookup finds a method that way too.
 /// The Studio adapter's test `only_the_templates_are_sent_as_luau` forbids a few names in Rust files,
 /// such as the calls that reach the web. Those can't be here.
-pub(crate) const NAMES: [&str; 164] = [
+pub(crate) const NAMES: [&str; 168] = [
     // Members that a class inherits, on classes in different branches.
     "Part.Position",
     "Part.Anchored",
@@ -58,6 +58,12 @@ pub(crate) const NAMES: [&str; 164] = [
     "UnionOperation.Material",
     "Highlight.AncestryChanged",
     "OrderedDataStore.GetAsync",
+    // `game`, which nearly every script begins with. Its services come from its superclass, and these
+    // are more than the rule lets go, so it can't lose that alone and pass.
+    "DataModel",
+    "DataModel.FindService",
+    "DataModel.Close",
+    "DataModel.ServiceAdded",
     // Members of their own class: properties, methods, events and callbacks.
     "BasePart.AssemblyLinearVelocity",
     "BasePart.ApplyImpulse",

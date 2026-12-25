@@ -750,7 +750,7 @@ fn put_crate(shop: &mut Shop, crate_: &str, part: &str) {
 /// Every name is still there, so nothing else notices it.
 #[test]
 fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
-    let cases: [(&str, String, String, &str); 10] = [
+    let cases: [(&str, String, String, &str); 11] = [
         (
             "a renamed field",
             CRATE.into(),
@@ -805,6 +805,15 @@ fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
         (
             "everything deprecated",
             CRATE.replace("[Heavy]", "[Heavy, Deprecated]"),
+            PART.into(),
+            "`Part.Position: is deprecated there`",
+        ),
+        (
+            "a message about deprecation on everything, without the tag",
+            CRATE.replace(
+                "    summary: ''\n",
+                "    summary: ''\n    deprecation_message: Take a barrel.\n",
+            ),
             PART.into(),
             "`Part.Position: is deprecated there`",
         ),
@@ -873,5 +882,71 @@ fn lookups_that_say_something_else_or_are_two_or_are_allowed_stop_nothing() {
         shop.update('5');
         shop.use_it();
         shop.back();
+    }
+}
+
+/// With only the message, only the tag or both, it is as deprecated. Without either, nothing warns.
+#[test]
+fn a_deprecation_message_counts_like_the_tag() {
+    let message = CRATE.replace(
+        "    summary: ''\n",
+        "    summary: ''\n    deprecation_message: Take a barrel.\n",
+    );
+    let tag = CRATE.replace("[Heavy]", "[Heavy, Deprecated]");
+    let mut shop = with_crate();
+    let right = &mut shop.world.sources.right_losses.names;
+    right.extend(["Part.Position", "Part.Anchored", "Part.Name"].map(String::from));
+    put_crate(&mut shop, &message, PART);
+    shop.update('5');
+    shop.use_it();
+    shop.world.sources.right_losses.names.clear();
+
+    put_crate(&mut shop, CRATE, PART);
+    shop.update('6');
+    let refusal = shop.refusal();
+    let says = "`Part.Position: no longer says its deprecation`";
+    assert!(refusal.contains(says), "{refusal}");
+
+    put_crate(&mut shop, &tag, PART);
+    shop.update('7');
+    shop.use_it();
+}
+
+/// It is one class, but without what it inherits, every script's way to a service is a mistake.
+#[test]
+fn an_update_that_takes_games_superclass_away_is_refused() {
+    let game = "name: DataModel\ntype: class\nsummary: ''\ninherits: [Office]\ntags: []\n";
+    let office = "\
+name: Office
+type: class
+summary: ''
+inherits: []
+tags: []
+methods:
+  - name: Office:FindService
+    summary: ''
+  - name: Office:Close
+    summary: ''
+events:
+  - name: Office.ServiceAdded
+    summary: ''
+";
+    let put = |shop: &mut Shop, game: &str| {
+        for (name, text) in [("DataModel", game), ("Office", office)] {
+            let path = format!("{ENGINE}/classes/{name}.yaml");
+            shop.world.put("creator-docs", &path, text);
+        }
+    };
+    let mut shop = Shop::new();
+    put(&mut shop, game);
+    shop.update('4');
+    shop.use_it();
+    for parents in ["[]", "[Widget]"] {
+        put(&mut shop, &game.replace("[Office]", parents));
+        shop.update('5');
+        let refusal = shop.refusal();
+        let says = "`DataModel.FindService: not found there any more`";
+        assert!(refusal.contains(says), "{parents}: {refusal}");
+        assert!(!refusal.contains("are gone"), "{parents}: {refusal}");
     }
 }

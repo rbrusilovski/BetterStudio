@@ -275,9 +275,11 @@ If a `fetch` stops for any reason, the copy in use and the one from before stay 
 - More than 2 of the 124 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
 - One of our findings or listed disagreements no longer comes up when somebody asks about it in its own words. A disagreement comes up only when no side of it is missing.
 - More than 2% of the names, or of the pages, are gone. A page that lost more than half of its text counts as gone, because its path and title are still found, and the questions look at nothing else.
-- More than 2 of 164 exact lookups get worse ([`src/exact.rs`](src/exact.rs)). They are well-known names of every kind, asked of both copies. One is worse when the name isn't found there any more, also where a class only inherits it, or when nothing says its type, value, tags, superclasses, security, capabilities or thread safety any more. It is worse too when the name is now deprecated, or was open to every script and now isn't. A name that says something else isn't worse. **The rule judges lookups only.** It never compares what the [script check](#checking-a-script) says.
+- More than 2 of 168 exact lookups get worse ([`src/exact.rs`](src/exact.rs)). They are well-known names of every kind, asked of both copies. One is worse when the name isn't found there any more, also where a class only inherits it, or when its type, value, superclasses, security, capabilities or thread safety is gone, or even one of its tags. It is worse too when the name is now deprecated, by the tag or only by a message, when that is gone, or when it was open to every script and now isn't. A name that says something else isn't worse. **The rule judges lookups only.** It never compares what the [script check](#checking-a-script) says.
 
-The refusal names each question, finding and disagreement that was lost, and ten of the names, of the pages and of the exact lookups. In the names and pages, a `?` stands for any letter that isn't usual in a name or path, so that none can pass for a sentence of BetterStudio's. `changes --all` names all of them. **No option overrides it.** `changes` says "by the rule", because the rule can't see everything (below).
+The refusal names each question, finding and disagreement that was lost, and ten of the names, of the pages and of the exact lookups. In the names and pages, a `?` stands for any letter that isn't usual in a name or path, so that none can pass for a sentence of BetterStudio's. `changes --all` names all of them. **No option overrides it.** `changes` says "by the rule", because the rule can't see everything.
+
+**The rule catches gross damage, such as a build that broke or a field that was renamed. It doesn't stop an attacker, and "not worse" doesn't mean "right".** So a person reviews every move of the pins: what `changes --all` lists, not only what the rule says.
 
 - **What a source was right to remove,** or to cut by more than half, goes in `right_losses` in [`sources.json`](sources.json), one exact name or page at a time, as `changes --all` writes it, in the pull request that moves the pins. An exact lookup goes in `names` too, by the name as `changes --all` writes it, or by what the refusal has before the colon. So real deprecations, however many, don't block an update for good: list each one by name. It stays there when they move on, because another computer may come from an older copy. A question whose page is rightly gone is changed in the practice questions, and a disagreement in `findings.json`.
 - **The copy that passed counts as checked.** `current.json` has the content id that passed, beside the copy it belongs to, so it goes with that copy when you go back, and no other content can have it. A mark in the copy's own `manifest.json` does nothing. Whoever can write in the knowledge folder is trusted: they could also write that mark, or change the copy in use.
@@ -308,22 +310,29 @@ The refusal names each question, finding and disagreement that was lost, and ten
 
   | The engine reference | Lookups worse | Names gone | Result |
   |---|---|---|---|
-  | The field `inherits` renamed, emptied or taken out | 55 | 0 | refused |
-  | Every type taken out | 142 | 0 | refused |
-  | Everything tagged deprecated | 125 | 0 | refused |
-  | Everything closed to ordinary scripts | 97 | 0 | refused |
+  | The field `inherits` renamed, emptied or taken out | 59 | 0 | refused |
+  | Every type taken out | 144 | 0 | refused |
+  | Everything tagged deprecated | 128 | 0 | refused |
+  | A deprecation message on everything, without the tag | 156 | 0 | refused |
+  | Everything closed to ordinary scripts | 100 | 0 | refused |
   | Everything open to all scripts | 16 | 0 | refused |
   | The values of all enum items taken out | 8 | 0 | refused |
   | One class in ten inherits nothing | 5 or 7, by which | 0 | refused |
+  | `DataModel` (`game`) alone inherits nothing | 4 | 0 | refused |
   | `GuiObject` alone inherits nothing | 2 | 0 | **allowed** |
   | One class in 25 renamed | 3 | 138 | refused |
   | Every type changed to another one | 0 | 0 | **allowed** |
 
-  So a loss that touches at most 2 of the 164 is **allowed**, even when it is a whole class that others inherit from, such as `GuiObject`. Up to 2% of the names can go as well. One class in 25 renamed is one lookup over the limit, so another choice of classes could pass.
+  So a loss that touches at most 2 of the 168 is **allowed**, even when it is a whole class that others inherit from, such as `GuiObject`. Up to 2% of the names can go as well. One class in 25 renamed is one lookup over the limit, so another choice of classes could pass.
 
   The number of questions is a difference, so pages that are added can make up for some that are lost. `changes` counts every one of those pages as changed, so look at that number too.
 
   Two more get through. A page whose text is replaced by filler of the same length isn't cut, so only the questions notice it, and they ask for few of the pages. And each update is compared only with the copy in use, so small losses can add up over several updates: a page can lose half of its text each time. New pages are never a loss, so 400 pages of spam were allowed too.
+- **Known gaps.** Somebody who hadn't built the rule tried 37 bad updates of their own on 2026-12-25. These still get through, besides the ones above, and their answers say `checked`:
+  - **In the reference:** 550 of the 649 classes inherit nothing, all but those that the 168 names touch. `GuiObject`, `Light` and `Constraint` inherit nothing. Every class also inherits from `DataModel`, because the rule never asks for something that shouldn't be there. Types are gone in about 100 classes. Every deprecation message is gone where the tag stays, and with it the only warning on 176 names. Constants are gone, or operators are in another field.
+  - **Right facts made wrong:** every type `any`, every enum item 0, every name safe for threads, only the first parameter kept, or each member with the next one's text.
+  - **In the guides:** all inline code or all words of links gone, a cookie notice under every heading, an accent on every vowel, line ends lost inside code, all code gone from the Luau docs, or 60 much-used guides with each other's text.
+- **Good updates can be refused too,** when many well-known names change at once: 13 deprecated together, 8 closed to ordinary scripts, one tag dropped everywhere, a capability split in two, or the 44 classes that have long been deprecated taken out. The way in is to look at each loss and list the right ones in `right_losses`, beside the pins. Headings written as HTML are refused as well, because the search really finds less then.
 - **It can't see a right fact that became a wrong one.** `changes` counts the names and pages that changed, and a person looks. Our findings come with BetterStudio and are asked for by their own titles, so they nearly always come up: mostly it is a disagreement that loses a side.
 - **A BetterStudio from between pull requests 112 and 117** doesn't know what `current.json` says after this one's `use`. It calls the file damaged, and its `use`, `back` and `discard` refuse until its next `fetch`. Lookups still work. An older one ignores it.
 - **A raised `REVISION` or `FORMAT`** can give the same thing another id or kind. Before raising one, try an update from a copy that the older BetterStudio made.
@@ -347,7 +356,7 @@ Community pages (rows 11 to 13) get two more things. A passage that cites a sour
 
 ## Changing the pinned commits
 
-**Move them about once a month.** Roblox really removes things, and what is gone adds up: of the year up to 2026-12-22, 43 of 45 weekly steps passed the 2% and so did 9 of 11 of about a month, but no step of three and a half months or more did. One week alone took 288 names away, and one 41 pages. In the same year 2 of the 164 exact names were deprecated, which is just within the limit, and never more than one of them in a week. Then each loss needs a look, and an entry in `right_losses`.
+**Move them about once a month.** Roblox really removes things, and what is gone adds up: of the year up to 2026-12-22, 43 of 45 weekly steps passed the 2% and so did 9 of 11 of about a month, but no step of three and a half months or more did. One week alone took 288 names away, and one 41 pages. Then each loss needs a look, and an entry in `right_losses`. The exact lookups refused none of those steps: nothing got worse there in the whole year.
 
 [`sources.json`](sources.json) has the commits, the folders taken, a hash of the files taken, and the fingerprints and sentences of each license. `src/sources.rs` tests that the folders are the ones 0016 names. A fetch compares the licenses both at the pinned commit and as they are today. If either differs or is gone, or the pinned commit is, it stops until a person has looked. Any changed license needs a new look at 0016, not only a new fingerprint.
 

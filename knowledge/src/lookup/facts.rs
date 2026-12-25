@@ -28,6 +28,8 @@ pub(crate) struct Stated {
     /// Every value of each. A blank one is given, but doesn't say anything.
     facts: Vec<(&'static str, Vec<String>)>,
     tags: Vec<String>,
+    /// With the tag or only with a message.
+    deprecated: bool,
 }
 
 const SECURITY: &str = "security";
@@ -51,6 +53,8 @@ impl Stated {
         }
         if self.tags.iter().any(|tag| !new.tags.contains(tag)) {
             gone.push("tags");
+        } else if self.deprecated && !new.deprecated {
+            gone.push("deprecation");
         }
         gone
     }
@@ -59,8 +63,7 @@ impl Stated {
     /// script can.
     pub fn warned_in(&self, new: &Self) -> Vec<&'static str> {
         let mut warned = Vec::new();
-        let is_deprecated = |of: &Self| of.tags.iter().any(|tag| tag == "Deprecated");
-        if is_deprecated(new) && !is_deprecated(self) {
+        if new.deprecated && !self.deprecated {
             warned.push("is deprecated there");
         }
         let closed = |(old, new): (&String, &String)| {
@@ -405,6 +408,7 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
             ("thread safety", thread_safety.iter().cloned().collect()),
         ],
         tags: tags.clone().unwrap_or_default(),
+        deprecated: tagged == Some(true) || message.is_some(),
     };
 
     // Whatever is left, also what a later reference adds.
