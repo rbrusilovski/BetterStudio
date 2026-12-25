@@ -129,8 +129,8 @@ None of the 60 is lost at either number.
 | 7. Second gate, paid | **NOT RUN.** Rik stopped the stage before it: [outcome.md](outcome.md) |
 | 8. Fits on a computer | A first look, on 4 cloud cores. **NOT RUN** on Rik's Mac |
 | 8, open | **Over the limit as measured:** 1.1 GB of memory while preparing against 300 MB more, and mostly 131 to 142 s against 2 minutes (131 s in the scored run, 114 s in a reviewer's). Both must be solved, and measured on Rik's Mac, before anything ships |
-| Shipping, open | It needs ONNX Runtime, a C++ library, on every system. Nobody has built BetterStudio with it on Windows or macOS, or decided to take it on |
-| 9. Losing written as carefully | **PASS** so far: what was tried, every count and the one run are on these pages. The second gate still has to be added |
+| Shipping, open | It needs ONNX Runtime, a C++ library, on every system. At the time of the trial nobody had built BetterStudio with it on Windows or macOS, or decided to take it on |
+| 9. Losing written as carefully | What was tried, every count and the one run of the trial are on these pages. How the stage ended, and what it cost, is in [outcome.md](outcome.md) |
 
 **Check 6, exactly what was asked:** each name in the reference in its full form, so 3,585 of the 10,016 begin with `Enum.`. After review round 1 I also asked those 3,585 without `Enum.`: all have the same first passage. It isn't the same everywhere:
 
@@ -160,7 +160,7 @@ The word search's side is untouched: 470 answers from the trial's build and from
 | Memory | 300 MB more | About 50 MB while asking. **While preparing, 1.1 GB as the trial is written, which is over, and open.** A sample with small batches took 210 MB, so it looks fixable |
 
 - **It needs a large C++ library, ONNX Runtime (MIT), on every system.** The Rust-only way I tried, `tract` 0.22, added 16 MB and 147 packages, didn't load the 8-bit model as it is, and took 1 s for one long passage where ONNX Runtime takes 0.06 s with the same model. Preparing would take hours.
-- Building with ONNX Runtime on Windows and macOS is **NOT RUN**.
+- Building with ONNX Runtime on Windows and macOS was **NOT RUN** in the trial. Later it built and ran on Linux, macOS and Windows, but gave other numbers on the Mac: [outcome.md](outcome.md).
 - The 8-bit model gives slightly different numbers depending on what is read beside it, and probably between Intel and Apple processors. Check 11 asks for the same order everywhere, so that would have to be solved.
 
 ## Not looked at
