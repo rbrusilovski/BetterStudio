@@ -169,19 +169,24 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 17] = [
 const STARTS_BY_HAND: (&str, usize) = ("toolkit/src/blender/sandbox/windows_starter.rs", 2);
 
 /// The one way to the web: `curl` gets the public documentation that `betterstudio knowledge fetch`
-/// is asked for. It sends nothing: see [`the_one_program_that_reaches_the_web_only_downloads`].
+/// is asked for, and the public model that `fetch-model` is. It sends nothing: see
+/// [`the_one_program_that_reaches_the_web_only_downloads`].
 const DOWNLOADS: &str = "curl, which only downloads";
 
 /// Everything the download may tell `curl`. None of them sends a file or any other data, as
 /// `--upload-file`, `--data`, `--form`, `--json` or `--request` would.
-const CURL_OPTIONS: [&str; 12] = [
+/// `--location` and the two that limit it only follow where the site sends on to.
+const CURL_OPTIONS: [&str; 15] = [
     "--connect-timeout",
     "--disable",
     "--fail",
+    "--location",
     "--max-filesize",
+    "--max-redirs",
     "--max-time",
     "--output",
     "--proto",
+    "--proto-redir",
     "--retry",
     "--show-error",
     "--silent",

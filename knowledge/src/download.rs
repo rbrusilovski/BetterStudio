@@ -40,7 +40,7 @@ impl Curl {
 
 impl Download for Curl {
     fn get(&self, url: &str, to: &Path) -> Result<()> {
-        Self::run(url, to, &[])
+        Self::run(url, to, false)
     }
 }
 
@@ -51,16 +51,12 @@ pub struct CurlAcrossSites;
 
 impl Download for CurlAcrossSites {
     fn get(&self, url: &str, to: &Path) -> Result<()> {
-        Curl::run(
-            url,
-            to,
-            &["--location", "--max-redirs", "5", "--proto-redir", "=https"],
-        )
+        Curl::run(url, to, true)
     }
 }
 
 impl Curl {
-    fn run(url: &str, to: &Path, more: &[&str]) -> Result<()> {
+    fn run(url: &str, to: &Path, across_sites: bool) -> Result<()> {
         let failed = |why: &str| {
             Error::new(
                 ErrorKind::Download,
@@ -69,12 +65,12 @@ impl Curl {
                 ),
             )
         };
-        let output = Command::new(Self::program())
+        let mut command = Command::new(Self::program());
+        command
             // First, so a person's own .curlrc can't change what follows.
             .arg("--disable")
             .args(["--silent", "--show-error", "--fail"])
             .args(["--proto", "=https", "--retry", "2"])
-            .args(more)
             .args(["--connect-timeout", "30", "--max-time", "600"])
             .args(["--max-filesize", &MAX_DOWNLOAD.to_string()])
             .args(["--write-out", "%{http_code}"])
@@ -82,7 +78,11 @@ impl Curl {
             .arg(to)
             .arg("--url")
             .arg(url)
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        if across_sites {
+            command.args(["--location", "--max-redirs", "5", "--proto-redir", "=https"]);
+        }
+        let output = command
             .output()
             .map_err(|err| failed(&format!("curl didn't start ({err})")))?;
         if !output.status.success() {

@@ -1,7 +1,8 @@
 //! Search by meaning (roadmap 2H): the model it needs, what that model made of each passage, and
 //! where both are kept. How a search uses them is in [`crate::search`].
 //!
-//! - [`fetch_model`] downloads the model. Only a person's command calls it.
+//! - [`fetch_model`](crate::fetch::fetch_model) downloads the model. Only a person's command calls
+//!   it, and nothing here can: the daemon uses this.
 //! - [`prepare`] has the model read every passage of the snapshot in use, once. That takes minutes.
 //! - [`standing`] says whether a search can use both.
 //!
@@ -19,7 +20,6 @@ use std::time::SystemTime;
 use betterstudio_protocol::digest::{sha256_hex, sha256_hex_of};
 use betterstudio_text_meaning::{TextMeaning, Vector, WIDTH};
 
-use crate::download::Download;
 use crate::error::{Error, ErrorKind, Result};
 use crate::lookup::names::Names;
 use crate::place::{Place, replace};
@@ -35,7 +35,7 @@ const TOKENIZER: &str = "tokenizer.json";
 const NUMBERS: &str = "prepared";
 const LOCK: &str = "prepare.lock";
 /// A file that isn't complete yet. What a command that was cut off left of it is written over.
-const NEW: &str = "unfinished";
+pub(crate) const NEW: &str = "unfinished";
 /// Written first in a new or empty folder. Without it, a folder isn't BetterStudio's to change.
 const OURS: &str = "BetterStudio search by meaning.txt";
 const OURS_TEXT: &str = "BetterStudio keeps the model for its search by meaning in this folder, and \
@@ -64,11 +64,31 @@ pub struct Model {
     pub tokenizer: ModelFile,
 }
 
+/// Has every program of a test build search by meaning with a made-up model: the SHA-256 of its two
+/// files, with a space between them.
+#[cfg(any(test, feature = "test-support"))]
+pub const MODEL_ENV: &str = "BETTERSTUDIO_TEST_MODEL";
+
+/// That model.
+#[cfg(any(test, feature = "test-support"))]
+fn for_tests() -> Option<Model> {
+    let hashes = std::env::var(MODEL_ENV).ok()?;
+    let (weights, tokenizer) = hashes.split_once(' ')?;
+    let file = |sha256: &str| ModelFile {
+        url: "https://example.com/made-up".into(),
+        sha256: sha256.into(),
+    };
+    Some(Model {
+        weights: file(weights),
+        tokenizer: file(tokenizer),
+    })
+}
+
 impl Default for Model {
     /// The one that this BetterStudio uses.
     fn default() -> Self {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(model) = crate::testing::model() {
+        if let Some(model) = for_tests() {
             return model;
         }
         Self::pinned()
@@ -94,7 +114,7 @@ impl Model {
         }
     }
 
-    fn files(&self) -> [(&'static str, &ModelFile); 2] {
+    pub(crate) fn files(&self) -> [(&'static str, &ModelFile); 2] {
         [(MODEL, &self.weights), (TOKENIZER, &self.tokenizer)]
     }
 }
@@ -122,8 +142,8 @@ pub fn folder(place: &Place) -> PathBuf {
 }
 
 /// The turn to change the folder. Held until dropped, also by a crash.
-struct Change {
-    folder: PathBuf,
+pub(crate) struct Change {
+    pub folder: PathBuf,
     lock: File,
 }
 
@@ -135,7 +155,7 @@ impl Drop for Change {
 }
 
 impl Change {
-    fn begin(place: &Place) -> Result<Self> {
+    pub fn begin(place: &Place) -> Result<Self> {
         let folder = folder(place);
         // It must not be in a project either, whatever a link in its place leads to.
         let folder = Place::at(folder)?.root().to_path_buf();
@@ -179,65 +199,24 @@ impl Change {
     }
 
     /// Puts the finished file `new` in the place of `name`.
-    fn put(&self, name: &str) -> Result<()> {
+    pub fn put(&self, name: &str) -> Result<()> {
         replace(&self.folder.join(NEW), &self.folder.join(name))
             .map_err(|err| Error::io(format!("save {name} for the search by meaning"), &err))
     }
 
     /// Deletes the unfinished file, if there is one.
-    fn clean(&self) {
+    pub fn clean(&self) {
         let _ = fs::remove_file(self.folder.join(NEW));
     }
 }
 
 /// Whether the file has this SHA-256. False when there is none.
-fn is_whole(path: &Path, sha256: &str) -> Result<bool> {
+pub(crate) fn is_whole(path: &Path, sha256: &str) -> Result<bool> {
     match File::open(path).and_then(sha256_hex_of) {
         Ok((found, _)) => Ok(found == sha256),
         Err(err) if err.kind() == Kind::NotFound => Ok(false),
         Err(err) => Err(Error::io("read the model", &err)),
     }
-}
-
-/// Downloads the files of `model` that aren't there yet, or are damaged. Each is only kept when its
-/// SHA-256 is the expected one. Returns whether anything was downloaded.
-///
-/// Only a person's command calls this. Nothing an agent can reach through BetterStudio may: the
-/// core refuses everything that uses the internet (decision 0006 rule 8).
-pub fn fetch_model(
-    place: &Place,
-    model: &Model,
-    download: &dyn Download,
-    progress: &mut dyn FnMut(&str),
-) -> Result<bool> {
-    let change = Change::begin(place)?;
-    let mut fetched = false;
-    for (name, file) in model.files() {
-        if is_whole(&change.folder.join(name), &file.sha256)? {
-            continue;
-        }
-        progress(&format!("fetching the model's {name}"));
-        let new = change.folder.join(NEW);
-        let done = download.get(&file.url, &new).and_then(|()| {
-            if is_whole(&new, &file.sha256)? {
-                return change.put(name);
-            }
-            Err(Error::new(
-                ErrorKind::Download,
-                format!(
-                    "stopped: what {} sent isn't the file that BetterStudio expects, so it wasn't \
-                     kept. The search goes by words alone, as before",
-                    file.url
-                ),
-            ))
-        });
-        if done.is_err() {
-            change.clean();
-        }
-        done?;
-        fetched = true;
-    }
-    Ok(fetched)
 }
 
 /// Whether the model's files are there. They can still be damaged.

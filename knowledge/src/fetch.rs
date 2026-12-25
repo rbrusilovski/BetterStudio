@@ -12,6 +12,7 @@ use crate::download::Download;
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::{KnownLines, import};
 use crate::limits;
+use crate::meaning::{Change, Model, NEW, is_whole};
 use crate::place::{DOWNLOAD, Place};
 use crate::sources::{Repository, SourceKind, Sources, files_digest};
 use crate::store::{self, Content, Manifest, REVISION, Snapshot, SnapshotSource};
@@ -270,4 +271,45 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
 /// Lets the next fetch bring row 3b back.
 pub fn allow_engine_data(place: &Place) -> Result<()> {
     place.change()?.refuse_engine_data(false)
+}
+
+/// Downloads the files of `model` that aren't there yet, or are damaged. Each is only kept when its
+/// SHA-256 is the expected one. Returns whether anything was downloaded.
+///
+/// Only a person's command calls this. Nothing an agent can reach through BetterStudio may: the
+/// core refuses everything that uses the internet (decision 0006 rule 8).
+pub fn fetch_model(
+    place: &Place,
+    model: &Model,
+    download: &dyn Download,
+    progress: &mut dyn FnMut(&str),
+) -> Result<bool> {
+    let change = Change::begin(place)?;
+    let mut fetched = false;
+    for (name, file) in model.files() {
+        if is_whole(&change.folder.join(name), &file.sha256)? {
+            continue;
+        }
+        progress(&format!("fetching the model's {name}"));
+        let new = change.folder.join(NEW);
+        let done = download.get(&file.url, &new).and_then(|()| {
+            if is_whole(&new, &file.sha256)? {
+                return change.put(name);
+            }
+            Err(Error::new(
+                ErrorKind::Download,
+                format!(
+                    "stopped: what {} sent isn't the file that BetterStudio expects, so it wasn't \
+                     kept. The search goes by words alone, as before",
+                    file.url
+                ),
+            ))
+        });
+        if done.is_err() {
+            change.clean();
+        }
+        done?;
+        fetched = true;
+    }
+    Ok(fetched)
 }

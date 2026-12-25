@@ -141,7 +141,7 @@ pub fn fetch_model(out: Output) -> u8 {
         let manifest = place.open()?.manifest().clone();
         let model = Model::default();
         let mut tell = |step: &str| out.note(step);
-        let fetched = meaning::fetch_model(&place, &model, &CurlAcrossSites, &mut tell)?;
+        let fetched = fetch::fetch_model(&place, &model, &CurlAcrossSites, &mut tell)?;
         tell(PREPARING);
         let prepared = meaning::prepare(&place, &model, &Findings::ours(), &mut tell)?;
         let note = if fetched || prepared {

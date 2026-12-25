@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use betterstudio_knowledge::download::Download;
 use betterstudio_knowledge::error::{Error, ErrorKind, Result};
-use betterstudio_knowledge::fetch::remove_engine_data;
+use betterstudio_knowledge::fetch::{self, remove_engine_data};
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader};
 use betterstudio_knowledge::meaning::{self, Model, ModelFile, Standing};
 use betterstudio_knowledge::place::Place;
@@ -92,7 +92,7 @@ impl Setup {
     }
 
     fn fetch_model(&self, download: &dyn Download) -> Result<bool> {
-        meaning::fetch_model(&self.place(), &self.model, download, &mut |_| {})
+        fetch::fetch_model(&self.place(), &self.model, download, &mut |_| {})
     }
 
     fn prepare(&self) -> Result<bool> {
