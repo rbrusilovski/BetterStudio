@@ -29,6 +29,7 @@ use serde_json::{Map, Value};
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::{Words, api_data, based_on};
 use crate::lines::wrapped_json;
+use crate::meaning::Model;
 use crate::place::Place;
 use crate::search;
 use crate::sources::ENGINE_FOLDER;
@@ -444,6 +445,8 @@ pub struct Reader {
     checked: Mutex<Option<Checked>>,
     /// How many tokens of [`MOST_TOKENS`] its answers leave free.
     free: usize,
+    /// The model for searches by meaning.
+    model: Arc<Model>,
 }
 
 #[derive(Debug)]
@@ -472,6 +475,15 @@ fn files(folder: &Path) -> Option<Files> {
 }
 
 impl Reader {
+    /// One that searches by meaning with another model, for tests with a made-up one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_model(model: Model) -> Self {
+        Self {
+            model: Arc::new(model),
+            ..Self::default()
+        }
+    }
+
     /// Has the answers after this cost less, for who shows them in a longer form that cost `tokens`.
     /// False where they can't cost less.
     pub fn make_room(&mut self, tokens: usize) -> bool {
@@ -511,6 +523,8 @@ impl Reader {
                     standing: known.standing,
                     names: Arc::clone(&known.names),
                     index: Arc::clone(&known.index),
+                    place: place.clone(),
+                    model: Arc::clone(&self.model),
                     most,
                     deprecated: RefCell::default(),
                 });
@@ -549,6 +563,8 @@ impl Reader {
                 standing,
                 names,
                 index,
+                place: place.clone(),
+                model: Arc::clone(&self.model),
                 most,
                 deprecated: RefCell::default(),
             })
@@ -624,6 +640,9 @@ pub struct Reference {
     standing: Standing,
     pub(crate) names: Arc<Names>,
     pub(crate) index: search::Shared,
+    /// Where it is, and the model for searches by meaning.
+    pub(crate) place: Place,
+    pub(crate) model: Arc<Model>,
     /// The most tokens that an answer may cost by itself.
     pub(crate) most: usize,
     /// Whether the entries asked about so far are deprecated: a page can name one a thousand times.

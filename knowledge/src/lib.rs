@@ -8,6 +8,7 @@
 //! - [`lookup`]: what the engine reference says about an exact name.
 //! - [`check`]: which uses of Roblox's API in a script are mistakes, by that reference.
 //! - [`search`]: what the sources and our own findings say about a plain question.
+//! - [`meaning`]: the model that also finds passages which say it in other words.
 //! - [`leaks`]: looks for text from the snapshot in places it must never reach.
 //!
 //! **The repository is public.** No fetched text, and nothing built from it, may be committed or
@@ -30,6 +31,7 @@ pub mod leaks;
 mod limits;
 pub mod lines;
 pub mod lookup;
+pub mod meaning;
 pub mod place;
 pub mod search;
 pub mod sources;

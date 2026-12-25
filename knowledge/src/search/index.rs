@@ -1,6 +1,7 @@
 //! Which passages share the most words with a question.
 //!
-//! It compares words, not meaning, and runs on this computer alone. The index is made from the
+//! It compares words, not meaning, and runs on this computer alone. What goes by meaning is joined to
+//! it in [`super::joined`]. The index is made from the
 //! snapshot, in memory only, and holds nothing of the engine data (row 3b).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -175,6 +176,11 @@ impl Passage {
         self.title.iter().any(|title| has_any(title, names))
     }
 
+    /// What the model for the search by meaning reads of it.
+    pub fn for_the_model(&self) -> String {
+        format!("{}\n{}", self.title.join(" > "), self.text)
+    }
+
     /// Whether it has one of these names anywhere, as it is written.
     fn names_any(&self, names: &[String]) -> bool {
         self.is_about(names) || has_any(&self.text, names)
@@ -217,6 +223,29 @@ pub(crate) struct Hits {
     pub is_guess: bool,
     /// The question has more words than are looked for.
     pub cut: bool,
+    /// Which passages have each of `words`.
+    rows: Vec<Shares>,
+}
+
+impl Hits {
+    /// Passage `at`, which something else than its words found.
+    pub fn beside(&self, at: usize) -> Hit {
+        let there = self.rows.iter().map(|row| row.by_passage.contains_key(&at));
+        let has: Vec<bool> = there.collect();
+        Hit {
+            at,
+            missing: self.missing(&has),
+            share: share_of(&self.rows, &has),
+            aside: false,
+        }
+    }
+
+    /// The words that something doesn't have.
+    fn missing(&self, has: &[bool]) -> Vec<String> {
+        let has = has.iter().zip(&self.words);
+        let missing = has.filter(|(has, _)| !**has);
+        missing.map(|(_, word)| word.clone()).collect()
+    }
 }
 
 #[derive(Debug)]
@@ -447,14 +476,21 @@ pub(crate) fn sections(title: &str, text: &str) -> Vec<Section> {
 }
 
 impl Index {
-    /// Reads every passage of `snapshot`, and `findings` beside them.
-    pub fn build(snapshot: &Snapshot, names: &Names, findings: Vec<Passage>) -> Result<Self> {
-        let ours = findings.len();
-        let mut passages = findings;
-        read_pages(snapshot, &mut passages).map_err(unreadable)?;
-        read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
+    /// Makes the index of `passages`, as [`passages`] gives them, and does `beside` with them in the
+    /// same time.
+    pub fn of<T: Send>(
+        passages: Vec<Passage>,
+        beside: impl FnOnce(&[Passage]) -> T + Send,
+    ) -> Result<(Self, T)> {
+        let ours = passages.iter().take_while(|passage| passage.spot.is_ours());
+        let ours = ours.count();
         let db = Connection::open_in_memory().map_err(unreadable)?;
-        let vocabulary = fill(&db, &passages).map_err(unreadable)?;
+        let (vocabulary, beside) = std::thread::scope(|scope| {
+            let beside = scope.spawn(|| beside(&passages));
+            let vocabulary = fill(&db, &passages).map_err(unreadable);
+            (vocabulary, beside.join().expect("it doesn't panic"))
+        });
+        let vocabulary = vocabulary?;
         let mut entries: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, passage) in passages.iter().enumerate() {
             if let Spot::Entry { name, .. } = &passage.spot {
@@ -472,11 +508,15 @@ impl Index {
             let rows = index.rows(&passage.title.join(" "), &mut Hits::default(), false)?;
             index.titles.push(rows.iter().map(|row| row.weight).sum());
         }
-        Ok(index)
+        Ok((index, beside))
     }
 
     pub fn passage(&self, at: usize) -> &Passage {
         &self.passages[at]
+    }
+
+    pub fn passages(&self) -> &[Passage] {
+        &self.passages
     }
 
     /// The passages that share enough words with `question`, best first. `named` are the names in
@@ -663,17 +703,15 @@ impl Index {
             other_side(&self.passages[at])
         });
         for (_, at) in ours.into_iter().chain(first) {
-            let has = scores[&at].has.iter().zip(&found.words);
-            found.hits.push(Hit {
+            let hit = Hit {
                 at,
                 share: self.share(at, &rows, &scores[&at], 0),
                 aside: self.passages[at].spot.is_ours() && !is_about(at, &scores[&at]),
-                missing: has
-                    .filter(|(has, _)| !**has)
-                    .map(|(_, word)| word.clone())
-                    .collect(),
-            });
+                missing: found.missing(&scores[&at].has),
+            };
+            found.hits.push(hit);
         }
+        found.rows = rows;
         Ok(found)
     }
 
@@ -1022,6 +1060,7 @@ impl Index {
 }
 
 /// The passages that have one word of a question.
+#[derive(Debug)]
 struct Shares {
     /// The ways the word was looked for.
     forms: Vec<String>,
@@ -1034,6 +1073,7 @@ struct Shares {
     by_passage: HashMap<usize, Share>,
 }
 
+#[derive(Debug)]
 struct Share {
     rank: f64,
     in_title: bool,
@@ -1182,9 +1222,7 @@ pub(crate) struct Size {
 
 /// How much each repository of `snapshot` puts in the index.
 pub(crate) fn sizes(snapshot: &Snapshot, names: &Names) -> Result<BTreeMap<String, Size>> {
-    let mut passages = Vec::new();
-    read_pages(snapshot, &mut passages).map_err(unreadable)?;
-    read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
+    let passages = passages(snapshot, names, Vec::new())?;
     let mut sizes: BTreeMap<String, (Size, HashSet<u64>)> = BTreeMap::new();
     for passage in &passages {
         let source = passage.spot.page().split(':').next().unwrap_or_default();
@@ -1203,6 +1241,18 @@ pub(crate) fn sizes(snapshot: &Snapshot, names: &Names) -> Result<BTreeMap<Strin
         (source, Size { different, ..size })
     });
     Ok(counted.collect())
+}
+
+/// Every passage of `snapshot`, with `findings` before them.
+pub(crate) fn passages(
+    snapshot: &Snapshot,
+    names: &Names,
+    findings: Vec<Passage>,
+) -> Result<Vec<Passage>> {
+    let mut passages = findings;
+    read_pages(snapshot, &mut passages).map_err(unreadable)?;
+    read_entries(snapshot, names, &mut passages).map_err(unreadable)?;
+    Ok(passages)
 }
 
 fn read_pages(snapshot: &Snapshot, passages: &mut Vec<Passage>) -> rusqlite::Result<()> {

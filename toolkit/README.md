@@ -12,6 +12,7 @@ So far it holds:
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 - [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
 - [`skill-store/`](skill-store/README.md): installs, updates, rolls back and removes a project's skills, and hands out only the exact bytes the lock file names (roadmap 2B).
+- [`text-meaning/`](text-meaning/README.md): turns a text into numbers that are alike for texts that mean the same, with one small model (roadmap 2H).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
 

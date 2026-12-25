@@ -43,7 +43,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `blender use <program>` | changing: the person chooses which Blender the tools run; asks in a terminal, with no `--yes` and no `--json` | never |
 | `asset approve-upload <file>` | changing: the person says yes to importing one file into Studio by hand, which uploads it to Roblox; writes only `.betterstudio/imports/` in their home folder; asks in a terminal, with no `--yes` and no `--json`; `--take-back` ends an earlier yes for the file instead ([`docs/upload-by-hand.md`](../../docs/upload-by-hand.md)) | never |
 | `daemon start`, `daemon stop`, `daemon run` | changing | `start` and `run` do |
-| `knowledge fetch`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, outside every project; `fetch` uses the internet | never |
+| `knowledge fetch`, `knowledge fetch-model`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, and the model that searches it by meaning beside it, outside every project; the first two use the internet | never |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
 
 Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, for `knowledge lookup`, `search`, `read` and `check` that operation's output (`op describe knowledge.lookup` has the schema), otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).

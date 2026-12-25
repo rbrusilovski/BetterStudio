@@ -1,0 +1,20 @@
+[package]
+name = "betterstudio-text-meaning"
+version = "0.0.0"
+description = "Turns a text into numbers that are alike for texts that mean the same, with one small model, on this computer alone (roadmap 2H)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Which signs are punctuation, marks or only steer. Only a table. Apache-2.0.
+unicode-general-category = "1.1"
+# Takes accents off letters, as the model's own reader does. Already in Cargo.lock. It brings
+# tinyvec. MIT OR Apache-2.0, tinyvec also Zlib.
+unicode-normalization = "0.1"
+
+[features]
+# Test-only: a small made-up model, for this crate's tests and those of who uses it.
+test-support = []

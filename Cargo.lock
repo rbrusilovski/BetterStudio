@@ -152,6 +152,7 @@ dependencies = [
  "betterstudio-protocol",
  "betterstudio-roblox-answers",
  "betterstudio-skill-package",
+ "betterstudio-text-meaning",
  "betterstudio-toolkit",
  "flate2",
  "full_moon",
@@ -238,6 +239,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "betterstudio-text-meaning"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "unicode-general-category",
+ "unicode-normalization",
 ]
 
 [[package]]

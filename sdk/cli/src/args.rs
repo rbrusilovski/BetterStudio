@@ -84,6 +84,8 @@ Commands that change something:
                          keep it up to date
   knowledge fetch        Download the accepted Roblox docs and build this computer's
                          knowledge snapshot from them
+  knowledge fetch-model  Download a small model, so that a search also finds passages that say
+                         it in other words
   knowledge remove-engine-data  Take Roblox's engine data out of the snapshot and
                          keep it out
   op run --write <name>  Run an operation, letting it change the project or Studio
@@ -291,8 +293,8 @@ pub enum KnowledgeCommand {
     Lookup(LookupArgs),
     /// [read-only] Find passages for a plain question in this computer's snapshot and in what
     /// BetterStudio measured in Studio, each with its source, date or Studio build. It compares
-    /// words: whether a passage answers the question is for you to judge. Says so when nothing
-    /// fits, and exits 0. Uses no internet. Exits 7 without a usable snapshot.
+    /// words, and meaning too after `fetch-model`: whether a passage answers the question is for
+    /// you to judge. Says so when nothing fits, and exits 0. Uses no internet. Exits 7 without a usable snapshot.
     Search(SearchArgs),
     /// [read-only] Read a page of this computer's snapshot, a part at a time. Exits 7 without a
     /// usable snapshot.
@@ -316,6 +318,11 @@ pub enum KnowledgeCommand {
     /// internet and stops if a license has changed. The snapshot you have keeps working until the
     /// new one is complete.
     Fetch(FetchArgs),
+    /// [changes something] Turn on search by meaning: download a small language model (24 MB, from
+    /// Hugging Face, checked against the one version BetterStudio pins) and have it read this
+    /// computer's snapshot. That takes some minutes, once for each snapshot: later fetches do it
+    /// again by themselves. The model runs on this computer alone. Exits 1 without a snapshot.
+    FetchModel,
     /// [changes something] Take every engine data field (types, signatures, security and so on;
     /// decision 0016 row 3b) out of this computer's snapshot and keep them out of later fetches.
     /// Everything else still works.

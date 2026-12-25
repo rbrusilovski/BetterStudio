@@ -15,7 +15,9 @@ use tar::EntryType;
 use crate::download::Download;
 use crate::error::{Error, ErrorKind, Result};
 use crate::fetch::{Fetched, fetch};
+use crate::meaning::{self, Model, ModelFile};
 use crate::place::Place;
+use crate::search::Findings;
 use crate::sources::{Sources, files_digest};
 
 /// A made-up reference file that has the awkward cases: a member with parameters, two with one
@@ -375,6 +377,52 @@ pub fn gzip(bytes: &[u8]) -> Vec<u8> {
     let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
     gz.write_all(bytes).unwrap();
     gz.finish().unwrap()
+}
+
+/// Has every program of a test build search by meaning with a made-up model: the SHA-256 of its two
+/// files, with a space between them.
+pub const MODEL_ENV: &str = "BETTERSTUDIO_TEST_MODEL";
+
+/// Turns search by meaning on in `place`, with a model for which all words of a group mean the same.
+/// Gives what [`MODEL_ENV`] must be.
+pub fn turn_on_meaning(place: &Place, groups: &[&[&str]]) -> String {
+    struct Files(BTreeMap<String, Vec<u8>>);
+    impl Download for Files {
+        fn get(&self, url: &str, to: &Path) -> Result<()> {
+            fs::write(to, &self.0[url]).map_err(|err| Error::io("save a download", &err))
+        }
+    }
+    let (weights, tokenizer) = betterstudio_text_meaning::testing::groups(groups);
+    let mut files = BTreeMap::new();
+    let mut file = |url: &str, bytes: Vec<u8>| {
+        let sha256 = sha256_hex(&bytes);
+        files.insert(url.to_string(), bytes);
+        ModelFile {
+            url: url.into(),
+            sha256,
+        }
+    };
+    let model = Model {
+        weights: file("weights", weights),
+        tokenizer: file("tokenizer", tokenizer),
+    };
+    meaning::fetch_model(place, &model, &Files(files), &mut |_| {}).unwrap();
+    meaning::prepare(place, &model, &Findings::ours(), &mut |_| {}).unwrap();
+    format!("{} {}", model.weights.sha256, model.tokenizer.sha256)
+}
+
+/// That model.
+pub(crate) fn model() -> Option<Model> {
+    let hashes = std::env::var(MODEL_ENV).ok()?;
+    let (weights, tokenizer) = hashes.split_once(' ')?;
+    let file = |sha256: &str| ModelFile {
+        url: "https://example.com/made-up".into(),
+        sha256: sha256.into(),
+    };
+    Some(Model {
+        weights: file(weights),
+        tokenizer: file(tokenizer),
+    })
 }
 
 /// The first line of a script that makes the program that checks it do what a script must never get

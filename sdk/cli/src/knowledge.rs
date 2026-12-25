@@ -7,13 +7,15 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use betterstudio_knowledge::download::Curl;
+use betterstudio_knowledge::download::{Curl, CurlAcrossSites};
 use betterstudio_knowledge::error::{Error, ErrorKind};
 use betterstudio_knowledge::fetch::{self, Removed};
 use betterstudio_knowledge::leaks::{Contents, Index};
+use betterstudio_knowledge::meaning::{self, Model};
 use betterstudio_knowledge::place::Place;
+use betterstudio_knowledge::search::Findings;
 use betterstudio_knowledge::sources::Sources;
-use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest, Standing};
+use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest, Snapshot, Standing};
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::reports::{
@@ -74,6 +76,7 @@ pub fn status(out: Output) -> u8 {
                     .into(),
             ),
         }
+        notes.push(by_meaning(&place, &snapshot));
         if !manifest.engine_data {
             notes.extend(added_by_a_person(&place)?);
         }
@@ -81,6 +84,80 @@ pub fn status(out: Output) -> u8 {
     };
     finish(out, look().map_err(|err| front(&err)), |found| {
         show(out, KnowledgeCommand::Status, found)
+    })
+}
+
+/// Whether a search goes by meaning too, and what to run where it doesn't.
+fn by_meaning(place: &Place, snapshot: &Snapshot) -> String {
+    let standing = meaning::standing(place, &Model::default(), snapshot, &Findings::ours());
+    let why = match standing {
+        Ok(meaning::Standing::Ready) => {
+            return format!(
+                "Search by meaning is on. Its model is in {}",
+                meaning::folder(place).display()
+            );
+        }
+        Ok(meaning::Standing::NoModel) => "its model isn't on this computer".into(),
+        Ok(meaning::Standing::ModelDamaged) => "its model is damaged".into(),
+        Ok(meaning::Standing::NotPrepared) => "its model hasn't read this snapshot yet".into(),
+        Ok(meaning::Standing::PreparedDamaged) => {
+            "what its model made of this snapshot is damaged".into()
+        }
+        Err(err) => err.to_string(),
+    };
+    format!(
+        "Search by meaning is off: {why}. Searches go by words alone. Run `{}` in a terminal to \
+         turn it on.",
+        meaning::FETCH_MODEL
+    )
+}
+
+/// Has the model for the search by meaning read a new snapshot, where a person has fetched it.
+/// Without that, searches still go by words, so a failure is only said.
+fn prepare_again(out: Output, place: &Place) -> Option<String> {
+    if !meaning::has_model(place) {
+        return None;
+    }
+    out.note(PREPARING);
+    let mut tell = |step: &str| out.note(step);
+    let done = meaning::prepare(place, &Model::default(), &Findings::ours(), &mut tell);
+    Some(match done {
+        Ok(_) => "Search by meaning is on for it too.".into(),
+        Err(err) => format!(
+            "Search by meaning is off: {err}. Searches go by words alone. `{}` tries again.",
+            meaning::FETCH_MODEL
+        ),
+    })
+}
+
+const PREPARING: &str = "preparing the search by meaning, which takes some minutes. If you stop it, \
+                         searches go by words alone";
+
+/// `knowledge fetch-model`.
+pub fn fetch_model(out: Output) -> u8 {
+    let run = || {
+        let place = Place::of_this_user()?;
+        // There is nothing for the model to read without one.
+        let manifest = place.open()?.manifest().clone();
+        let model = Model::default();
+        let mut tell = |step: &str| out.note(step);
+        let fetched = meaning::fetch_model(&place, &model, &CurlAcrossSites, &mut tell)?;
+        tell(PREPARING);
+        let prepared = meaning::prepare(&place, &model, &Findings::ours(), &mut tell)?;
+        let note = if fetched || prepared {
+            "Search by meaning is on"
+        } else {
+            "Search by meaning was on already"
+        };
+        let folder = meaning::folder(&place);
+        let notes = vec![format!(
+            "{note}. Delete {} to search by words alone again.",
+            folder.display()
+        )];
+        Ok((place, Some(manifest), notes))
+    };
+    finish(out, run().map_err(|err| front(&err)), |found| {
+        show(out, KnowledgeCommand::FetchModel, found)
     })
 }
 
@@ -125,6 +202,7 @@ pub fn fetch(out: Output, args: &FetchArgs) -> u8 {
                     .into(),
             );
         }
+        notes.extend(prepare_again(out, &place));
         Ok((place, Some(done.manifest), notes))
     };
     finish(out, run().map_err(|err| front(&err)), |found| {
@@ -153,6 +231,9 @@ pub fn remove_engine_data(out: Output) -> u8 {
         };
         let mut notes = vec![note.to_string(), "Later fetches leave it out too.".into()];
         notes.extend(added_by_a_person(&place)?);
+        if manifest.is_some() {
+            notes.extend(prepare_again(out, &place));
+        }
         Ok((place, manifest, notes))
     };
     finish(out, run().map_err(|err| front(&err)), |found| {

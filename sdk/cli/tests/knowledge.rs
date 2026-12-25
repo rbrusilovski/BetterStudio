@@ -5,8 +5,9 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use betterstudio_knowledge::fetch::allow_engine_data;
+use betterstudio_knowledge::meaning;
 use betterstudio_knowledge::place::Place;
-use betterstudio_knowledge::testing::{PAGE, World};
+use betterstudio_knowledge::testing::{MODEL_ENV, PAGE, World, turn_on_meaning};
 use serde_json::Value;
 
 /// A knowledge folder and a repository, both thrown away afterwards.
@@ -672,6 +673,74 @@ fn a_fetch_that_cannot_download_leaves_the_snapshot() {
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("Check the internet connection"), "{said}");
     assert_eq!(setup.json(&["status"]).1["snapshot"], before);
+}
+
+/// Search by meaning (roadmap 2H), from off to on, damaged and after another copy.
+#[test]
+fn search_by_meaning_says_whether_it_is_on_and_how_to_turn_it_on() {
+    let setup = Setup::new();
+    let nowhere = "http://127.0.0.1:1";
+    let run = |hashes: &str, args: &[&str]| {
+        let mut command = setup.command(args);
+        let command = command.env(MODEL_ENV, hashes);
+        let command = command
+            .envs([("https_proxy", nowhere), ("HTTPS_PROXY", nowhere)])
+            .envs([("no_proxy", ""), ("NO_PROXY", "")]);
+        let output = command.output().unwrap();
+        let text = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+        (code(&output), text)
+    };
+    // Without a snapshot there is nothing for the model to read, so nothing is downloaded.
+    let (exit, text) = run("", &["fetch-model"]);
+    assert_eq!(exit, 1, "{text}");
+    assert!(text.contains("no knowledge snapshot yet"), "{text}");
+    World::new().fetch(&setup.place()).unwrap();
+    let (exit, text) = run("", &["status"]);
+    assert_eq!(exit, 0, "{text}");
+    let off = "Search by meaning is off: its model isn't on this computer.";
+    assert!(
+        text.contains(off) && text.contains("knowledge fetch-model"),
+        "{text}"
+    );
+    let (exit, text) = run("", &["fetch-model"]);
+    assert_eq!(exit, 1, "{text}");
+    assert!(text.contains("Check the internet connection"), "{text}");
+    let hashes = turn_on_meaning(&setup.place(), &[&["whir", "whirring", "hum", "humming"]]);
+    let alike = "Found because it seems to mean something alike";
+    let search = |hashes: &str| run(hashes, &["search", "humming zeppelin"]).1;
+    assert!(
+        run(&hashes, &["status"])
+            .1
+            .contains("Search by meaning is on.")
+    );
+    assert!(search(&hashes).contains(alike), "{}", search(&hashes));
+    // It is all there, so this needs no internet.
+    let (exit, text) = run(&hashes, &["fetch-model"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(text.contains("Search by meaning was on already"), "{text}");
+    // Another copy is prepared by itself.
+    let (exit, text) = run(&hashes, &["remove-engine-data"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(
+        text.contains("Search by meaning is on for it too."),
+        "{text}"
+    );
+    assert!(
+        run(&hashes, &["status"])
+            .1
+            .contains("Search by meaning is on.")
+    );
+    assert!(search(&hashes).contains(alike));
+    let model = meaning::folder(&setup.place()).join("tokenizer.json");
+    std::fs::write(model, "{}").unwrap();
+    let (exit, text) = run(&hashes, &["status"]);
+    assert_eq!(exit, 0, "{text}");
+    assert!(text.contains("is off: its model is damaged."), "{text}");
+    let text = search(&hashes);
+    assert!(
+        !text.contains(alike) && text.contains("Nothing in the snapshot"),
+        "{text}"
+    );
 }
 
 /// What `leaks --since start` finds: each place without its commit's id, and what it couldn't read.

@@ -2,7 +2,9 @@
 //! itself (roadmap 2D, checks 7 to 10 and 12).
 //!
 //! **It finds passages, it doesn't answer.** It compares words, on this computer alone, so a
-//! passage can share the question's words without answering it. Each comes with whose words it
+//! passage can share the question's words without answering it. Where a person has fetched the model
+//! for it, it also shows passages that are alike in meaning (roadmap 2H, [`crate::meaning`]). Those
+//! say so, and never make an answer better than the words do. Each comes with whose words it
 //! holds, what it is as of, and which words of the question it lacks. When too few of them are in
 //! any passage, the answer is that nothing was found. An API name that the reference has, or that
 //! a finding of ours is about, is always shown.
@@ -15,6 +17,7 @@
 
 mod findings;
 mod index;
+mod joined;
 mod sides;
 
 use std::collections::HashSet;
@@ -27,15 +30,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::lookup::names::Names;
 use crate::lookup::{
     Reader, Reference, Refused, SnapshotUsed, Source, Status, Stream, cost, fitting, source_of,
 };
+use crate::meaning::{self, Model, Prepared, Seen};
 use crate::place::Place;
-use crate::store::{StoredRecord, damaged, unreadable};
+use crate::store::{Snapshot, StoredRecord, damaged, unreadable};
 pub use findings::Findings;
 use findings::{Finding, Position as Listed, Theirs};
-use index::{Hit, Index, Named, Pair, Passage, Spot};
+use index::{Hit, Hits, Index, Named, Pair, Passage, Spot};
 pub(crate) use index::{Size, sizes};
+use joined::AnyWord;
 pub use sides::Side;
 
 /// The longest question, in characters.
@@ -70,6 +76,9 @@ const MOST_READ_AS: usize = 10;
 const LONGEST_REPEATED: usize = 20;
 /// Below this, a passage is left for the next answer rather than cut shorter.
 const LEAST_QUOTE: usize = 150;
+
+/// What to be careful about with a passage that only its meaning brought up.
+const ALIKE: &str = "Found because it seems to mean something alike, not by the question's words.";
 
 /// A question in plain words.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -294,7 +303,51 @@ pub struct PageText {
 }
 
 /// The index of one snapshot, made when the first question comes.
-pub(crate) type Shared = Arc<Mutex<Option<Index>>>;
+pub(crate) type Shared = Arc<Mutex<Option<Built>>>;
+
+#[derive(Debug)]
+pub(crate) struct Built {
+    index: Index,
+    /// Nothing when it can't be used. Then the search goes by words alone.
+    meaning: Option<Meaning>,
+    /// The files that `meaning` was read from, or that weren't good enough.
+    seen: Seen,
+}
+
+/// What a search by meaning needs beside the index.
+#[derive(Debug)]
+struct Meaning {
+    any_word: AnyWord,
+    prepared: Prepared,
+}
+
+impl Meaning {
+    fn load(place: &Place, model: &Model, content_id: &str, passages: &[Passage]) -> Option<Self> {
+        if !meaning::has_model(place) {
+            return None;
+        }
+        std::thread::scope(|scope| {
+            let any_word = scope.spawn(|| AnyWord::of(passages).ok());
+            let texts = passages.iter().map(Passage::for_the_model);
+            let prepared = Prepared::load(place, model, content_id, texts);
+            Some(Self {
+                any_word: any_word.join().expect("it doesn't panic")?,
+                prepared: prepared?,
+            })
+        })
+    }
+}
+
+/// What the model for the search by meaning reads: each passage of `snapshot`, with `findings`
+/// first, as the index has them.
+pub(crate) fn texts(
+    snapshot: &Snapshot,
+    names: &Names,
+    findings: &Findings,
+) -> Result<Vec<String>> {
+    let passages = index::passages(snapshot, names, findings.passages())?;
+    Ok(passages.iter().map(Passage::for_the_model).collect())
+}
 
 fn number(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
@@ -390,9 +443,11 @@ impl Reader {
 /// What an answer is made of before anything is cut to fit.
 struct Plan<'a> {
     hits: &'a [Hit],
+    /// Those of them that were only found by their meaning.
+    alike: &'a HashSet<usize>,
     from: usize,
     question: &'a str,
-    question_sides: Vec<Side>,
+    question_sides: &'a [Side],
     /// How many names were looked up.
     names: usize,
     /// Everything found only fits when a word was misspelled.
@@ -401,6 +456,55 @@ struct Plan<'a> {
     sources: Vec<Source>,
     /// What isn't in the answer however short its quotes are, and how to get it.
     left_out: Vec<String>,
+}
+
+/// What a question gave, before an answer is made of it.
+struct Asked<'a> {
+    question: &'a str,
+    sides: Vec<Side>,
+    names: Vec<NamedApi>,
+    /// The sources of `names`.
+    sources: Vec<Source>,
+    left_out: Vec<String>,
+    found: Hits,
+    /// The passages in it that BetterStudio didn't write.
+    passages: Vec<Hit>,
+    /// What BetterStudio wrote that goes in the answer, and what is only named.
+    ours: Vec<Hit>,
+    more_ours: Vec<usize>,
+    /// `ours` seems to be about something else, and there is nothing else.
+    only_aside: bool,
+}
+
+/// What to show when meaning counts too.
+struct Joined {
+    /// The passages to show first, and then the rest of the word search's.
+    hits: Vec<Hit>,
+    /// Those of them that the word search didn't find.
+    alike: HashSet<usize>,
+    /// How many to show in the first answer.
+    show: usize,
+    /// What the words alone gave: how well it fits, and the listed disagreements in it.
+    status: Fits,
+    disagreements: Vec<usize>,
+    /// The passages with the words fit only weakly, whatever else is in the answer.
+    doubtful: bool,
+}
+
+impl Joined {
+    /// How well the passages from `from` on fit. What is only alike never makes this better than the
+    /// words did: at most it turns nothing into a weak fit.
+    fn status_from(&self, from: usize) -> Fits {
+        let rest = self.hits.get(from..).unwrap_or_default();
+        let by_words = rest.iter().any(|hit| !self.alike.contains(&hit.at));
+        match self.status {
+            Fits::NothingFound if !rest.is_empty() => Fits::Weak,
+            status if from == 0 => status,
+            _ if rest.is_empty() => Fits::NothingFound,
+            _ if !by_words || self.doubtful => Fits::Weak,
+            status => status,
+        }
+    }
 }
 
 impl Reference {
@@ -441,20 +545,57 @@ impl Reference {
         }
     }
 
+    /// Makes the index the first time, and reads what the search by meaning needs again when its
+    /// files have changed.
+    fn build(&self, built: Option<Built>, findings: &Findings) -> Result<Built> {
+        let (place, model) = (&self.place, &*self.model);
+        let content_id = self.snapshot.manifest().content_id.as_str();
+        let seen = meaning::seen(place);
+        let load = |passages: &[Passage]| Meaning::load(place, model, content_id, passages);
+        Ok(match built {
+            Some(built) if built.seen == seen => built,
+            Some(built) => Built {
+                meaning: load(built.index.passages()),
+                seen,
+                ..built
+            },
+            None => {
+                let passages = index::passages(&self.snapshot, &self.names, findings.passages())?;
+                let (index, meaning) = Index::of(passages, load)?;
+                Built {
+                    index,
+                    meaning,
+                    seen,
+                }
+            }
+        })
+    }
+
     fn search(&self, question: &Question, findings: &Findings) -> Result<SearchAnswer> {
-        let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-        if index.is_none() {
-            *index = Some(Index::build(
-                &self.snapshot,
-                &self.names,
-                findings.passages(),
-            )?);
-        }
-        let index = index.as_ref().expect("it was just made");
-        let question_sides = sides::asked_about(&question.question);
+        let mut built = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = built.take();
+        let built = built.insert(self.build(before, findings)?);
+        let index = &built.index;
+        let asked = self.look_for(index, &question.question, findings)?;
         let from = question.from.unwrap_or(0) as usize;
-        let question_says_nothing = index::says_nothing(&question.question);
-        let mut asked = self.names_in(index, &question.question, question_says_nothing)?;
+        let joined = match &built.meaning {
+            Some(meaning) => self.join(index, meaning, &asked, findings)?,
+            None => None,
+        };
+        let (answer, _) = self.put_together(index, &asked, from, joined.as_ref(), findings)?;
+        Ok(answer)
+    }
+
+    /// Looks for the words and names of `question`.
+    fn look_for<'a>(
+        &self,
+        index: &Index,
+        question: &'a str,
+        findings: &Findings,
+    ) -> Result<Asked<'a>> {
+        let question_sides = sides::asked_about(question);
+        let question_says_nothing = index::says_nothing(question);
+        let mut asked = self.names_in(index, question, question_says_nothing)?;
         let not_looked_up = asked.split_off(asked.len().min(MOST_NAMES));
         let mut names = Vec::new();
         let mut entries = Vec::new();
@@ -480,7 +621,7 @@ impl Reference {
                 in_code(&repeated(&not_looked_up))
             ));
         }
-        let (functions, types) = self.functions_and_types(&question.question);
+        let (functions, types) = self.functions_and_types(question);
         let mut members = Vec::new();
         for named in &names {
             let last = named.name.trim_end_matches("()").rsplit(['.', ':']).next();
@@ -500,13 +641,12 @@ impl Reference {
             }
             let about = match passage.spot {
                 Spot::Finding(at) => sides::named(&findings.findings[at].applies_to),
-                _ => sides::about(&question.question, &passage.title.join("\n"), &passage.text),
+                _ => sides::about(question, &passage.title.join("\n"), &passage.text),
             };
             sides::other(&question_sides, &about).is_some()
         };
-        let found = index.search(&question.question, &named, other_side, MOST_PASSAGES)?;
-        let (ours, passages): (Vec<Hit>, Vec<Hit>) = found
-            .hits
+        let mut found = index.search(question, &named, other_side, MOST_PASSAGES)?;
+        let (ours, passages): (Vec<Hit>, Vec<Hit>) = std::mem::take(&mut found.hits)
             .into_iter()
             .partition(|hit| index.passage(hit.at).spot.is_ours());
         // Something of ours that seems to be about something else is only named, unless there is
@@ -541,23 +681,113 @@ impl Reference {
                 found.words.len()
             ));
         }
-        if from > 0 {
-            // The first part of the answer had them.
-            (names, sources, left_out) = (Vec::new(), Vec::new(), Vec::new());
-            ours.clear();
-            more_ours.clear();
-        }
-        let plan = Plan {
-            hits: &passages,
-            from,
-            question: &question.question,
-            question_sides,
-            names: names.len(),
-            is_guess: found.is_guess,
+        Ok(Asked {
+            question,
+            sides: question_sides,
+            names,
             sources,
             left_out,
+            found,
+            passages,
+            ours,
+            more_ours,
+            only_aside,
+        })
+    }
+
+    /// Puts passages that are alike in meaning beside those that share the question's words.
+    /// Nothing when none is alike enough.
+    fn join(
+        &self,
+        index: &Index,
+        meaning: &Meaning,
+        asked: &Asked<'_>,
+        findings: &Findings,
+    ) -> Result<Option<Joined>> {
+        // Nothing may stand beside a name that isn't there, as if that were what it does. And a real
+        // one that nothing else is said of is answered already.
+        let is_there = |name: &NamedApi| matches!(name.status, Status::Found | Status::Several);
+        if !asked.names.iter().all(is_there)
+            || (!asked.names.is_empty() && asked.passages.is_empty())
+        {
+            return Ok(None);
+        }
+        let (by_words, disagreements) = self.put_together(index, asked, 0, None, findings)?;
+        let shown = by_words.passages.len();
+        // Where there was no room for all, there is none now.
+        let cut = shown < MOST_PASSAGES.min(asked.passages.len());
+        let show = if cut { shown } else { MOST_PASSAGES };
+        let hits: Vec<usize> = asked.passages.iter().map(|hit| hit.at).collect();
+        let (any_word, prepared) = (&meaning.any_word, &meaning.prepared);
+        let first = joined::first(
+            index,
+            any_word,
+            prepared,
+            asked.question,
+            &hits,
+            shown,
+            show,
+        )?;
+        let Some(first) = first else {
+            return Ok(None);
         };
-        let read_as = found.read_as.into_iter();
+        let alike = first.iter().copied().filter(|at| !hits.contains(at));
+        let alike: HashSet<usize> = alike.collect();
+        let by_word = |at: &usize| asked.passages.iter().find(|hit| hit.at == *at).cloned();
+        let mut hits: Vec<Hit> = first
+            .iter()
+            .map(|at| by_word(at).unwrap_or_else(|| asked.found.beside(*at)))
+            .collect();
+        let rest = asked.passages.iter().filter(|hit| !first.contains(&hit.at));
+        hits.extend(rest.cloned());
+        Ok(Some(Joined {
+            hits,
+            alike,
+            show,
+            status: by_words.status,
+            disagreements,
+            doubtful: asked.found.is_guess || asked.found.weak || asked.only_aside,
+        }))
+    }
+
+    /// The answer from passage `from` on, and which of the listed disagreements are in it.
+    fn put_together(
+        &self,
+        index: &Index,
+        asked: &Asked<'_>,
+        from: usize,
+        joined: Option<&Joined>,
+        findings: &Findings,
+    ) -> Result<(SearchAnswer, Vec<usize>)> {
+        let found = &asked.found;
+        let none = HashSet::new();
+        let mut plan = Plan {
+            hits: joined.map_or(&asked.passages, |joined| &joined.hits),
+            alike: joined.map_or(&none, |joined| &joined.alike),
+            from,
+            question: asked.question,
+            question_sides: &asked.sides,
+            names: 0,
+            is_guess: found.is_guess,
+            sources: Vec::new(),
+            left_out: Vec::new(),
+        };
+        let (mut names, mut ours, mut more_ours) = (Vec::new(), Vec::new(), Vec::new());
+        let mut kept: &[usize] = &[];
+        let mut show = MOST_PASSAGES;
+        // The first part of the answer has these, and the others don't repeat them.
+        if from == 0 {
+            plan.names = asked.names.len();
+            plan.sources.clone_from(&asked.sources);
+            plan.left_out.clone_from(&asked.left_out);
+            names.clone_from(&asked.names);
+            ours.clone_from(&asked.ours);
+            more_ours.clone_from(&asked.more_ours);
+            if let Some(joined) = joined {
+                (show, kept) = (joined.show, &joined.disagreements);
+            }
+        }
+        let read_as = found.read_as.iter().cloned();
         let mut answer = SearchAnswer {
             status: Fits::NothingFound,
             says: String::new(),
@@ -577,14 +807,15 @@ impl Reference {
         let build = &self.snapshot.manifest().studio_build;
         // The entries of the names go first, and stay.
         let least = LEAST_PASSAGES.max(plan.names.min(MOST_PASSAGES));
-        let (mut show, mut room) = (MOST_PASSAGES, USUAL_QUOTE);
+        let mut room = USUAL_QUOTE;
         loop {
             self.fill(&mut answer, index, &plan, show, room)?;
-            let (mut measured, mut asked) = (Vec::new(), Vec::new());
+            // What the words alone bring up isn't lost to a passage that is alike.
+            let (mut measured, mut listed) = (Vec::new(), kept.to_vec());
             for hit in &ours {
                 match index.passage(hit.at).spot {
                     Spot::Finding(at) => measured.push(&findings.findings[at]),
-                    Spot::Disagreement(at) => asked.push(at),
+                    Spot::Disagreement(at) => listed.push(at),
                     _ => {}
                 }
             }
@@ -594,7 +825,7 @@ impl Reference {
                 .collect();
             let shown = plan.hits.iter().skip(from).take(answer.passages.len());
             let shown: Vec<&Passage> = shown.map(|hit| index.passage(hit.at)).collect();
-            let about_it = taking_part(findings, &asked, &measured, &shown);
+            let about_it = taking_part(findings, &listed, &measured, &shown);
             answer.disagreements = self.disagreements(findings, &about_it, &mut answer.sources)?;
             let more = more_ours.iter().map(|at| index.passage(*at));
             // One side of a disagreement stands in it.
@@ -633,12 +864,15 @@ impl Reference {
                 (0, 0) => Fits::NothingFound,
                 _ if found.is_guess => Fits::Weak,
                 (0, _) if found.weak => Fits::Weak,
-                _ if only_aside => Fits::Weak,
+                _ if asked.only_aside => Fits::Weak,
                 _ => Fits::Found,
             };
+            if let Some(joined) = joined {
+                answer.status = joined.status_from(from);
+            }
             answer.says = says(&answer, &plan, &found.words, &found.unknown);
             if cost(&answer) <= self.most {
-                return Ok(answer);
+                return Ok((answer, about_it));
             }
             if room > LEAST_QUOTE {
                 room = room * 4 / 5;
@@ -649,7 +883,7 @@ impl Reference {
             {
                 more_ours.insert(0, last.at);
             } else if !shorten_names(&mut answer.names) {
-                return Ok(answer);
+                return Ok((answer, about_it));
             }
         }
     }
@@ -692,10 +926,16 @@ impl Reference {
         answer.more = (next < plan.hits.len() && next > plan.from).then(|| number(next));
         let mut left_out = plan.left_out.clone();
         if let Some(from) = answer.more {
+            let rest = &plan.hits[next..];
+            let by_words = rest.iter().all(|hit| !plan.alike.contains(&hit.at));
             left_out.push(format!(
-                "{} more passages share enough words too, and fit less well: ask again with \
-                 `from` {from}.",
-                plan.hits.len() - next
+                "{} more passages {}fit less well: ask again with `from` {from}.",
+                rest.len(),
+                if by_words {
+                    "share enough words too, and "
+                } else {
+                    ""
+                }
             ));
         }
         if cut {
@@ -736,8 +976,11 @@ impl Reference {
         }
         let speaks_of = sides::named(&self::whole(passage));
         let mut careful = careful_with(&stored);
+        if plan.alike.contains(&hit.at) {
+            careful.push(ALIKE.to_string());
+        }
         let about = sides::about(plan.question, &passage.title.join("\n"), &passage.text);
-        if let Some((asked, only)) = sides::other(&plan.question_sides, &about) {
+        if let Some((asked, only)) = sides::other(plan.question_sides, &about) {
             careful.push(format!(
                 "The question is about {}, and this only names {}.",
                 asked.in_words(),
@@ -1099,13 +1342,27 @@ fn says(answer: &SearchAnswer, plan: &Plan<'_>, words: &[String], unknown: &[Str
     const ASK_AGAIN: &str = "ask again in the words that Roblox's docs would use, or with the \
                              name of the API";
     if plan.from > 0 && answer.passages.is_empty() {
-        says.push(format!(
-            "There is nothing from {} on: {} passages share enough words with the question.",
-            plan.from,
-            plan.hits.len()
-        ));
+        let all = plan.hits.len();
+        says.push(if plan.alike.is_empty() {
+            format!(
+                "There is nothing from {} on: {all} passages share enough words with the question.",
+                plan.from
+            )
+        } else {
+            format!(
+                "There is nothing from {} on: there are {all} passages in all.",
+                plan.from
+            )
+        });
     } else {
+        let alike =
+            !answer.passages.is_empty() && plan.hits.iter().all(|hit| plan.alike.contains(&hit.at));
         says.push(match answer.status {
+            Fits::Weak if alike => format!(
+                "Nothing shares enough words with the question. These passages only seem to mean \
+                 something alike, and are most likely about something else. Unless one plainly \
+                 answers it, {ASK_AGAIN}, before you say that the sources don't."
+            ),
             Fits::Found => format!(
                 "These share words with the question, which doesn't mean that they answer it. If \
                  none does, {ASK_AGAIN}, before you say that the sources don't."

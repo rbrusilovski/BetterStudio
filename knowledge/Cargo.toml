@@ -11,6 +11,8 @@ publish.workspace = true
 betterstudio-protocol = { path = "../sdk/protocol" }
 # How many tokens an answer costs, counted as skills count theirs (decision 0019 rule 8).
 betterstudio-skill-package = { path = "../toolkit/skill-package" }
+# Runs the small model behind the search by meaning.
+betterstudio-text-meaning = { path = "../toolkit/text-meaning" }
 # Runs `check` in a program of its own, under its limits.
 betterstudio-toolkit = { path = "../toolkit" }
 # Reads the gzip around GitHub's source archives. Pure Rust (miniz_oxide). MIT OR Apache-2.0.
@@ -43,7 +45,9 @@ yaml-rust2 = { version = "0.13", default-features = false }
 betterstudio-roblox-answers = { path = "../benchmarks/roblox-answers" }
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-knowledge = { path = ".", features = ["test-support"] }
+# A made-up model.
+betterstudio-text-meaning = { path = "../toolkit/text-meaning", features = ["test-support"] }
 
 [features]
 # Test-only: made-up sources and a made-up download, for this crate's tests and the CLI's.
-test-support = []
+test-support = ["betterstudio-text-meaning/test-support"]

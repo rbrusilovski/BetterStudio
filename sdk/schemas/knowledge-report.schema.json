@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "KnowledgeReport",
-  "description": "What `betterstudio knowledge status|fetch|remove-engine-data --json` prints.",
+  "description": "What `betterstudio knowledge status|fetch|fetch-model|remove-engine-data --json`\nprints.",
   "type": "object",
   "properties": {
     "command": {
@@ -49,6 +49,11 @@
           "description": "`knowledge fetch`.",
           "type": "string",
           "const": "fetch"
+        },
+        {
+          "description": "`knowledge fetch-model`.",
+          "type": "string",
+          "const": "fetch_model"
         },
         {
           "description": "`knowledge remove-engine-data`.",

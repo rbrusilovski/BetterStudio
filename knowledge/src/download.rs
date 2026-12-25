@@ -1,5 +1,5 @@
 //! Downloads with the `curl` that macOS and Windows come with, so BetterStudio itself holds no
-//! network code. Only `fetch` uses it.
+//! network code. Only `fetch` and `fetch-model` use it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,27 @@ impl Curl {
 
 impl Download for Curl {
     fn get(&self, url: &str, to: &Path) -> Result<()> {
+        Self::run(url, to, &[])
+    }
+}
+
+/// The same, for an address that sends on to another site, as Hugging Face's do. Only for a file
+/// whose SHA-256 is known: nothing else says who sent it in the end.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CurlAcrossSites;
+
+impl Download for CurlAcrossSites {
+    fn get(&self, url: &str, to: &Path) -> Result<()> {
+        Curl::run(
+            url,
+            to,
+            &["--location", "--max-redirs", "5", "--proto-redir", "=https"],
+        )
+    }
+}
+
+impl Curl {
+    fn run(url: &str, to: &Path, more: &[&str]) -> Result<()> {
         let failed = |why: &str| {
             Error::new(
                 ErrorKind::Download,
@@ -53,6 +74,7 @@ impl Download for Curl {
             .arg("--disable")
             .args(["--silent", "--show-error", "--fail"])
             .args(["--proto", "=https", "--retry", "2"])
+            .args(more)
             .args(["--connect-timeout", "30", "--max-time", "600"])
             .args(["--max-filesize", &MAX_DOWNLOAD.to_string()])
             .args(["--write-out", "%{http_code}"])

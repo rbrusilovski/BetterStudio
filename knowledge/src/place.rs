@@ -455,7 +455,7 @@ fn delete_snapshot(folder: &Path) -> io::Result<()> {
 }
 
 /// Renames over a file. On Windows a reader can hold the old one for a moment.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn replace(from: &Path, to: &Path) -> io::Result<()> {
     for _ in 0..40 {
         match fs::rename(from, to) {
             Err(err) if cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied => {

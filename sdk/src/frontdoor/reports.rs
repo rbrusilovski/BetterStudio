@@ -310,6 +310,8 @@ pub enum KnowledgeCommand {
     Status,
     /// `knowledge fetch`.
     Fetch,
+    /// `knowledge fetch-model`.
+    FetchModel,
     /// `knowledge remove-engine-data`.
     RemoveEngineData,
 }
@@ -329,7 +331,8 @@ pub struct KnowledgeSource {
     pub records: u64,
 }
 
-/// What `betterstudio knowledge status|fetch|remove-engine-data --json` prints.
+/// What `betterstudio knowledge status|fetch|fetch-model|remove-engine-data --json`
+/// prints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KnowledgeReport {
     /// The command.

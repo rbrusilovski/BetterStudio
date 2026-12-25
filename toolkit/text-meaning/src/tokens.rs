@@ -14,6 +14,7 @@ const UNKNOWN: u32 = 100;
 /// A longer word is unknown as a whole.
 const LONGEST_WORD: usize = 100;
 
+/// The list of tokens.
 pub struct Tokens {
     /// Pieces that begin a word, and with `##` in front those that go on in one.
     pieces: HashMap<String, u32>,
@@ -30,7 +31,15 @@ impl Tokens {
             vocab: HashMap<String, u32>,
         }
         let file: File = serde_json::from_slice(file).ok()?;
-        Some(Self { pieces: file.model.vocab })
+        Some(Self {
+            pieces: file.model.vocab,
+        })
+    }
+
+    /// The highest number that a token can have.
+    pub fn highest(&self) -> u32 {
+        let known = self.pieces.values().copied();
+        known.chain([START, END, UNKNOWN]).max().unwrap_or(0)
     }
 
     /// The tokens of `text`, at most [`LONGEST`]. The rest of it is never looked at.
@@ -84,15 +93,20 @@ impl Tokens {
         }
         let mut from = 0;
         while from < word.len() {
-            let ends = word[from..].char_indices().rev().map(|(at, c)| from + at + c.len_utf8());
-            let piece = ends.map(|end| (end, &word[from..end])).find_map(|(end, piece)| {
-                let id = if from == 0 {
-                    self.pieces.get(piece)
-                } else {
-                    self.pieces.get(&format!("##{piece}"))
-                };
-                id.map(|id| (end, *id))
-            });
+            let ends = word[from..]
+                .char_indices()
+                .rev()
+                .map(|(at, c)| from + at + c.len_utf8());
+            let piece = ends
+                .map(|end| (end, &word[from..end]))
+                .find_map(|(end, piece)| {
+                    let id = if from == 0 {
+                        self.pieces.get(piece)
+                    } else {
+                        self.pieces.get(&format!("##{piece}"))
+                    };
+                    id.map(|id| (end, *id))
+                });
             let Some((end, id)) = piece else {
                 tokens.truncate(before);
                 tokens.push(UNKNOWN);
@@ -110,7 +124,10 @@ fn is_left_out(letter: char) -> bool {
     use GeneralCategory::{Control, Format, PrivateUse, Surrogate};
     !letter.is_whitespace()
         && (letter == '\u{fffd}'
-            || matches!(get_general_category(letter), Control | Format | PrivateUse | Surrogate))
+            || matches!(
+                get_general_category(letter),
+                Control | Format | PrivateUse | Surrogate
+            ))
 }
 
 fn is_punctuation(letter: char) -> bool {
@@ -137,4 +154,42 @@ fn is_chinese(letter: char) -> bool {
         '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{20000}'..='\u{2a6df}'
         | '\u{2a700}'..='\u{2b73f}' | '\u{2b740}'..='\u{2b81f}' | '\u{2b920}'..='\u{2ceaf}'
         | '\u{f900}'..='\u{faff}' | '\u{2f800}'..='\u{2fa1f}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(text: &str) -> Vec<u32> {
+        let pieces = [
+            "door", "do", "##or", "##s", "cafe", "!", "\u{95e8}", "\u{df}",
+        ];
+        let numbered = (200..).zip(pieces);
+        let pieces = numbered
+            .map(|(id, piece)| (piece.to_string(), id))
+            .collect();
+        let read = Tokens { pieces }.of(text);
+        assert_eq!((read[0], read[read.len() - 1]), (START, END));
+        read[1..read.len() - 1].to_vec()
+    }
+
+    #[test]
+    fn a_word_is_cut_into_the_longest_pieces() {
+        assert_eq!(tokens("Doors DO!"), [200, 203, 201, 205]);
+        assert_eq!(tokens("doorx"), [UNKNOWN]);
+        assert_eq!(tokens(&"o".repeat(101)), [UNKNOWN]);
+    }
+
+    #[test]
+    fn accents_and_signs_that_only_steer_are_left_out() {
+        assert_eq!(tokens("Caf\u{e9} do\u{200b}or\u{7}"), [204, 200]);
+        assert_eq!(tokens("door\u{95e8}door"), [200, 206, 200]);
+    }
+
+    #[test]
+    fn only_the_beginning_of_a_long_text_counts() {
+        let long = "door ".repeat(300);
+        assert_eq!(tokens(&long).len(), LONGEST - 2);
+        assert_eq!(tokens(&long), tokens(&format!("{long} cafe")));
+    }
 }

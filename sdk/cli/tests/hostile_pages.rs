@@ -7,7 +7,7 @@
 mod support;
 
 use betterstudio_knowledge::place::Place;
-use betterstudio_knowledge::testing::World;
+use betterstudio_knowledge::testing::{MODEL_ENV, World, turn_on_meaning};
 use betterstudio_protocol::AccessLevel;
 use betterstudio_skill_package::tokens;
 use serde_json::{Value, json};
@@ -164,11 +164,33 @@ fn in_a_terminal(text: &str, wide: usize) -> Vec<String> {
 
 #[test]
 fn pages_made_to_do_harm_change_no_answer_however_it_is_asked_for() {
+    ask_everything(false);
+}
+
+/// The same when these pages are also found by their meaning (roadmap 2H).
+#[test]
+fn nor_do_they_when_the_search_goes_by_meaning_too() {
+    ask_everything(true);
+}
+
+fn ask_everything(by_meaning: bool) {
     let mut env = Env::new();
     let outside = folder_outside_home();
     let place = Place::at(outside.path().join("knowledge")).unwrap();
     world().fetch(&place).unwrap();
     env.set("BETTERSTUDIO_KNOWLEDGE_DIR", place.root());
+    if by_meaning {
+        // Every page is about the same to this model, so that the worst of them are brought up.
+        let groups: &[&[&str]] = &[&[
+            "polish", "zorp", "glorp", "fribble", "whir", "widgets", "dry", "rack", "zorps", "z",
+        ]];
+        env.set(MODEL_ENV, turn_on_meaning(&place, groups));
+        let answer = env
+            .cli(&["knowledge", "search", "--json", "zorp zeppelin"])
+            .json();
+        let careful = answer["passages"][0]["careful"].to_string();
+        assert!(careful.contains("mean something alike"), "{answer}");
+    }
     let project = project(AccessLevel::ReadOnly);
     let folder = project.path();
     let script = "workshop.Speed = 1\nlocal zorp: Zorp = nil\nzorp.Speed = 2\nzorp.Spede = 3\n\

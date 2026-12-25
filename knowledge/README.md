@@ -14,6 +14,7 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 |---|---|
 | `betterstudio knowledge fetch` | Checks the licenses, downloads the pinned commits (about 10 MB) and builds the snapshot (about 35 MB) |
 | `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, and any damage |
+| `betterstudio knowledge fetch-model` | Turns on [search by meaning](#search-by-meaning): downloads a small model (24 MB) and has it read the snapshot, which takes some minutes |
 | `betterstudio knowledge remove-engine-data` | Takes out all of row 3b and keeps later fetches from bringing it back |
 | `betterstudio knowledge fetch --with-engine-data` | Brings it back |
 | `betterstudio knowledge lookup <name>...` | Says what Roblox's reference has on up to 20 exact names |
@@ -54,7 +55,7 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 
 `betterstudio knowledge search "<question>"` and `knowledge.search` give the same answer ([`src/search.rs`](src/search.rs)). Everything above about snapshots, damage and refusals holds here too.
 
-**It finds passages; it doesn't answer.** It compares words, not meaning, on this computer alone, without a model. A passage can share a question's words and still not answer it, and a page that says the same in other words can be missed. So ask in the words that Roblox's docs would use, with the names of the features and APIs. Every answer says so, and says to ask again that way when nothing fits.
+**It finds passages; it doesn't answer.** It compares words, not meaning, on this computer alone. Where a person has turned on [search by meaning](#search-by-meaning), it also adds passages that say it in other words. A passage can share a question's words and still not answer it, and a page that says the same in other words can be missed. So ask in the words that Roblox's docs would use, with the names of the features and APIs. Every answer says so, and says to ask again that way when nothing fits.
 
 | In an answer | Is |
 |---|---|
@@ -83,6 +84,30 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 - **In a terminal of at least 80 columns, a source's sentences can't look like ours.** That holds for a lookup, a checked script and `op run` too. A field of the reference that BetterStudio doesn't know is shown as "Roblox's field", and our own sentences repeat a source's word only when it is one short, plain word. Long lines are broken so that the rest of a quote stays behind its `|`, and the rest of a title further in than our own lines, addresses in them included. Only the lines with a source's own address or path stay whole, so that they can be opened, and a command to copy, which gets no form to copy when it has a space and is too long for one line. `op run` shows an answer as JSON: there, the rest of a long line begins with exactly one space, however many the source has at that place, and then a letter that shows: marks and other letters without a width count as spaces there. Characters that steer or reorder text are shown as `\u{…}`. What stays possible: a value without any space isn't broken there, so its end can stand at the start of a row in the terminal, and the names in a lookup are shown as the source writes them, even when one is a sentence. A row of `op run` can also begin with a visible sign of the source, such as a dot, and have spaces and a made-up row behind it: the dot shows at the left edge. Private-use letters can do the same, and some terminals show them as an empty place. `--json` isn't affected. A script is only told to use another name when that is a plain name such as `Widget.Speed`.
 - **6,000 tokens is the most in every form.** An answer is measured as `op run` shows it. The text of `knowledge lookup`, `search`, `read` and `check` can still cost more, for example when a page has one letter on each line. Then the command asks again for less, and the rest is in `more` as always. Reading on always gets further. Thousands of short or empty lines and names of only capitals did make answers longer. None that was tried does now, but other absurd texts or names could.
 - **No list says which everyday word stands for which Roblox word.** Such a list only helps the questions its writer thought of. Only English itself is known: other forms of a word (`vertex`, `vertices`), British spelling, and names read in their words (`TweenService` as "tween service").
+
+### Search by meaning
+
+Off until a person runs `betterstudio knowledge fetch-model`. Then a search also finds pages that share few words with the question ([`src/meaning.rs`](src/meaning.rs), [`src/search/joined.rs`](src/search/joined.rs)). The model is all-MiniLM-L6-v2 in 8 bits (Apache-2.0), run by [`toolkit/text-meaning`](../toolkit/text-meaning/README.md) on this computer alone. The operations, their inputs and the fields of an answer stay the same.
+
+**The words still decide how good an answer is.** What is only alike in meaning never makes an answer `found`. It can turn `nothing_found` into `weak`, and `says` tells why. Its `careful` says "Found because it seems to mean something alike, not by the question's words".
+
+- **What it changes:** the first two passages stay as the words found them. The other places go to the best of three lists together: the words' own, a plain one of passages with any word, and the 300 nearest by meaning. No page gets two of those places. What the words found and lost its place comes with `more`. The findings, the names and the disagreements that the words bring up all stay.
+- **When it adds nothing:** when the nearest passage isn't alike enough (0.54, where 1 is the same), when a name in the question is made up or misplaced, or when the words found nothing but the question has a real name.
+- **Nearly right is its weak side.** To the model, opposites are alike: "on the client" and "on the server", or turning something on and off. `careful` warns where a passage only names the other side, and nothing warns of other opposites. Once one passage is alike enough, the free places are filled, also with passages that fit badly.
+- **It reads the start of a passage:** the first 256 tokens, about 200 words. What a long part says later is only found by its words.
+- **A page can be written to seem alike,** as one can be stuffed with words. Such pages can take three of the five places at most, and never a finding's or a disagreement's.
+- **What was prepared belongs to one copy, one model and one list of our findings.** It is a file of numbers with a hash of all of these in it. With any other copy it isn't used, and the search goes by words alone. `fetch`, `remove-engine-data` and `fetch-model` prepare again by themselves where the model is there. After an update of BetterStudio that changes a finding, run `fetch-model` again: `status` says so.
+- **When something is missing or damaged, the words answer as before,** and `knowledge status` says what is wrong. Everything is checked by its hash when it is loaded. One that is cut off, or that doesn't fit on the disk, leaves nothing and starts again from the beginning. Only one can run at a time. Searches go on meanwhile.
+- **Asking never uses the internet.** Only `fetch-model` downloads, from Hugging Face, one exact version of two files, and keeps them only when their SHA-256 is right.
+- **Where it is:** in a folder beside the snapshot's, with `-meaning` after its name, because an older BetterStudio refuses a knowledge folder with a file that it doesn't know. Delete that folder to turn it off. The numbers are made from other people's text, so the rule for the snapshot holds for them: never commit or share them.
+- **What it costs:** 24 MB to download and 57 MB on the disk. On a cloud computer with four cores, `fetch-model` took 3 minutes 6 seconds and at most 282 MB of memory, on GitHub's Mac about 5 minutes. After that the daemon needs about 80 MB more, and a question about 0.02 seconds more. No graphics card is needed.
+- **Every computer gives the same passages,** in the same order. The trial chose the numbers in `joined.rs` by measuring, so don't change one without measuring again. After changing how passages are cut, or what the index calls a word, measure too.
+
+Checks with the real snapshot and model, which print only counts:
+
+```sh
+cargo test -p betterstudio-knowledge --test real_meaning --release -- --ignored --nocapture
+```
 
 ### Adding a finding or a disagreement
 
