@@ -204,10 +204,13 @@ pub struct Snapshot {
 pub(crate) const FETCH_AGAIN: &str = "Run `betterstudio knowledge fetch` in a terminal";
 
 pub(crate) fn damaged(what: impl std::fmt::Display) -> Error {
-    Error::new(
-        ErrorKind::Damaged,
-        format!("this computer's knowledge snapshot is damaged ({what}). {FETCH_AGAIN}"),
-    )
+    Error {
+        why: Some(what.to_string()),
+        ..Error::new(
+            ErrorKind::Damaged,
+            format!("this computer's knowledge snapshot is damaged ({what}). {FETCH_AGAIN}"),
+        )
+    }
 }
 
 /// A database problem while reading a snapshot. SQLite's own text can name the file with its whole
@@ -231,7 +234,7 @@ fn json(value: &(impl Serialize + ?Sized)) -> String {
     serde_json::to_string(value).expect("plain text values always serialize")
 }
 
-/// Writes a whole snapshot into `folder`, which must exist and be empty.
+/// Writes a whole snapshot into `folder`, which must exist and hold no other.
 pub fn write(folder: &Path, content: Content<'_>) -> Result<Manifest> {
     let path = folder.join(DATABASE);
     let mut db = Connection::open(&path).map_err(unwritable)?;
@@ -443,13 +446,14 @@ impl Snapshot {
             .and_then(|manifest| manifest.get("format")?.as_u64())
             .ok_or_else(|| damaged(format!("{MANIFEST} can't be read")))?;
         if format != u64::from(FORMAT) {
-            return Err(Error::new(
-                ErrorKind::Damaged,
-                format!(
-                    "this computer's knowledge snapshot is in format {format}, and this \
-                     BetterStudio reads format {FORMAT}. {FETCH_AGAIN}"
-                ),
-            ));
+            let why = format!("in format {format}, and this BetterStudio reads format {FORMAT}");
+            return Err(Error {
+                why: Some(format!("it is {why}")),
+                ..Error::new(
+                    ErrorKind::Damaged,
+                    format!("this computer's knowledge snapshot is {why}. {FETCH_AGAIN}"),
+                )
+            });
         }
         let manifest: Manifest = serde_json::from_str(&text)
             .map_err(|_| damaged(format!("{MANIFEST} can't be read")))?;

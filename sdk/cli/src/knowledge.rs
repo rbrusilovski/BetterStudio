@@ -95,7 +95,11 @@ type Known<T> = betterstudio_knowledge::error::Result<T>;
 pub fn status(out: Output) -> u8 {
     let look = || {
         let place = Place::of_this_user()?;
-        let snapshot = place.open_checked()?;
+        let snapshot = place.open_checked().or_else(|err| {
+            // Why it can't be opened, when the names are the reason.
+            place.check_names()?;
+            Err(err)
+        })?;
         let mut notes = vec!["Checked: nothing in the one in use is damaged.".to_string()];
         let manifest = snapshot.manifest().clone();
         let mut others = Vec::new();
@@ -160,16 +164,14 @@ fn spare(place: &Place, which: Spare, notes: &mut Vec<String>) -> Known<Option<M
         Ok(None) => return Ok(None),
         Ok(Some(copy)) => copy,
         Err(err) if err.kind == ErrorKind::Damaged => {
+            let why = escape_invisible(&err.why.unwrap_or(err.message));
             notes.push(match which {
-                Spare::Waiting => {
-                    "The update that waits is damaged or can't be read, so it can't be used. \
-                     `betterstudio knowledge fetch` gets a new one."
-                        .into()
-                }
+                Spare::Waiting => format!(
+                    "The update that waits can't be used: {why}. `betterstudio knowledge fetch` \
+                     gets a new one."
+                ),
                 Spare::Before => {
-                    "The copy from before the last update is damaged or can't be read, so nobody \
-                     can go back to it."
-                        .into()
+                    format!("Nobody can go back to the copy from before the last update: {why}.")
                 }
             });
             return Ok(None);
@@ -225,9 +227,14 @@ impl Shown {
         let in_use = self.place.open_checked()?;
         let waiting = self.place.open_spare(Spare::Waiting).map_err(|err| {
             if err.kind == ErrorKind::Damaged {
-                let message = "the update that waits is damaged or can't be read, so it can't be \
-                               compared or used. `betterstudio knowledge fetch` gets a new one";
-                return Error::new(ErrorKind::Damaged, message);
+                let why = err.why.unwrap_or(err.message);
+                return Error::new(
+                    ErrorKind::Damaged,
+                    format!(
+                        "the update that waits can't be compared or used: {why}. `betterstudio \
+                         knowledge fetch` gets a new one"
+                    ),
+                );
             }
             err
         })?;
@@ -413,8 +420,8 @@ pub fn fetch(out: Output, args: &FetchArgs) -> u8 {
 fn names_are_lost(place: &Place) -> Option<String> {
     let lost = place.check_names().is_err();
     lost.then(|| {
-        "The file that says which copy is which was missing or damaged, so every other copy was \
-         deleted."
+        "The file that says which copy is which was missing or damaged, so every copy without a \
+         name was deleted."
             .into()
     })
 }
@@ -528,10 +535,17 @@ pub fn remove_engine_data(out: Output) -> u8 {
     let run = || {
         let place = Place::of_this_user()?;
         let lost = names_are_lost(&place);
-        let (manifest, note) = match fetch::remove_engine_data(&place)? {
+        let removed = fetch::remove_engine_data(&place)?;
+        let (manifest, note) = match removed {
             Removed::NoSnapshot => (
                 None,
                 "There was no snapshot, so there was nothing to remove.",
+            ),
+            Removed::DamagedDeleted if lost.is_some() => (
+                None,
+                "The file that says which copy is which was missing or damaged, and each copy \
+                 could still have engine data, so every copy was deleted. Run `betterstudio \
+                 knowledge fetch` in a terminal for a new one.",
             ),
             Removed::DamagedDeleted => (
                 None,
@@ -546,7 +560,9 @@ pub fn remove_engine_data(out: Output) -> u8 {
             ),
         };
         let mut notes = vec![note.to_string(), "Later fetches leave it out too.".into()];
-        notes.extend(lost);
+        if manifest.is_some() {
+            notes.extend(lost);
+        }
         notes.extend(added_by_a_person(&place)?);
         Ok(Shown::new(place, manifest, notes))
     };
@@ -614,9 +630,13 @@ fn text(report: &KnowledgeReport, changes: &[String]) -> String {
         lines.extend(report.notes.iter().cloned());
     }
     match &report.snapshot {
-        None => lines.push(format!("No knowledge snapshot in {}", report.folder)),
+        None => lines.push(format!(
+            "No knowledge snapshot in {}",
+            escape_invisible(&report.folder)
+        )),
         Some(snapshot) => {
-            lines.push(format!("Knowledge snapshot {}", snapshot.content_id));
+            let id = escape_invisible(&snapshot.content_id);
+            lines.push(format!("Knowledge snapshot {id}"));
             lines.push(format!("  In {}", escape_invisible(&report.folder)));
             describe(&mut lines, snapshot);
         }
@@ -626,7 +646,7 @@ fn text(report: &KnowledgeReport, changes: &[String]) -> String {
         ("The copy from before the last update", &report.before),
     ] {
         if let Some(copy) = copy {
-            lines.push(format!("{what}: {}", copy.content_id));
+            lines.push(format!("{what}: {}", escape_invisible(&copy.content_id)));
             describe(&mut lines, copy);
         }
     }

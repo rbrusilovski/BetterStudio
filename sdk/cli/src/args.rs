@@ -338,8 +338,10 @@ pub enum KnowledgeCommand {
     Back,
     /// [changes something] Take every engine data field (types, signatures, security and so on;
     /// decision 0016 row 3b) out of this computer's snapshot, and out of the one from before the
-    /// last update, and keep them out of later fetches. An update that waits is deleted.
-    /// Everything else still works.
+    /// last update, and keep them out of later fetches. An update that waits is deleted. When the
+    /// snapshot in use or `current.json`, the file that names the copies, is missing or damaged,
+    /// every copy is deleted, because each could still have engine data. (One whose name can still
+    /// be read may stay, without it.) Otherwise everything else still works.
     RemoveEngineData,
 }
 

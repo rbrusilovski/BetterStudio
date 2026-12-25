@@ -7,7 +7,7 @@
 use std::fs;
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::place::{Place, Spare};
+use crate::place::{Place, Spare, no_snapshot};
 use crate::sources::Sources;
 use crate::store::{Manifest, NOTICES, REVISION, Snapshot, Standing, unreadable};
 use crate::terms::refused_since;
@@ -63,9 +63,17 @@ pub fn throw_away(place: &Place) -> Result<bool> {
         Err(err) => return Err(err),
     };
     if !waits {
-        return Err(nothing(Spare::Waiting));
+        return Err(not_there(place, Spare::Waiting));
     }
     change.delete_spare(Spare::Waiting)
+}
+
+/// There is no such copy, or none at all.
+fn not_there(place: &Place, which: Spare) -> Error {
+    match place.current() {
+        Ok(None) => no_snapshot(),
+        _ => nothing(which),
+    }
 }
 
 /// There is no such copy.
@@ -105,14 +113,10 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
         )
     };
     let next = match place.open_spare(which) {
-        Ok(None) => return Err(nothing(which)),
+        Ok(None) => return Err(not_there(place, which)),
         Ok(Some(next)) => next,
         Err(err) if err.kind == ErrorKind::Damaged => {
-            return Err(refused(
-                "it is damaged, was changed since it was put aside, or is in a format that this \
-                 BetterStudio can't read"
-                    .into(),
-            ));
+            return Err(refused(err.why.unwrap_or(err.message)));
         }
         Err(err) => return Err(err),
     };

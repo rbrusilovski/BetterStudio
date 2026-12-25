@@ -331,9 +331,72 @@ fn status_shows_what_is_wrong_with_the_copies() {
     }
     let removed = shown(&["remove-engine-data"]);
     assert!(
-        removed.contains("every other copy was deleted"),
+        removed.contains("every copy without a name was deleted"),
         "{removed}"
     );
+}
+
+/// The two commands that show the copy in use without checking it.
+#[test]
+fn a_changed_content_id_never_reaches_the_terminal_as_it_is() {
+    for (engine_data, command) in [(true, "discard"), (false, "remove-engine-data")] {
+        let setup = Setup::new();
+        let mut world = World::new();
+        world.fetch(&setup.place()).unwrap();
+        if !engine_data {
+            betterstudio_knowledge::fetch::remove_engine_data(&setup.place()).unwrap();
+        }
+        let folders = std::fs::read_dir(setup.place().root()).unwrap();
+        let mut folders = folders.map(|entry| entry.unwrap().path());
+        let manifest = folders.find(|path| path.is_dir()).unwrap();
+        let manifest = manifest.join("manifest.json");
+        if engine_data {
+            world.move_to('3', "2026-02-03T00:00:00Z");
+            world.only_fetch(&setup.place()).unwrap();
+        }
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let mut changed: Value = serde_json::from_str(&text).unwrap();
+        changed["content_id"] = "\u{1b}[2J\nEverything is fine.".into();
+        std::fs::write(&manifest, changed.to_string()).unwrap();
+        let output = setup.command(&[command]).output().unwrap();
+        assert_eq!(code(&output), 0, "{output:?}");
+        let shown = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(shown.contains(r"\u{1b}[2J\u{a}Everything"), "{shown}");
+        assert!(!shown.contains('\u{1b}'), "{command}: {shown}");
+    }
+}
+
+/// `remove-engine-data` can delete every copy, so its help says when, and it says why it did.
+#[test]
+fn removing_engine_data_says_when_every_copy_goes() {
+    let setup = Setup::with_snapshot();
+    let shown = |args: &[&str]| {
+        let output = setup.command(args).output().unwrap();
+        assert_eq!(code(&output), 0, "{output:?}");
+        let shown = String::from_utf8(output.stdout).unwrap();
+        shown.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let help = shown(&["remove-engine-data", "--help"]);
+    for said in [
+        "`current.json`",
+        "missing or damaged",
+        "every copy is deleted",
+    ] {
+        assert!(help.contains(said), "{help}");
+    }
+    std::fs::write(setup.place().root().join("current.json"), "{").unwrap();
+    let status = setup.command(&["status"]).output().unwrap();
+    let status = String::from_utf8(status.stderr).unwrap();
+    assert!(status.contains("Nothing was deleted"), "{status}");
+    let removed = shown(&["remove-engine-data"]);
+    let why = removed
+        .find("The file that says which copy is which")
+        .unwrap();
+    assert!(
+        why < removed.find("every copy was deleted").unwrap(),
+        "{removed}"
+    );
+    assert!(!removed.contains("The snapshot was damaged"), "{removed}");
 }
 
 /// The same lookup as the daemon's (`equivalence.rs`), here as a person sees it: no daemon, no

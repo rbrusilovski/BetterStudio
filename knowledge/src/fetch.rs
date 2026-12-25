@@ -59,6 +59,38 @@ pub fn fetch(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Fetched> {
     let change = place.change()?;
+    let names = place.check_names();
+    let mut waiting_deleted = false;
+    build(
+        &change,
+        place,
+        sources,
+        download,
+        progress,
+        &mut waiting_deleted,
+    )
+    .map_err(|mut err| {
+        if waiting_deleted {
+            err.message += ". The update that waited is gone: it was deleted to make room";
+        }
+        if names.is_err() {
+            err.message += ". The file that says which copy is which is still missing or damaged. \
+                            No copy was deleted";
+        }
+        err
+    })
+}
+
+/// Everything of [`fetch`] that can fail. `waiting_deleted` is set once the update that waited is
+/// gone, whatever happens after that.
+fn build(
+    change: &Change<'_>,
+    place: &Place,
+    sources: &Sources,
+    download: &dyn Download,
+    progress: &mut dyn FnMut(&str),
+    waiting_deleted: &mut bool,
+) -> Result<Fetched> {
     let building = change.build()?;
     let archive = building.folder().join(DOWNLOAD);
 
@@ -84,7 +116,7 @@ pub fn fetch(
             })?;
         let fetched_at = rfc3339(SystemTime::now());
         let (terms, files) = read_archive(repo, &archive)?;
-        remove(&archive)?;
+        empty(&archive)?;
         check_terms(repo, &terms, "at the pinned commit")?;
         check_notices(repo, &files)?;
         let found = files_digest(files.iter().map(|(path, bytes)| (&**path, &**bytes)));
@@ -120,9 +152,13 @@ pub fn fetch(
             "no source says which Studio build it is for",
         )
     })?;
-    // It would be replaced anyway, and with it there would be four copies for a moment.
-    let waiting_deleted = change.has(Spare::Waiting).unwrap_or_default();
-    change.delete_spare(Spare::Waiting)?;
+    let one_waited = change.has(Spare::Waiting).unwrap_or_default();
+    // It would be replaced anyway, and with it there would be four copies for a moment. That is
+    // better than losing one, so when nobody can tell them apart all stay until the new one is there.
+    if place.check_names().is_ok() {
+        *waiting_deleted = one_waited;
+        change.delete_spare(Spare::Waiting)?;
+    }
     progress("building the snapshot");
     let content = Content {
         studio_build: &studio_build,
@@ -131,26 +167,18 @@ pub fn fetch(
         notices: &notices,
         engine_data: !place.engine_data_refused(),
     };
-    let finish = || {
-        let manifest = store::write(building.folder(), content)?;
-        limits::check(&Snapshot::open(building.folder())?, sources)?;
-        let now = becomes(place, &manifest)?;
-        let old_one_deleted = match now {
-            Now::InUse | Now::Same => change.put_in_use(building)?,
-            Now::Waits => change.put_aside(building, Spare::Waiting)?,
-        };
-        Ok(Fetched {
-            manifest,
-            now,
-            waiting_deleted,
-            old_one_deleted,
-        })
+    let manifest = store::write(building.folder(), content)?;
+    limits::check(&Snapshot::open(building.folder())?, sources)?;
+    let now = becomes(place, &manifest)?;
+    let old_one_deleted = match now {
+        Now::InUse | Now::Same => change.put_in_use(building)?,
+        Now::Waits => change.put_aside(building, Spare::Waiting)?,
     };
-    finish().map_err(|mut err: Error| {
-        if waiting_deleted {
-            err.message += ". The update that waited is gone: it was deleted to make room";
-        }
-        err
+    Ok(Fetched {
+        manifest,
+        now,
+        waiting_deleted: one_waited,
+        old_one_deleted,
     })
 }
 
@@ -201,7 +229,7 @@ fn check_todays_terms(repo: &Repository, download: &dyn Download, to: &Path) -> 
                 _ => err,
             })?;
         let bytes = fs::read(to).map_err(|err| Error::io("read a license", &err))?;
-        remove(to)?;
+        empty(to)?;
         files.insert(path.into(), bytes);
     }
     check_terms(repo, &files, "as it is today")
@@ -238,8 +266,12 @@ fn read_archive(repo: &Repository, archive: &Path) -> Result<(Files, Files)> {
     Ok((terms, all))
 }
 
-fn remove(path: &Path) -> Result<()> {
-    fs::remove_file(path).map_err(|err| Error::io("delete a download", &err))
+/// The file itself stays, as the mark of a folder that isn't finished. Empty, so that a download
+/// that brings nothing is never taken for the one before it.
+fn empty(path: &Path) -> Result<()> {
+    File::create(path)
+        .map(drop)
+        .map_err(|err| Error::io("delete a download", &err))
 }
 
 /// Credit B: the link, the copyright lines and the full license text.
@@ -292,11 +324,18 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
              probably because another program has it open. Close it and run this command again",
         ))
     };
+    let any_copy = change.any_copy()?;
     change.delete_spare(Spare::Waiting)?;
+    // One without a name could still have it. Deleted first, so that there are never four copies.
+    let all_gone = change.nothing_unused_left();
     let snapshot = match place.open() {
         Ok(snapshot) => snapshot,
-        Err(err) if err.kind == ErrorKind::NoSnapshot && !change.any_copy()? => {
-            return Ok(Removed::NoSnapshot);
+        Err(err) if err.kind == ErrorKind::NoSnapshot && !any_copy => {
+            return if all_gone {
+                Ok(Removed::NoSnapshot)
+            } else {
+                still_there()
+            };
         }
         // Without a name, none can be read, and each could still have it.
         Err(err) if matches!(err.kind, ErrorKind::NoSnapshot | ErrorKind::Damaged) => {

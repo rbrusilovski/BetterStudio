@@ -40,6 +40,8 @@ pub struct Error {
     pub kind: ErrorKind,
     /// What happened and what to do next.
     pub message: String,
+    /// What is wrong with a copy that can't be used, without what to do about it.
+    pub why: Option<String>,
 }
 
 /// This crate's results.
@@ -51,6 +53,7 @@ impl Error {
         Self {
             kind,
             message: message.into(),
+            why: None,
         }
     }
 

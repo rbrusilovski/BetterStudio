@@ -412,79 +412,115 @@ fn a_copy_that_was_altered_while_it_waited_is_never_used() {
         change(&mut manifest);
         fs::write(path, manifest.to_string()).unwrap();
     }
-    let cases: [(&str, Alter); 12] = [
-        ("a passed comparison that was none", |shop, of| {
-            manifest(shop, of, |of| of["passed_comparison"] = json!(true));
-        }),
-        ("another day of fetching", |shop, of| {
-            manifest(shop, of, |of| {
-                of["sources"][0]["fetched_at"] = json!("\u{1b}[2Jtoday");
-            });
-        }),
-        ("another revision", |shop, of| {
-            manifest(shop, of, |of| of["revision"] = json!(2));
-        }),
-        ("a field that means nothing", |shop, of| {
-            manifest(shop, of, |of| of["more"] = json!(1));
-        }),
-        ("one more space", |shop, of| {
-            let path = shop.folder(of).join("manifest.json");
-            let text = fs::read_to_string(&path).unwrap();
-            fs::write(path, text + " ").unwrap();
-        }),
-        ("notices with their hash", |shop, of| {
-            let folder = shop.folder(of);
-            let old = fs::read_to_string(folder.join("NOTICES.txt")).unwrap();
-            let new = format!("Copyright Somebody Else\n{old}");
-            fs::write(folder.join("NOTICES.txt"), &new).unwrap();
-            let path = folder.join("manifest.json");
-            let text = fs::read_to_string(&path).unwrap();
-            let (old, new) = (sha256_hex(old.as_bytes()), sha256_hex(new.as_bytes()));
-            assert!(text.contains(&old));
-            fs::write(path, text.replace(&old, &new)).unwrap();
-        }),
-        ("a changed byte", |shop, of| {
-            let path = shop.folder(of).join(DATABASE);
-            let mut bytes = fs::read(&path).unwrap();
-            let last = bytes.len() - 10;
-            bytes[last] ^= 1;
-            fs::write(path, bytes).unwrap();
-        }),
-        ("half a database", |shop, of| {
+    let cases: [(&str, &str, Alter); 12] = [
+        (
+            "a passed comparison that was none",
+            "its manifest.json was changed since it was put aside",
+            |shop, of| {
+                manifest(shop, of, |of| of["passed_comparison"] = json!(true));
+            },
+        ),
+        (
+            "another day of fetching",
+            "its manifest.json was changed since it was put aside",
+            |shop, of| {
+                manifest(shop, of, |of| {
+                    of["sources"][0]["fetched_at"] = json!("\u{1b}[2Jtoday");
+                });
+            },
+        ),
+        (
+            "another revision",
+            "its manifest.json was changed since it was put aside",
+            |shop, of| {
+                manifest(shop, of, |of| of["revision"] = json!(2));
+            },
+        ),
+        (
+            "a field that means nothing",
+            "its manifest.json was changed since it was put aside",
+            |shop, of| {
+                manifest(shop, of, |of| of["more"] = json!(1));
+            },
+        ),
+        (
+            "one more space",
+            "its manifest.json was changed since it was put aside",
+            |shop, of| {
+                let path = shop.folder(of).join("manifest.json");
+                let text = fs::read_to_string(&path).unwrap();
+                fs::write(path, text + " ").unwrap();
+            },
+        ),
+        (
+            "notices with their hash",
+            "its manifest.json was changed since it was put aside",
+            |shop, of| {
+                let folder = shop.folder(of);
+                let old = fs::read_to_string(folder.join("NOTICES.txt")).unwrap();
+                let new = format!("Copyright Somebody Else\n{old}");
+                fs::write(folder.join("NOTICES.txt"), &new).unwrap();
+                let path = folder.join("manifest.json");
+                let text = fs::read_to_string(&path).unwrap();
+                let (old, new) = (sha256_hex(old.as_bytes()), sha256_hex(new.as_bytes()));
+                assert!(text.contains(&old));
+                fs::write(path, text.replace(&old, &new)).unwrap();
+            },
+        ),
+        (
+            "a changed byte",
+            "knowledge.db isn't as it was saved",
+            |shop, of| {
+                let path = shop.folder(of).join(DATABASE);
+                let mut bytes = fs::read(&path).unwrap();
+                let last = bytes.len() - 10;
+                bytes[last] ^= 1;
+                fs::write(path, bytes).unwrap();
+            },
+        ),
+        ("half a database", "knowledge.db ", |shop, of| {
             let path = shop.folder(of).join(DATABASE);
             let bytes = fs::read(&path).unwrap();
             fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
         }),
-        ("no manifest", |shop, of| {
+        ("no manifest", "no manifest.json", |shop, of| {
             fs::remove_file(shop.folder(of).join("manifest.json")).unwrap();
         }),
-        ("other notices", |shop, of| {
-            fs::write(shop.folder(of).join("NOTICES.txt"), "Free for all.\n").unwrap();
-        }),
-        ("another format", |shop, of| {
+        (
+            "other notices",
+            "NOTICES.txt isn't as it was saved",
+            |shop, of| {
+                fs::write(shop.folder(of).join("NOTICES.txt"), "Free for all.\n").unwrap();
+            },
+        ),
+        ("another format", "it is in format 99", |shop, of| {
             fs::write(shop.folder(of).join("manifest.json"), r#"{"format": 99}"#).unwrap();
         }),
         // Somebody who knows how a copy is made can make its own files agree with each other.
-        ("a whole other copy in its place", |shop, of| {
-            let dir = tempfile::tempdir().unwrap();
-            let place = Place::at(dir.path().join("knowledge")).unwrap();
-            let mut other = World::new();
-            other.put(
-                "docs",
-                "content/en-us/day.md",
-                "# Day\n\nDelete the spindle.\n",
-            );
-            other.move_to('3', "2026-02-03T00:00:00Z");
-            other.fetch(&place).unwrap();
-            place.open_checked().unwrap();
-            let to = shop.folder(of);
-            for file in fs::read_dir(&folders(&place)[0]).unwrap() {
-                let file = file.unwrap();
-                fs::copy(file.path(), to.join(file.file_name())).unwrap();
-            }
-        }),
+        (
+            "a whole other copy in its place",
+            "its manifest.json was changed since it was put aside",
+            |shop, of| {
+                let dir = tempfile::tempdir().unwrap();
+                let place = Place::at(dir.path().join("knowledge")).unwrap();
+                let mut other = World::new();
+                other.put(
+                    "docs",
+                    "content/en-us/day.md",
+                    "# Day\n\nDelete the spindle.\n",
+                );
+                other.move_to('3', "2026-02-03T00:00:00Z");
+                other.fetch(&place).unwrap();
+                place.open_checked().unwrap();
+                let to = shop.folder(of);
+                for file in fs::read_dir(&folders(&place)[0]).unwrap() {
+                    let file = file.unwrap();
+                    fs::copy(file.path(), to.join(file.file_name())).unwrap();
+                }
+            },
+        ),
     ];
-    for (what, alter) in cases {
+    for (what, why, alter) in cases {
         for which in [Spare::Waiting, Spare::Before] {
             let mut shop = Shop::new();
             let mut altered = shop.in_use();
@@ -503,10 +539,13 @@ fn a_copy_that_was_altered_while_it_waited_is_never_used() {
             };
             let err = use_it(&shop.place, &shop.world.sources).unwrap_err();
             assert_eq!(err.kind, ErrorKind::Refused, "{what}: {err}");
+            // The real reason, and no other.
+            let said = err.message.split(": ").nth(1).unwrap();
             assert!(
-                err.message.contains("damaged, was changed"),
+                said.starts_with(why.split(": ").next().unwrap()),
                 "{what}: {err}"
             );
+            assert!(!err.message.contains("this computer's"), "{what}: {err}");
             assert!(
                 err.message.contains("The copy in use wasn't changed"),
                 "{err}"
@@ -766,6 +805,202 @@ fn without_their_names_no_copy_is_deleted() {
     assert_eq!(folders(&shop.place).len(), 0);
 }
 
+/// One wrong character in `current.json` can leave a name that reads well and is no copy's. Then no
+/// copy is deleted either, whatever is tried, until a fetch has put a new one in place.
+#[test]
+fn a_name_with_one_wrong_character_costs_nobody_a_copy() {
+    /// Changes the first digit of the first id after `name`.
+    fn other_digit(text: &str, name: &str) -> String {
+        let from = text.find(name).unwrap();
+        let id = "\"snapshot\":\"";
+        let at = from + text[from..].find(id).unwrap() + id.len();
+        let digit = if text[at..].starts_with('0') {
+            "1"
+        } else {
+            "0"
+        };
+        format!("{}{digit}{}", &text[..at], &text[at + 1..])
+    }
+    type Spoil = fn(&str) -> String;
+    let cases: [(&str, Spoil); 6] = [
+        ("the id in use", |text| other_digit(text, "{")),
+        ("the id of the earlier copy", |text| {
+            other_digit(text, "before")
+        }),
+        ("the id of the one that waits", |text| {
+            other_digit(text, "waiting")
+        }),
+        ("the word before", |text| text.replace("before", "befare")),
+        ("the word waiting", |text| text.replace("waiting", "waitin")),
+        ("a word in a copy's entry", |text| {
+            text.replacen("manifest_sha256", "manifest_sha255", 1)
+        }),
+    ];
+    for (what, spoil) in cases {
+        let mut shop = Shop::new();
+        shop.update('3');
+        shop.use_it();
+        shop.update('4');
+        let all = folders(&shop.place);
+        let file = shop.place.root().join("current.json");
+        let text = fs::read_to_string(&file).unwrap();
+        let spoiled = spoil(&text);
+        assert_ne!(spoiled, text, "{what}");
+        fs::write(&file, &spoiled).unwrap();
+        for _ in 0..2 {
+            for err in [
+                use_update(&shop.place, &shop.world.sources).unwrap_err(),
+                go_back(&shop.place, &shop.world.sources).unwrap_err(),
+                throw_away(&shop.place).unwrap_err(),
+            ] {
+                assert_eq!(err.kind, ErrorKind::Damaged, "{what}: {err}");
+                assert!(err.message.contains("Nothing was deleted"), "{what}: {err}");
+            }
+            // A fetch that brings nothing, and one that fails after building its copy.
+            shop.world.offline = true;
+            let offline = shop.world.only_fetch(&shop.place).unwrap_err();
+            shop.world.offline = false;
+            let mut crowded = World::new();
+            crowd(&mut crowded);
+            let too_much = crowded.only_fetch(&shop.place).unwrap_err();
+            assert!(too_much.message.contains("far too often"), "{too_much}");
+            for err in [offline, too_much] {
+                assert!(err.message.contains("No copy was deleted"), "{what}: {err}");
+                assert!(!err.message.contains("is gone"), "{what}: {err}");
+            }
+            assert_eq!(fs::read_to_string(&file).unwrap(), spoiled, "{what}");
+            assert_eq!(folders(&shop.place).len(), 3, "{what}");
+        }
+        fs::write(&file, &text).unwrap();
+        assert_eq!(folders(&shop.place), all, "{what}");
+        shop.answers();
+        shop.back();
+
+        // With the name still wrong, a fetch that finishes and a removal both clear up.
+        for remove in [false, true] {
+            let mut shop = Shop::new();
+            shop.update('3');
+            shop.use_it();
+            shop.update('4');
+            let file = shop.place.root().join("current.json");
+            let text = fs::read_to_string(&file).unwrap();
+            fs::write(&file, spoil(&text)).unwrap();
+            if remove {
+                remove_engine_data(&shop.place).unwrap();
+                for folder in folders(&shop.place) {
+                    let manifest = fs::read_to_string(folder.join("manifest.json")).unwrap();
+                    assert!(manifest.contains("\"engine_data\":false"), "{what}");
+                }
+            } else {
+                shop.world.only_fetch(&shop.place).unwrap();
+                shop.place.check_names().unwrap();
+                shop.in_use();
+                assert!(folders(&shop.place).len() <= 3, "{what}");
+            }
+        }
+    }
+}
+
+/// Puts more into the docs than a copy may hold, which shows only once the copy is built.
+fn crowd(world: &mut World) {
+    let many: String = (0..30)
+        .map(|_| "  - name: Crowd.new\n    summary: ''\n    tags: []\n")
+        .collect();
+    let many = format!("name: Crowd\ntype: class\ninherits: []\nconstructors:\n{many}");
+    world.put("docs", &format!("{ENGINE}/classes/Crowd.yaml"), &many);
+    world.move_to('5', "2026-02-05T00:00:00Z");
+}
+
+/// What a fetch leaves that was stopped after it wrote its whole copy, and before that got its name.
+fn stop_a_fetch_at_the_end(place: &Place) {
+    let made = Shop::new();
+    let from = made.folder(&made.in_use());
+    let change = place.change().unwrap();
+    let building = change.build().unwrap();
+    for file in fs::read_dir(from).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), building.folder().join(file.file_name())).unwrap();
+    }
+    // A program that is stopped deletes nothing any more.
+    std::mem::forget(building);
+}
+
+/// A first fetch that was stopped is no damage: there is just no copy yet. And however often one is
+/// stopped, what it left is gone with the next command.
+#[test]
+fn a_fetch_that_was_stopped_leaves_no_copy_that_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place::at(dir.path().join("knowledge")).unwrap();
+    let sources = World::new().sources;
+    for _ in 0..4 {
+        stop_a_fetch_at_the_end(&place);
+        assert_eq!(folders(&place).len(), 1);
+        place.check_names().unwrap();
+        assert_eq!(place.open().unwrap_err().kind, ErrorKind::NoSnapshot);
+    }
+    for command in [
+        |place: &Place, _: &Sources| throw_away(place).map(|_| ()),
+        |place: &Place, sources: &Sources| use_update(place, sources).map(|_| ()),
+        |place: &Place, sources: &Sources| go_back(place, sources).map(|_| ()),
+    ] {
+        stop_a_fetch_at_the_end(&place);
+        let err = command(&place, &sources).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NoSnapshot, "{err}");
+        assert_eq!(folders(&place).len(), 0);
+    }
+    stop_a_fetch_at_the_end(&place);
+    assert_eq!(remove_engine_data(&place).unwrap(), Removed::NoSnapshot);
+    assert_eq!(folders(&place).len(), 0);
+    stop_a_fetch_at_the_end(&place);
+    World::new().only_fetch(&place).unwrap();
+    assert_eq!(folders(&place).len(), 1);
+
+    // Nor do they pile up beside copies that nobody can tell apart, which all stay.
+    let mut shop = Shop::new();
+    shop.update('3');
+    shop.use_it();
+    shop.update('4');
+    fs::write(shop.place.root().join("current.json"), "{").unwrap();
+    for _ in 0..3 {
+        stop_a_fetch_at_the_end(&shop.place);
+        assert_eq!(folders(&shop.place).len(), 4);
+    }
+    throw_away(&shop.place).unwrap_err();
+    assert_eq!(folders(&shop.place).len(), 3);
+}
+
+/// The mark of a folder that isn't finished is there from the first moment, and gone once the copy
+/// has its name. Stopped in between, the copy is finished all the same.
+#[test]
+fn a_copy_is_marked_as_unfinished_until_it_has_its_name() {
+    let mut shop = Shop::new();
+    shop.update('3');
+    let world = World::new();
+    let named = folders(&shop.place);
+    let mut steps = 0;
+    let mut look = |_: &str| {
+        steps += 1;
+        let new: Vec<PathBuf> = folders(&shop.place)
+            .into_iter()
+            .filter(|folder| !named.contains(folder))
+            .collect();
+        assert_eq!(new.len(), 1);
+        assert!(new[0].join("download").exists());
+    };
+    betterstudio_knowledge::fetch::fetch(&shop.place, &world.sources, &world, &mut look).unwrap();
+    assert!(steps > 2);
+    let marked = |shop: &Shop| {
+        let folders = folders(&shop.place).into_iter();
+        folders.filter(|of| of.join("download").exists()).count()
+    };
+    assert_eq!(marked(&shop), 0);
+
+    let in_use = shop.in_use();
+    fs::write(shop.folder(&in_use).join("download"), "").unwrap();
+    shop.update('4');
+    assert_eq!((marked(&shop), shop.in_use()), (0, in_use));
+}
+
 /// Going back gives up the copy in use only for a newer one that can be used.
 #[test]
 fn a_waiting_copy_that_cannot_be_used_costs_nobody_the_one_in_use() {
@@ -794,13 +1029,7 @@ fn a_fetch_says_that_the_update_that_waited_is_gone() {
     assert!(!again.waiting_deleted);
 
     shop.update('4');
-    let many: String = (0..30)
-        .map(|_| "  - name: Crowd.new\n    summary: ''\n    tags: []\n")
-        .collect();
-    let many = format!("name: Crowd\ntype: class\ninherits: []\nconstructors:\n{many}");
-    let crowd = format!("{ENGINE}/classes/Crowd.yaml");
-    shop.world.put("docs", &crowd, &many);
-    shop.world.move_to('5', "2026-02-05T00:00:00Z");
+    crowd(&mut shop.world);
     let err = shop.world.only_fetch(&shop.place).unwrap_err();
     assert!(err.message.contains("far too often"), "{err}");
     assert!(err.message.contains("update that waited is gone"), "{err}");
