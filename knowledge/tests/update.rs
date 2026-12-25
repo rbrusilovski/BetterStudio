@@ -1253,7 +1253,10 @@ fn engine_data_goes_from_every_copy_and_going_back_cannot_return_it() {
     let change = cut_off.place.change().unwrap();
     change.refuse_engine_data(true).unwrap();
     drop(change);
-    assert_eq!(world.only_fetch(&cut_off.place).unwrap().now, Now::Same);
+    assert_eq!(
+        world.only_fetch(&cut_off.place).unwrap().now,
+        Now::OtherEngineData
+    );
     assert!(!cut_off.in_use().engine_data && !traces(&cut_off).is_empty());
     assert!(matches!(
         remove_engine_data(&cut_off.place).unwrap(),
@@ -1284,7 +1287,10 @@ fn engine_data_goes_from_every_copy_and_going_back_cannot_return_it() {
     assert_eq!(traces(&shop), [""; 0]);
     shop.use_it();
     allow_engine_data(&shop.place).unwrap();
-    assert_eq!(shop.world.only_fetch(&shop.place).unwrap().now, Now::Same);
+    assert_eq!(
+        shop.world.only_fetch(&shop.place).unwrap().now,
+        Now::OtherEngineData
+    );
     assert!(shop.in_use().engine_data);
 }
 

@@ -590,8 +590,16 @@ fn damaged_until_now(place: &Place) -> Option<String> {
 
 fn fetched(out: Output, place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
     let mut notes: Vec<String> = lost.into_iter().collect();
-    if done.now == Now::Same {
-        notes.push("No answer changes: it is from the same commits as the one before.".into());
+    match done.now {
+        Now::Same => {
+            notes.push("No answer changes: it is from the same commits as the one before.".into())
+        }
+        Now::OtherEngineData => notes.push(
+            "It is from the same commits as the one before, so it is in use already. Only what \
+             rests on engine data changes in the answers."
+                .into(),
+        ),
+        Now::InUse | Now::Waits => {}
     }
     if done.waiting_deleted {
         notes.push("The update that waited before was deleted.".into());
