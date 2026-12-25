@@ -7,27 +7,34 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use betterstudio_knowledge::compare::{ChangedName, Changes, compare};
 use betterstudio_knowledge::download::Curl;
 use betterstudio_knowledge::error::{Error, ErrorKind};
-use betterstudio_knowledge::fetch::{self, Removed};
+use betterstudio_knowledge::fetch::{self, Fetched, Now, Removed};
 use betterstudio_knowledge::leaks::{Contents, Index};
-use betterstudio_knowledge::place::Place;
+use betterstudio_knowledge::place::{Place, Spare};
+use betterstudio_knowledge::search::Findings;
 use betterstudio_knowledge::sources::Sources;
-use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest, Standing};
+use betterstudio_knowledge::store::{
+    MISSING_WITHOUT_ENGINE_DATA, Manifest, Snapshot, SnapshotSource, Standing,
+};
+use betterstudio_knowledge::update::{self, Left};
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::reports::{
-    KnowledgeCommand, KnowledgeLeak, KnowledgeLeaksReport, KnowledgeReport, KnowledgeSnapshot,
-    KnowledgeSource,
+    KnowledgeChanges, KnowledgeCommand, KnowledgeDisagreement, KnowledgeLeak, KnowledgeLeaksReport,
+    KnowledgeList, KnowledgeReport, KnowledgeSnapshot, KnowledgeSource,
 };
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 
-use crate::args::{FetchArgs, LeaksArgs};
+use crate::args::{ChangesArgs, FetchArgs, LeaksArgs};
 use crate::output::Output;
+use crate::search::wrapped;
 
 /// A knowledge problem as this CLI reports it.
 fn front(err: &Error) -> FrontDoorError {
-    let message = err.message.clone();
+    // It can name a file or a repository of a copy that somebody changed.
+    let message = escape_invisible(&err.message);
     match err.kind {
         ErrorKind::Place => FrontDoorError::invalid(message),
         // A person has to look before anything more is fetched.
@@ -39,6 +46,8 @@ fn front(err: &Error) -> FrontDoorError {
         },
         ErrorKind::NoSnapshot
         | ErrorKind::Damaged
+        | ErrorKind::NoOther
+        | ErrorKind::Refused
         | ErrorKind::Busy
         | ErrorKind::Download
         | ErrorKind::Missing
@@ -54,39 +63,324 @@ fn finish<T>(out: Output, done: Result<T, FrontDoorError>, show: impl FnOnce(T) 
     }
 }
 
+/// What a command shows.
+struct Shown {
+    place: Place,
+    in_use: Option<Manifest>,
+    waiting: Option<Manifest>,
+    before: Option<Manifest>,
+    changes: Option<KnowledgeChanges>,
+    /// `changes` as a person reads it.
+    changes_text: Vec<String>,
+    notes: Vec<String>,
+}
+
+impl Shown {
+    fn new(place: Place, in_use: Option<Manifest>, notes: Vec<String>) -> Self {
+        Self {
+            place,
+            in_use,
+            waiting: None,
+            before: None,
+            changes: None,
+            changes_text: Vec::new(),
+            notes,
+        }
+    }
+}
+
+type Known<T> = betterstudio_knowledge::error::Result<T>;
+
 /// `knowledge status`.
 pub fn status(out: Output) -> u8 {
     let look = || {
         let place = Place::of_this_user()?;
-        let snapshot = place.open_checked()?;
-        let mut notes = vec!["Checked: nothing in it is damaged.".to_string()];
+        let snapshot = place.open_checked().or_else(|err| {
+            // Why it can't be opened, when the names are the reason.
+            place.check_names()?;
+            Err(err)
+        })?;
+        let mut notes = vec!["Checked: nothing in the one in use is damaged.".to_string()];
         let manifest = snapshot.manifest().clone();
+        let mut others = Vec::new();
+        let waiting = spare(&place, Spare::Waiting, &mut others)?;
+        let before = spare(&place, Spare::Before, &mut others)?;
         match manifest.standing() {
             Standing::Expected => {}
-            Standing::OutOfDate => notes.push(
-                "It is out of date: this BetterStudio pins other commits or reads them in another \
-                 way. Run `betterstudio knowledge fetch` in a terminal."
-                    .into(),
-            ),
+            Standing::OutOfDate => {
+                let mut note = "The one in use is out of date: this BetterStudio pins other \
+                                commits or reads them in another way."
+                    .to_string();
+                if waiting.is_none() {
+                    note += " Run `betterstudio knowledge fetch` in a terminal.";
+                }
+                notes.push(note);
+            }
             Standing::Wrong => notes.push(
-                "It isn't what its commits give, so nothing can be looked up in it. Run \
+                "The one in use isn't what its commits give, so nothing can be looked up in it. Run \
                  `betterstudio knowledge fetch` in a terminal."
                     .into(),
             ),
         }
+        if let Err(err) = place.check_names() {
+            notes.push(err.message);
+        }
+        if manifest.engine_data && place.engine_data_refused() {
+            notes.push(
+                "It still has engine data, because removing that was cut off. Run `betterstudio \
+                 knowledge remove-engine-data` again."
+                    .into(),
+            );
+        }
+        notes.extend(not_accepted(&snapshot)?);
         if !manifest.engine_data {
             notes.extend(added_by_a_person(&place)?);
         }
-        Ok((place, Some(manifest), notes))
+        notes.extend(others);
+        let mut shown = Shown::new(place, Some(manifest), notes);
+        (shown.waiting, shown.before) = (waiting, before);
+        Ok(shown)
     };
-    finish(out, look().map_err(|err| front(&err)), |found| {
-        show(out, KnowledgeCommand::Status, found)
+    finish(out, look().map_err(|err| front(&err)), |shown| {
+        show(out, KnowledgeCommand::Status, shown)
     })
+}
+
+/// What to say when decision 0016 doesn't take the copy in use any more.
+fn not_accepted(in_use: &Snapshot) -> Known<Option<String>> {
+    let why = update::no_longer_accepted(&Sources::pinned(), in_use)?;
+    Ok(why.map(|why| {
+        format!(
+            "BetterStudio doesn't accept the copy in use any more, though it still answers: {why}. \
+             Use a newer one: `betterstudio knowledge fetch`, then `betterstudio knowledge use`."
+        )
+    }))
+}
+
+/// A copy that isn't in use, if there is one, and in `notes` what to do with it or why nothing can
+/// be done.
+fn spare(place: &Place, which: Spare, notes: &mut Vec<String>) -> Known<Option<Manifest>> {
+    let copy = match place.open_spare(which) {
+        Ok(None) => return Ok(None),
+        Ok(Some(copy)) => copy,
+        Err(err) if err.kind == ErrorKind::Damaged => {
+            let why = escape_invisible(&err.why.unwrap_or(err.message));
+            notes.push(match which {
+                Spare::Waiting => format!(
+                    "The update that waits can't be used: {why}. `betterstudio knowledge fetch` \
+                     gets a new one."
+                ),
+                Spare::Before => {
+                    format!("Nobody can go back to the copy from before the last update: {why}.")
+                }
+            });
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    notes.push(what_to_do(place, which, &copy)?);
+    Ok(Some(copy.manifest().clone()))
+}
+
+fn what_to_do(place: &Place, which: Spare, copy: &Snapshot) -> Known<String> {
+    let why = update::unusable(place, &Sources::pinned(), copy)?;
+    Ok(match (which, why) {
+        (Spare::Waiting, None) => WAITS.into(),
+        (Spare::Waiting, Some(why)) => format!(
+            "The update that waits can't be used: {why}. `betterstudio knowledge discard` deletes \
+             it, and `betterstudio knowledge fetch` gets another."
+        ),
+        (Spare::Before, None) => {
+            "`betterstudio knowledge back` returns to the copy from before the last update.".into()
+        }
+        (Spare::Before, Some(why)) => {
+            format!("Nobody can go back to the copy from before the last update: {why}.")
+        }
+    })
+}
+
+const WAITS: &str = "\
+An update waits, and no answer comes from it yet.
+  betterstudio knowledge changes --all  shows every name and page it changes
+  betterstudio knowledge use            uses it
+  betterstudio knowledge discard        deletes it";
+const STILL_OPEN: &str = "A copy that isn't kept any more is still open in another program. The \
+     next of these commands that changes something deletes it.";
+
+/// `knowledge changes`.
+pub fn changes(out: Output, args: &ChangesArgs) -> u8 {
+    let look = || {
+        let place = Place::of_this_user()?;
+        let mut shown = Shown::new(place, None, Vec::new());
+        shown.compare(args.all)?;
+        Ok(shown)
+    };
+    finish(out, look().map_err(|err| front(&err)), |shown| {
+        show(out, KnowledgeCommand::Changes, shown)
+    })
+}
+
+impl Shown {
+    /// Adds what the update that waits would change, and what to do with it.
+    fn compare(&mut self, all: bool) -> Known<()> {
+        self.place.check_names()?;
+        let in_use = self.place.open_checked()?;
+        let waiting = self.place.open_spare(Spare::Waiting).map_err(|err| {
+            if err.kind == ErrorKind::Damaged {
+                let why = err.why.unwrap_or(err.message);
+                return Error::new(
+                    ErrorKind::Damaged,
+                    format!(
+                        "the update that waits can't be compared or used: {why}. `betterstudio \
+                         knowledge fetch` gets a new one"
+                    ),
+                );
+            }
+            err
+        })?;
+        let Some(waiting) = waiting else {
+            return Err(update::nothing(Spare::Waiting));
+        };
+        let changes = compare(&in_use, &waiting, &Findings::ours())?;
+        self.changes_text = changes_text(&changes, all);
+        self.in_use = Some(changes.from.clone());
+        self.waiting = Some(changes.to.clone());
+        self.changes = Some(changes_report(changes, all));
+        self.notes.extend(not_accepted(&in_use)?);
+        let what = what_to_do(&self.place, Spare::Waiting, &waiting)?;
+        self.notes.push(what);
+        Ok(())
+    }
+}
+
+fn changes_report(changes: Changes, all: bool) -> KnowledgeChanges {
+    let list = |names: Vec<String>| KnowledgeList {
+        count: names.len(),
+        all: if all { names } else { Vec::new() },
+    };
+    KnowledgeChanges {
+        names_added: list(changes.names_added),
+        names_gone: list(changes.names_gone),
+        newly_deprecated: list(changes.newly_deprecated),
+        names_changed: list(changes.names_changed.iter().map(changed_name).collect()),
+        pages_added: list(changes.pages_added),
+        pages_gone: list(changes.pages_gone),
+        pages_changed: list(changes.pages_changed),
+        disagreements: changes
+            .disagreements
+            .into_iter()
+            .map(|of| KnowledgeDisagreement {
+                about: of.about,
+                pages: of.pages,
+                in_its_part: of.in_its_part,
+                findings: of.findings,
+            })
+            .collect(),
+        engine_data_not_compared: changes.engine_data_differs,
+    }
+}
+
+fn changed_name(changed: &ChangedName) -> String {
+    format!("{} [{}]", changed.name, changed.what.join(", "))
+}
+
+/// The counts first. Everything that is other people's text stands behind `|`, as in a search.
+fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
+    let (from, to) = (&changes.from, &changes.to);
+    let mut lines = vec!["What the update that waits changes:".to_string()];
+    let docs = |of: &Manifest| of.sources.first().map(|docs| docs.commit_date.clone());
+    if docs(to) < docs(from) {
+        lines.push("  It is OLDER than the copy in use.".into());
+    }
+    let at = |source: &SnapshotSource| {
+        let short: String = source.commit.chars().take(12).collect();
+        let day = source.commit_date.split('T').next().unwrap_or_default();
+        format!("{short} ({day})")
+    };
+    let of = |manifest: &Manifest, name: &str| {
+        let source = manifest.sources.iter().find(|of| of.repository == name);
+        source.map(at)
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for source in from.sources.iter().chain(&to.sources) {
+        if !names.contains(&source.repository.as_str()) {
+            names.push(&source.repository);
+        }
+    }
+    for name in names {
+        lines.push(match (of(from, name), of(to, name)) {
+            (Some(old), Some(new)) if old == new => format!("  {name}: the same, {old}"),
+            (Some(old), Some(new)) => format!("  {name}: from {old} to {new}"),
+            (Some(old), None) => format!("  {name}: gone, was at {old}"),
+            (None, new) => format!("  {name}: new, at {}", new.unwrap_or_default()),
+        });
+    }
+    let (old, new) = (&from.studio_build, &to.studio_build);
+    lines.push(if old == new {
+        format!("  Studio build of the reference: the same, {new}")
+    } else {
+        format!("  Studio build of the reference: from {old} to {new}")
+    });
+    lines.push(format!(
+        "  Names: {} added, {} gone, {} newly deprecated, {} otherwise changed",
+        changes.names_added.len(),
+        changes.names_gone.len(),
+        changes.newly_deprecated.len(),
+        changes.names_changed.len()
+    ));
+    if changes.engine_data_differs {
+        lines.push("  Only one of the two has the engine data, so it wasn't compared.".into());
+        lines.push("  A name counts as deprecated only when its text says so.".into());
+    }
+    lines.push(format!(
+        "  Pages: {} added, {} gone, {} changed",
+        changes.pages_added.len(),
+        changes.pages_gone.len(),
+        changes.pages_changed.len()
+    ));
+    lines.push(format!(
+        "  Listed disagreements that somebody has to read again: {}",
+        changes.disagreements.len()
+    ));
+    let quoted = |text: &str| format!("  | {}", escape_invisible(text));
+    for listed in &changes.disagreements {
+        let part = if listed.in_its_part {
+            ""
+        } else {
+            " (only the rest of its page changed)"
+        };
+        lines.push(format!("    {}{part}", listed.about));
+        let findings = listed.findings.iter();
+        lines.extend(findings.map(|about| format!("      Our finding: {about}")));
+        let pages = listed.pages.iter();
+        lines.extend(pages.map(|page| format!("      Page: {}", escape_invisible(page))));
+    }
+    // Pull request 3 of 2G puts the result of its check here.
+    lines.push("  Whether it makes answers worse: nothing has checked that.".into());
+    if all {
+        let changed: Vec<String> = changes.names_changed.iter().map(changed_name).collect();
+        for (what, names) in [
+            ("Names added", &changes.names_added),
+            ("Names gone", &changes.names_gone),
+            ("Names newly deprecated", &changes.newly_deprecated),
+            ("Names otherwise changed, and in what", &changed),
+            ("Pages added", &changes.pages_added),
+            ("Pages gone", &changes.pages_gone),
+            ("Pages changed", &changes.pages_changed),
+        ] {
+            if !names.is_empty() {
+                lines.push(format!("{what} ({}):", names.len()));
+                lines.extend(names.iter().map(|name| quoted(name)));
+            }
+        }
+    }
+    // Each is one line, so what a changed manifest says can't begin another.
+    lines.iter().map(|line| escape_invisible(line)).collect()
 }
 
 /// Files that BetterStudio doesn't delete, because a person put them beside a snapshot. One can
 /// be a copy of it, with the engine data in it.
-fn added_by_a_person(place: &Place) -> betterstudio_knowledge::error::Result<Option<String>> {
+fn added_by_a_person(place: &Place) -> Known<Option<String>> {
     let files = place.added_by_a_person()?;
     if files.is_empty() {
         return Ok(None);
@@ -96,7 +390,11 @@ fn added_by_a_person(place: &Place) -> betterstudio_knowledge::error::Result<Opt
          it can still have the engine data in it, so delete it yourself:"
             .to_string(),
     ];
-    lines.extend(files.iter().map(|file| format!("  {}", file.display())));
+    lines.extend(
+        files
+            .iter()
+            .map(|file| format!("  {}", escape_invisible(&file.display().to_string()))),
+    );
     Ok(Some(lines.join("\n")))
 }
 
@@ -107,28 +405,128 @@ pub fn fetch(out: Output, args: &FetchArgs) -> u8 {
         if args.with_engine_data {
             fetch::allow_engine_data(&place)?;
         }
+        let lost = names_are_lost(&place);
         let done = fetch::fetch(&place, &Sources::pinned(), &Curl, &mut |step| {
             out.note(step)
         })?;
-        let mut notes = Vec::new();
-        if !done.old_one_deleted {
-            notes.push(
-                "The snapshot this one replaced is still open in another program. The next fetch \
-                 deletes it."
-                    .to_string(),
-            );
-        }
-        if !done.manifest.engine_data {
-            notes.push(
-                "Engine data was left out, because it was removed on this computer. \
-                 `betterstudio knowledge fetch --with-engine-data` brings it back."
-                    .into(),
-            );
-        }
-        Ok((place, Some(done.manifest), notes))
+        fetched(place, done, lost)
     };
-    finish(out, run().map_err(|err| front(&err)), |found| {
-        show(out, KnowledgeCommand::Fetch, found)
+    finish(out, run().map_err(|err| front(&err)), |shown| {
+        show(out, KnowledgeCommand::Fetch, shown)
+    })
+}
+
+/// What to say when a command deletes copies that nobody can tell apart.
+fn names_are_lost(place: &Place) -> Option<String> {
+    let lost = place.check_names().is_err();
+    lost.then(|| {
+        "The file that says which copy is which was missing or damaged, so every copy without a \
+         name was deleted."
+            .into()
+    })
+}
+
+fn fetched(place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
+    let mut notes: Vec<String> = lost.into_iter().collect();
+    if done.now == Now::Same {
+        notes.push("No answer changes: it is from the same commits as the one before.".into());
+    }
+    if done.waiting_deleted {
+        notes.push("The update that waited before was deleted.".into());
+    }
+    if !done.old_one_deleted {
+        notes.push(STILL_OPEN.into());
+    }
+    if !done.manifest.engine_data {
+        notes.push(
+            "Engine data was left out, because it was removed on this computer. `betterstudio \
+             knowledge fetch --with-engine-data` brings it back."
+                .into(),
+        );
+    }
+    let mut shown = Shown::new(place, Some(done.manifest), notes);
+    if done.now == Now::Waits {
+        shown.compare(false)?;
+    }
+    Ok(shown)
+}
+
+/// `knowledge use`.
+pub fn use_update(out: Output) -> u8 {
+    let run = || {
+        let place = Place::of_this_user()?;
+        let done = update::use_update(&place, &Sources::pinned())?;
+        let mut notes = vec!["The update is in use now.".to_string()];
+        notes.push(match (done.left, &done.no_way_back) {
+            (Left::WasDamaged, _) => {
+                "The copy that was in use until now was damaged, so it was deleted.".into()
+            }
+            (_, None) => {
+                "The copy from before is kept: `betterstudio knowledge back` returns to it.".into()
+            }
+            (_, Some(why)) => format!("Nobody can go back to the copy from before: {why}."),
+        });
+        if !done.old_one_deleted {
+            notes.push(STILL_OPEN.into());
+        }
+        Ok(Shown::new(place, Some(done.now), notes))
+    };
+    finish(out, run().map_err(|err| front(&err)), |shown| {
+        show(out, KnowledgeCommand::Use, shown)
+    })
+}
+
+/// `knowledge back`.
+pub fn back(out: Output) -> u8 {
+    let run = || {
+        let place = Place::of_this_user()?;
+        let done = update::go_back(&place, &Sources::pinned())?;
+        let mut notes = vec!["The copy from before the last update is in use again.".to_string()];
+        notes.push(
+            match done.left {
+                Left::Waits | Left::IsBefore => {
+                    "The one you went back from waits: `betterstudio knowledge use` returns to it, \
+                     and `betterstudio knowledge discard` deletes it."
+                }
+                Left::WaitsInstead => {
+                    "The one you went back from waits: `betterstudio knowledge use` returns to it. \
+                     An update that waited before couldn't be used, so it was deleted."
+                }
+                Left::Deleted => {
+                    "The one you went back from was deleted, because a newer update waits."
+                }
+                Left::WasDamaged => "The one you went back from was damaged, so it was deleted.",
+            }
+            .into(),
+        );
+        if !done.old_one_deleted {
+            notes.push(STILL_OPEN.into());
+        }
+        Ok(Shown::new(place, Some(done.now), notes))
+    };
+    finish(out, run().map_err(|err| front(&err)), |shown| {
+        show(out, KnowledgeCommand::Back, shown)
+    })
+}
+
+/// `knowledge discard`.
+pub fn discard(out: Output) -> u8 {
+    let run = || {
+        let place = Place::of_this_user()?;
+        let gone = update::throw_away(&place)?;
+        let mut notes = vec!["The update that waited is deleted. The copy in use stays.".into()];
+        if !gone {
+            notes.push(STILL_OPEN.to_string());
+        }
+        // Throwing one away works beside a damaged copy too.
+        let in_use = place
+            .open()
+            .ok()
+            .map(|snapshot| snapshot.manifest().clone());
+        Ok(Shown::new(place, in_use, notes))
+    };
+    finish(out, run().map_err(|err| front(&err)), |shown| {
+        show(out, KnowledgeCommand::Discard, shown)
     })
 }
 
@@ -136,45 +534,57 @@ pub fn fetch(out: Output, args: &FetchArgs) -> u8 {
 pub fn remove_engine_data(out: Output) -> u8 {
     let run = || {
         let place = Place::of_this_user()?;
-        let (manifest, note) = match fetch::remove_engine_data(&place)? {
+        let lost = names_are_lost(&place);
+        let removed = fetch::remove_engine_data(&place)?;
+        let (manifest, note) = match removed {
             Removed::NoSnapshot => (
                 None,
                 "There was no snapshot, so there was nothing to remove.",
             ),
+            Removed::DamagedDeleted if lost.is_some() => (
+                None,
+                "The file that says which copy is which was missing or damaged, and each copy \
+                 could still have engine data, so every copy was deleted. Run `betterstudio \
+                 knowledge fetch` in a terminal for a new one.",
+            ),
             Removed::DamagedDeleted => (
                 None,
-                "The snapshot was damaged, so all of it was deleted. Run `betterstudio knowledge \
+                "The snapshot was damaged, so every copy was deleted. Run `betterstudio knowledge \
                  fetch` in a terminal for a new one.",
             ),
             Removed::AlreadyGone(manifest) => (Some(manifest), "It had already been removed."),
-            Removed::Done(manifest) => {
-                (Some(manifest), "Removed all engine data from the snapshot.")
-            }
+            Removed::Done(manifest) => (
+                Some(manifest),
+                "Removed all engine data, also from the copy from before the last update if there \
+                 is one. An update that waited was deleted.",
+            ),
         };
         let mut notes = vec![note.to_string(), "Later fetches leave it out too.".into()];
+        if manifest.is_some() {
+            notes.extend(lost);
+        }
         notes.extend(added_by_a_person(&place)?);
-        Ok((place, manifest, notes))
+        Ok(Shown::new(place, manifest, notes))
     };
-    finish(out, run().map_err(|err| front(&err)), |found| {
-        show(out, KnowledgeCommand::RemoveEngineData, found)
+    finish(out, run().map_err(|err| front(&err)), |shown| {
+        show(out, KnowledgeCommand::RemoveEngineData, shown)
     })
 }
 
-fn show(
-    out: Output,
-    command: KnowledgeCommand,
-    (place, manifest, notes): (Place, Option<Manifest>, Vec<String>),
-) -> u8 {
+fn show(out: Output, command: KnowledgeCommand, shown: Shown) -> u8 {
     let report = KnowledgeReport {
         command,
-        folder: place.root().display().to_string(),
-        snapshot: manifest.map(snapshot_report),
-        notes,
+        folder: shown.place.root().display().to_string(),
+        snapshot: shown.in_use.map(snapshot_report),
+        waiting: shown.waiting.map(snapshot_report),
+        before: shown.before.map(snapshot_report),
+        changes: shown.changes,
+        notes: shown.notes,
     };
     if out.json {
         out.json(&report);
     } else {
-        out.human(&text(&report));
+        out.human(&text(&report, &shown.changes_text));
     }
     exit::SUCCESS
 }
@@ -205,35 +615,63 @@ fn snapshot_report(manifest: Manifest) -> KnowledgeSnapshot {
     }
 }
 
-fn text(report: &KnowledgeReport) -> String {
+fn text(report: &KnowledgeReport, changes: &[String]) -> String {
+    // The names and paths in it are other people's.
+    if !changes.is_empty() {
+        let changes = changes.join("\n") + "\n";
+        return wrapped(&changes) + &report.notes.join("\n");
+    }
     let mut lines = Vec::new();
+    let did_something = matches!(
+        report.command,
+        KnowledgeCommand::Use | KnowledgeCommand::Back | KnowledgeCommand::Discard
+    );
+    if did_something {
+        lines.extend(report.notes.iter().cloned());
+    }
     match &report.snapshot {
-        None => lines.push(format!("No knowledge snapshot in {}", report.folder)),
+        None => lines.push(format!(
+            "No knowledge snapshot in {}",
+            escape_invisible(&report.folder)
+        )),
         Some(snapshot) => {
-            lines.push(format!("Knowledge snapshot {}", snapshot.content_id));
-            lines.push(format!("  In {}", report.folder));
-            lines.push(format!(
-                "  Engine reference for Studio {}: {} names",
-                snapshot.studio_build, snapshot.symbols
-            ));
-            for source in &snapshot.sources {
-                lines.push(format!(
-                    "  {} at {} ({}), {} files, fetched {}",
-                    source.repository,
-                    source.commit,
-                    source.commit_date,
-                    source.records,
-                    source.fetched_at
-                ));
-            }
-            if !snapshot.engine_data {
-                lines.push("  Engine data was removed. Missing:".into());
-                lines.extend(snapshot.missing.iter().map(|what| format!("    - {what}")));
-            }
+            let id = escape_invisible(&snapshot.content_id);
+            lines.push(format!("Knowledge snapshot {id}"));
+            lines.push(format!("  In {}", escape_invisible(&report.folder)));
+            describe(&mut lines, snapshot);
         }
     }
-    lines.extend(report.notes.iter().cloned());
+    for (what, copy) in [
+        ("The update that waits", &report.waiting),
+        ("The copy from before the last update", &report.before),
+    ] {
+        if let Some(copy) = copy {
+            lines.push(format!("{what}: {}", escape_invisible(&copy.content_id)));
+            describe(&mut lines, copy);
+        }
+    }
+    if !did_something {
+        lines.extend(report.notes.iter().cloned());
+    }
     lines.join("\n")
+}
+
+/// Another program can have changed the manifest that this is from.
+fn describe(lines: &mut Vec<String>, snapshot: &KnowledgeSnapshot) {
+    lines.push(escape_invisible(&format!(
+        "  Engine reference for Studio {}: {} names",
+        snapshot.studio_build, snapshot.symbols
+    )));
+    for source in &snapshot.sources {
+        lines.push(escape_invisible(&format!(
+            "  {} at {} ({}), {} files, fetched {}",
+            source.repository, source.commit, source.commit_date, source.records, source.fetched_at
+        )));
+    }
+    if !snapshot.engine_data {
+        lines.push("  Engine data was removed. Missing:".into());
+        lines.extend(snapshot.missing.iter().map(|what| format!("    - {what}")));
+    }
 }
 
 /// `knowledge leaks`.

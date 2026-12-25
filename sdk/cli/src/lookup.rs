@@ -30,6 +30,7 @@ pub fn run(out: Output, args: LookupArgs) -> u8 {
         names: args.names,
         read: args.read.map(Into::into),
         from: args.from,
+        snapshot: args.snapshot,
     };
     answer(
         out,
@@ -180,9 +181,10 @@ fn show(text: &mut String, answer: &Answer) {
         let read = serde_json::to_value(more.read).unwrap_or_default();
         let _ = writeln!(
             text,
-            "  There is more: --read {} --from {} (of {})",
+            "  There is more: --read {} --from {} --snapshot {} (of {})",
             read.as_str().unwrap_or_default(),
             more.from,
+            escape_invisible(&more.snapshot),
             more.of
         );
     }

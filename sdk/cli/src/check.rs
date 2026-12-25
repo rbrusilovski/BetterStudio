@@ -11,7 +11,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 use betterstudio_knowledge::check::{self, Checked, Failed, Finding, KnownKind, More, Verdict};
-use betterstudio_knowledge::lookup::{MOST_TOKENS, Refused};
+use betterstudio_knowledge::lookup::{MOST_TOKENS, Refused, short_id};
 use betterstudio_knowledge::place::Place;
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
@@ -32,7 +32,8 @@ pub fn run(out: Output, args: &CheckArgs) -> u8 {
     let script = place.and_then(|place| Ok((place, check::read(&args.file)?)));
     let checked = script.map_err(Failed::Refused).and_then(|(place, script)| {
         let kind = KnownKind::of_file(args.kind.map(Into::into), &args.file);
-        check::check_apart(&place, &script, kind, from, &stopped_by_ctrl_c())
+        let snapshot = args.snapshot.as_deref();
+        check::check_apart(&place, &script, kind, from, snapshot, &stopped_by_ctrl_c())
     });
     show_or_fail(out, checked.map_err(why), |found| {
         fitting(found.clone(), from)
@@ -52,7 +53,8 @@ fn fitting(mut checked: Checked, from: usize) -> String {
         let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let of = checked.more.map_or(number(from + shown), |more| more.of);
         let from = number(from + shown - 1);
-        checked.more = Some(More { from, of });
+        let snapshot = short_id(&checked.snapshot.content_id);
+        checked.more = Some(More { from, of, snapshot });
     }
 }
 
@@ -134,8 +136,10 @@ fn text(checked: &Checked) -> String {
     if let Some(more) = &checked.more {
         let _ = writeln!(
             text,
-            "There is more: --from {} (of {})\n",
-            more.from, more.of
+            "There is more: --from {} --snapshot {} (of {})\n",
+            more.from,
+            escape_invisible(&more.snapshot),
+            more.of
         );
     }
     text.push_str("Not checked:\n");
@@ -194,6 +198,31 @@ mod tests {
     use betterstudio_knowledge::check::Reason;
 
     use super::*;
+
+    /// The text can cost more than the JSON that was measured. What is left out must be readable
+    /// from where the text ends, and only from the same copy.
+    #[test]
+    fn what_the_text_leaves_out_says_where_to_go_on() {
+        let finding = json!({
+            "verdict": "mistake", "reason": "made_up", "line": 1, "column": 2,
+            "written": "Made.Up", "says": "made up words ".repeat(60),
+        });
+        let checked = serde_json::from_value(json!({
+            "snapshot": {
+                "studio_build": "0.1.2.3", "content_id": "0123456789abcdef".repeat(4),
+                "commit_date": "2026-01-01T00:00:00Z", "fetched_at": "2026-01-02T00:00:00Z",
+                "up_to_date": true, "checked": true,
+            },
+            "says": "It says.", "judged": 60, "not_judged": 0, "findings": vec![finding; 60],
+            "not_checked": [], "sources": [],
+        }));
+        let text = fitting(checked.unwrap(), 7);
+        assert!(tokens::count(&text) <= MOST_TOKENS);
+        let shown = text.matches("1:2 mistake").count();
+        assert!((1..60).contains(&shown), "{shown}");
+        let more = format!("--from {} --snapshot 0123456789ab (of 67)", 7 + shown);
+        assert!(text.contains(&more), "{text}");
+    }
 
     /// A script, or a crafted snapshot, could hold characters that turn a terminal's text around.
     #[test]

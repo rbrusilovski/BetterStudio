@@ -52,7 +52,7 @@ pub(crate) fn check(snapshot: &Snapshot, sources: &Sources) -> Result<()> {
         let name = name.map_or(source, |of| of.name.as_str());
         Err(Error::new(
             ErrorKind::Unreadable,
-            format!("stopped: {name} has {what}. Nothing was changed on this computer"),
+            format!("stopped: {name} has {what}. The copy in use, if any, wasn't changed"),
         ))
     };
     let names = Names::read(snapshot)?;

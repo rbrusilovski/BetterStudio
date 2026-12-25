@@ -1,9 +1,15 @@
 //! Where the snapshot lives: one folder per computer user, outside every project and repository,
 //! and how one snapshot replaces another without a lookup ever finding half of one.
 //!
-//! `current.json` names the snapshot in use. A new one is built in a folder of its own and only
-//! then named there, in one step. Whatever isn't named there is left over and is deleted by the
-//! next fetch.
+//! `current.json` names the snapshot in use, and up to two more: the one that was in use before it,
+//! and one that a person has fetched and not used yet. A new one is built in a folder of its own and
+//! only then named there. Every change of what is what is one rename of that file, so it can't be
+//! seen half done. Whatever isn't named there is left over and is deleted by the next change.
+//!
+//! An older BetterStudio reads and writes only the name of the one in use, and its fetch deletes
+//! the other two. So a name whose folder is gone is no damage: that copy just isn't there any more.
+//! Only when a whole copy without a name could be the one it means can the name be wrong: see
+//! [`Place::check_names`].
 //!
 //! The folder can be set by hand, so it may hold other things. [`OURS`] marks one BetterStudio
 //! made. Any other folder with something in it is refused before anything in it changes, and only
@@ -15,10 +21,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::store::{DATABASE, FETCH_AGAIN, MANIFEST, NOTICES, Snapshot};
+use crate::store::{DATABASE, FETCH_AGAIN, MANIFEST, NOTICES, Snapshot, damaged, file_sha256};
 
 /// Overrides the folder. It must be an absolute path.
 pub const FOLDER_ENV: &str = "BETTERSTUDIO_KNOWLEDGE_DIR";
@@ -31,10 +38,16 @@ const OURS_TEXT: &str = "BetterStudio keeps its copy of outside sources in this 
 const IGNORE: &str = ".gitignore";
 /// What a snapshot's folder is called, before its id.
 const SNAPSHOT: &str = "snapshot-";
-/// The file a fetch downloads to, in the folder it builds in.
+/// The file a fetch downloads to, in the folder it builds in. It stays there, empty, until the next
+/// `current.json` is written in the same folder: see [`UNFINISHED`].
 pub(crate) const DOWNLOAD: &str = "download";
 const CURRENT: &str = "current.json";
 const LOCK: &str = "fetch.lock";
+/// A folder with one of these in it never had a name, so nobody loses it. The rename that gives a
+/// copy its name takes `current.json` out of the copy's folder, so there is no moment at which a
+/// copy has both a name and such a file, or neither. An older BetterStudio knows them too, so it can
+/// delete such a folder.
+const UNFINISHED: [&str; 2] = [DOWNLOAD, CURRENT];
 /// Present while row 3b must stay out, so that a later fetch doesn't bring it back.
 const NO_ENGINE_DATA: &str = "no-engine-data";
 /// Everything that can be in a snapshot's folder.
@@ -42,10 +55,73 @@ const SNAPSHOT_FILES: [&str; 5] = [DATABASE, NOTICES, MANIFEST, CURRENT, DOWNLOA
 /// What macOS and Windows put in a folder by themselves.
 const CLUTTER: [&str; 3] = [".DS_Store", "desktop.ini", "Thumbs.db"];
 
-/// `current.json`.
+/// `current.json`. An older BetterStudio knows only `snapshot`, reads past the rest and leaves it
+/// out when it writes. The rest can't make the one in use unreadable, whatever it holds.
 #[derive(Serialize, Deserialize)]
 struct Current {
     snapshot: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    before: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    waiting: Value,
+    /// Anything else is a name that somebody or something spoiled.
+    #[serde(flatten)]
+    unknown: serde_json::Map<String, Value>,
+}
+
+/// A copy that isn't in use, and the hash of its manifest when it was put aside. The manifest holds
+/// the hashes of the other files, so nothing in the copy can change unseen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Kept {
+    snapshot: String,
+    manifest_sha256: String,
+}
+
+impl Kept {
+    fn id(&self) -> Option<Uuid> {
+        self.snapshot.parse().ok()
+    }
+}
+
+/// The two copies that aren't in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spare {
+    /// The one that was in use before.
+    Before,
+    /// The one that was fetched and not used yet, or that somebody went back from.
+    Waiting,
+}
+
+/// What each copy on this computer is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Copies {
+    in_use: Option<Uuid>,
+    before: Option<Kept>,
+    waiting: Option<Kept>,
+    /// Something stands where another copy should be named, and nobody can tell which one.
+    unclear: bool,
+}
+
+impl Copies {
+    fn spare(&self, which: Spare) -> Option<&Kept> {
+        match which {
+            Spare::Before => self.before.as_ref(),
+            Spare::Waiting => self.waiting.as_ref(),
+        }
+    }
+
+    fn ids(&self) -> impl Iterator<Item = Uuid> {
+        let spares = [&self.before, &self.waiting].into_iter().flatten();
+        self.in_use.into_iter().chain(spares.filter_map(Kept::id))
+    }
+}
+
+/// Nothing was fetched yet.
+pub(crate) fn no_snapshot() -> Error {
+    Error::new(
+        ErrorKind::NoSnapshot,
+        format!("this computer has no knowledge snapshot yet. {FETCH_AGAIN}"),
+    )
 }
 
 /// The snapshot folder.
@@ -144,10 +220,7 @@ impl Place {
         let mut last = None;
         for _ in 0..5 {
             let Some(id) = self.current()? else {
-                return Err(Error::new(
-                    ErrorKind::NoSnapshot,
-                    format!("this computer has no knowledge snapshot yet. {FETCH_AGAIN}"),
-                ));
+                return Err(no_snapshot());
             };
             match open(&self.snapshot(id)) {
                 Ok(opened) => return Ok(opened),
@@ -156,6 +229,42 @@ impl Place {
             }
         }
         Err(last.expect("the loop ran"))
+    }
+
+    /// Opens a copy that isn't in use and checks that it is still what it was when it was put aside.
+    /// `None` when there is none.
+    pub fn open_spare(&self, which: Spare) -> Result<Option<Snapshot>> {
+        let mut last = None;
+        for _ in 0..5 {
+            let copies = self.copies()?;
+            let Some(kept) = copies.spare(which) else {
+                return Ok(None);
+            };
+            match self.open_kept(kept) {
+                Ok(opened) => return Ok(opened),
+                // Another command changed what is what just now.
+                Err(err) if self.copies()? != copies => last = Some(err),
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last.expect("the loop ran"))
+    }
+
+    fn open_kept(&self, kept: &Kept) -> Result<Option<Snapshot>> {
+        let Some(folder) = kept.id().map(|id| self.snapshot(id)) else {
+            return Ok(None);
+        };
+        if !folder.exists() {
+            return Ok(None);
+        }
+        let snapshot = Snapshot::open(&folder)?;
+        snapshot.verify()?;
+        if snapshot.manifest_sha256() != kept.manifest_sha256 {
+            return Err(damaged(format!(
+                "its {MANIFEST} was changed since it was put aside"
+            )));
+        }
+        Ok(Some(snapshot))
     }
 
     fn snapshot(&self, id: Uuid) -> PathBuf {
@@ -223,23 +332,113 @@ impl Place {
         Ok(added)
     }
 
-    fn current(&self) -> Result<Option<Uuid>> {
+    /// Which copy is in use, if any.
+    pub(crate) fn current(&self) -> Result<Option<Uuid>> {
+        Ok(self.copies()?.in_use)
+    }
+
+    /// What `current.json` says. Nothing in use when there is no such file.
+    pub(crate) fn copies(&self) -> Result<Copies> {
         let text = match fs::read(self.root.join(CURRENT)) {
             Ok(text) => text,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Copies::default()),
             Err(err) => return Err(Error::io(format!("read {CURRENT}"), &err)),
         };
         // Only an id is ever joined to the folder, so the file can't point anywhere else.
-        let id = serde_json::from_slice::<Current>(&text)
-            .ok()
-            .and_then(|current| current.snapshot.parse::<Uuid>().ok());
-        match id {
-            Some(id) => Ok(Some(id)),
-            None => Err(Error::new(
+        let read = serde_json::from_slice::<Current>(&text).ok();
+        let named = read.and_then(|read| Some((read.snapshot.parse::<Uuid>().ok()?, read)));
+        let Some((in_use, read)) = named else {
+            return Err(Error::new(
                 ErrorKind::Damaged,
                 format!("the knowledge folder's {CURRENT} is damaged. {FETCH_AGAIN}"),
-            )),
+            ));
+        };
+        let mut unclear = !read.unknown.is_empty();
+        let mut kept = |value: Value| {
+            let named = !value.is_null();
+            let kept = serde_json::from_value::<Kept>(value).ok();
+            let kept = kept.filter(|kept| kept.id().is_some());
+            unclear |= named && kept.is_none();
+            kept
+        };
+        let (before, waiting) = (kept(read.before), kept(read.waiting));
+        Ok(Copies {
+            in_use: Some(in_use),
+            before,
+            waiting,
+            unclear,
+        })
+    }
+
+    /// Refuses when nobody can tell which copy is which: `current.json` can't be read, or it names a
+    /// copy that isn't there while a whole one without a name could be it. Then nothing may be
+    /// deleted, except by a fetch, which puts a new copy in place first, and by a removal of the
+    /// engine data.
+    pub fn check_names(&self) -> Result<()> {
+        if self.names_are_clear()? {
+            return Ok(());
         }
+        Err(Error::new(
+            ErrorKind::Damaged,
+            format!(
+                "the knowledge folder's {CURRENT} is missing or damaged, so nobody can tell which \
+                 copy is which. Nothing was deleted. {FETCH_AGAIN}: it gets a new copy, and deletes \
+                 those that have no name any more"
+            ),
+        ))
+    }
+
+    fn names_are_clear(&self) -> Result<bool> {
+        let read = || match self.copies() {
+            Err(err) if err.kind == ErrorKind::Damaged => Ok(None),
+            copies => copies.map(Some),
+        };
+        let mut copies = read()?;
+        for _ in 0..5 {
+            let Some(named) = &copies else {
+                return Ok(false);
+            };
+            let is_lost = |id| !self.snapshot(id).exists();
+            let in_use_is_lost = named.in_use.is_none_or(is_lost);
+            let lost: Vec<&Kept> = [&named.before, &named.waiting]
+                .into_iter()
+                .flatten()
+                .filter(|kept| kept.id().is_some_and(is_lost))
+                .collect();
+            // A fetch by an older BetterStudio deletes the other two and changes their names only
+            // when it is done. What it leaves when it is stopped is neither of them.
+            let may_be_lost = |id: Uuid| {
+                let manifest = file_sha256(&self.snapshot(id).join(MANIFEST));
+                in_use_is_lost
+                    || manifest.is_ok_and(|of| lost.iter().any(|kept| kept.manifest_sha256 == of))
+            };
+            let mut nameless = self.whole_copies()?;
+            nameless.retain(|id| !named.ids().any(|named| named == *id));
+            let clear = !named.unclear && !nameless.into_iter().any(may_be_lost);
+            // Another command may have changed what is what since the names were read.
+            let now = read()?;
+            if clear || now == copies {
+                return Ok(clear);
+            }
+            copies = now;
+        }
+        Ok(false)
+    }
+
+    /// The snapshots that were built to the end and may have had a name.
+    fn whole_copies(&self) -> Result<Vec<Uuid>> {
+        let entries = match fs::read_dir(&self.root) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.map_err(|err| Error::io("look in the knowledge folder", &err))?,
+        };
+        let ids = entries
+            .flatten()
+            .filter_map(|entry| snapshot_id(&entry.file_name().to_string_lossy()));
+        let whole = |id: &Uuid| {
+            let has = |name| self.snapshot(*id).join(name).exists();
+            has(MANIFEST) && has(DATABASE) && !UNFINISHED.into_iter().any(has)
+        };
+        Ok(ids.filter(whole).collect())
     }
 
     /// Takes the one turn to change the folder, making it first if needed. Held until dropped,
@@ -275,8 +474,7 @@ impl Place {
             }
         }
         let change = Change { place: self, lock };
-        // Left over from a fetch that was cut off. One still open on Windows waits for next time.
-        let _ = change.delete_unused();
+        change.clear_up();
         Ok(change)
     }
 }
@@ -317,30 +515,183 @@ impl Drop for Building {
 }
 
 impl Change<'_> {
-    /// A new, empty folder to build a snapshot in.
+    /// Clears up after a command that was cut off. A copy still open on Windows waits for next time.
+    fn clear_up(&self) {
+        let named: Vec<Uuid> = match self.place.copies() {
+            Ok(copies) => copies.ids().collect(),
+            Err(_) => Vec::new(),
+        };
+        // A copy with a name is finished, whatever put such a file there.
+        for (id, name) in named
+            .iter()
+            .flat_map(|id| UNFINISHED.map(|name| (id, name)))
+        {
+            let _ = fs::remove_file(self.place.snapshot(*id).join(name));
+        }
+        if self.place.check_names().is_ok() {
+            let _ = self.delete_unused();
+            return;
+        }
+        // Whatever the names say, nobody loses a copy that never had one.
+        for entry in fs::read_dir(&self.place.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let id = snapshot_id(&entry.file_name().to_string_lossy());
+            let unnamed = id.is_some_and(|id| !named.contains(&id));
+            let unfinished = |name| entry.path().join(name).exists();
+            if unnamed && UNFINISHED.into_iter().any(unfinished) {
+                let _ = delete_snapshot(&entry.path());
+            }
+        }
+    }
+
+    /// A new folder to build a snapshot in, marked as unfinished until the copy gets its name.
     pub fn build(&self) -> Result<Building> {
         let id = Uuid::new_v4();
         let folder = self.place.snapshot(id);
-        fs::create_dir(&folder).map_err(|err| Error::io("make a folder to build in", &err))?;
-        Ok(Building { id, folder })
+        let failed = |err: io::Error| Error::io("make a folder to build in", &err);
+        fs::create_dir(&folder).map_err(failed)?;
+        let building = Building { id, folder };
+        File::create(building.folder.join(DOWNLOAD)).map_err(failed)?;
+        Ok(building)
     }
 
-    /// Makes `built` the snapshot in use, then deletes the one before it. Returns whether nothing
-    /// of it is left on disk.
+    /// Makes `built` the snapshot in use, in place of the one that is, which is deleted. So is one
+    /// that waits. The one from before stays. Returns whether nothing of what was replaced is left
+    /// on disk.
     pub fn put_in_use(&self, built: Building) -> Result<bool> {
-        let current = Current {
-            snapshot: built.id.to_string(),
+        let was = match self.place.copies() {
+            Err(err) if err.kind == ErrorKind::Damaged => Copies::default(),
+            was => was?,
         };
-        let text = serde_json::to_string(&current).expect("an id always serializes");
-        let new = built.folder.join(CURRENT);
-        crate::store::write_new(&new, text.as_bytes())?;
-        replace(&new, &self.place.root.join(CURRENT))
-            .map_err(|err| Error::io("switch to the new snapshot", &err))?;
+        let to = Copies {
+            in_use: Some(built.id),
+            before: was.before,
+            ..Copies::default()
+        };
+        self.switch(&to, &built)?;
         std::mem::forget(built);
         Ok(self.delete_unused())
     }
 
-    /// Stops using the snapshot and deletes it. Returns whether nothing of it is left on disk.
+    /// Keeps `built` beside the snapshot in use, as the one `which` says, in place of what was
+    /// there. Returns whether nothing of what was replaced is left on disk.
+    pub fn put_aside(&self, built: Building, which: Spare) -> Result<bool> {
+        let kept = Some(Kept {
+            snapshot: built.id.to_string(),
+            manifest_sha256: file_sha256(&built.folder.join(MANIFEST))?,
+        });
+        let mut to = self.place.copies()?;
+        match which {
+            Spare::Before => to.before = kept,
+            Spare::Waiting => to.waiting = kept,
+        }
+        self.switch(&to, &built)?;
+        std::mem::forget(built);
+        Ok(self.delete_unused())
+    }
+
+    /// Whether there is a copy that isn't in use and that `which` says.
+    pub fn has(&self, which: Spare) -> Result<bool> {
+        let copies = self.place.copies()?;
+        let id = copies.spare(which).and_then(Kept::id);
+        Ok(id.is_some_and(|id| self.place.snapshot(id).exists()))
+    }
+
+    /// Uses the copy that `which` says. The one in use so far takes the other's place: it is the
+    /// one before after an update, and waits after going back, unless `newer_waits`. It is deleted
+    /// instead when it is damaged, which `in_use` being `None` says. Otherwise that is the hash of
+    /// its manifest.
+    pub fn use_spare(
+        &self,
+        which: Spare,
+        in_use: Option<String>,
+        newer_waits: bool,
+    ) -> Result<bool> {
+        let was = self.place.copies()?;
+        let left = in_use.zip(was.in_use).map(|(manifest_sha256, id)| Kept {
+            snapshot: id.to_string(),
+            manifest_sha256,
+        });
+        let (before, waiting) = match which {
+            Spare::Waiting => (left.or(was.before.clone()), None),
+            Spare::Before if newer_waits => (None, was.waiting.clone()),
+            Spare::Before => (None, left),
+        };
+        let to = Copies {
+            in_use: was.spare(which).and_then(Kept::id),
+            before,
+            waiting,
+            unclear: false,
+        };
+        self.switch(&to, &self.build()?)?;
+        Ok(self.delete_unused())
+    }
+
+    /// Deletes a copy that isn't in use, if there is one. Its files go first: on a full disk that
+    /// makes the room that saying so takes. Returns whether nothing of it is left on disk.
+    pub fn delete_spare(&self, which: Spare) -> Result<bool> {
+        let mut to = match self.place.copies() {
+            // Then no copy has a name any more. What the caller puts in place clears up.
+            Err(err) if err.kind == ErrorKind::Damaged => return Ok(true),
+            copies => copies?,
+        };
+        let gone = match which {
+            Spare::Before => to.before.take(),
+            Spare::Waiting => to.waiting.take(),
+        };
+        let Some(gone) = gone else {
+            return Ok(true);
+        };
+        let deleted = match gone.id() {
+            Some(id) if !to.ids().any(|kept| kept == id) => {
+                delete_snapshot(&self.place.snapshot(id)).is_ok()
+            }
+            _ => true,
+        };
+        self.switch(&to, &self.build()?)?;
+        Ok(deleted)
+    }
+
+    /// Writes `current.json` in one step: whoever reads it finds what was there or `to`. The new
+    /// one is made in the folder of `from`: the copy that gets its name with this, or a folder just
+    /// for this when none does. Not beside `current.json`, because an older BetterStudio refuses a
+    /// folder with a file in it that it doesn't know, and not in a copy that has a name already:
+    /// stopped here, that one would look [`UNFINISHED`].
+    fn switch(&self, to: &Copies, from: &Building) -> Result<()> {
+        let id = to.in_use.expect("a copy is in use whenever this is called");
+        // A name that leads nowhere isn't written again. Beside a copy that couldn't be deleted it
+        // would look like that one's.
+        let is_there = |kept: &&Kept| {
+            let folder = kept.id().map(|id| self.place.snapshot(id));
+            folder.is_some_and(|folder| folder.try_exists().unwrap_or(true))
+        };
+        let value = |kept: &Option<Kept>| serde_json::json!(kept.as_ref().filter(is_there));
+        let current = Current {
+            snapshot: id.to_string(),
+            before: value(&to.before),
+            waiting: value(&to.waiting),
+            unknown: serde_json::Map::new(),
+        };
+        let text = serde_json::to_string(&current).expect("ids always serialize");
+        let folder = &from.folder;
+        let new = folder.join(CURRENT);
+        crate::store::write_new(&new, text.as_bytes())?;
+        // From here on `current.json` marks the folder as unfinished.
+        fs::remove_file(folder.join(DOWNLOAD))
+            .map_err(|err| Error::io("finish the new copy", &err))?;
+        // What is named must be on disk before its name is, also when the power goes.
+        flush_folder(folder);
+        flush_folder(&self.place.root);
+        replace(&new, &self.place.root.join(CURRENT))
+            .map_err(|err| Error::io("switch between the copies", &err))?;
+        flush_folder(&self.place.root);
+        Ok(())
+    }
+
+    /// Stops using every copy and deletes them. Returns whether nothing of them is left on disk.
     pub fn delete_all(&self) -> Result<bool> {
         match fs::remove_file(self.place.root.join(CURRENT)) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
@@ -367,22 +718,32 @@ impl Change<'_> {
         done.map_err(|err| Error::io("save the choice about engine data", &err))
     }
 
-    /// Whether the only snapshot on disk is the one in use.
+    /// Whether there is a snapshot that was written to the end, named or not.
+    pub fn any_copy(&self) -> Result<bool> {
+        Ok(!self.place.whole_copies()?.is_empty())
+    }
+
+    /// Whether every snapshot on disk is one that `current.json` names.
     pub fn nothing_unused_left(&self) -> bool {
         self.delete_unused()
     }
 
-    /// Deletes every snapshot folder that isn't in use. Only folders named like one are touched.
+    /// Deletes every snapshot folder that `current.json` doesn't name, all of them when it can't be
+    /// read: see [`Place::check_names`]. Only folders named like one are touched.
     fn delete_unused(&self) -> bool {
-        // With a damaged current.json nothing can be read anyway, so every folder is unused.
-        let current = self.place.current().unwrap_or(None);
+        let kept: Vec<Uuid> = match self.place.copies() {
+            Ok(copies) => copies.ids().collect(),
+            // Then nothing can be read anyway, so every folder is unused.
+            Err(err) if err.kind == ErrorKind::Damaged => Vec::new(),
+            Err(_) => return false,
+        };
         let Ok(entries) = fs::read_dir(&self.place.root) else {
             return false;
         };
         let mut all_gone = true;
         for entry in entries.flatten() {
             let id = snapshot_id(&entry.file_name().to_string_lossy());
-            if id.is_some() && id != current {
+            if id.is_some_and(|id| !kept.contains(&id)) {
                 all_gone &= delete_snapshot(&entry.path()).is_ok();
             }
         }
@@ -452,6 +813,14 @@ fn delete_snapshot(folder: &Path) -> io::Result<()> {
     }
     let _ = fs::remove_dir(folder);
     Ok(())
+}
+
+/// Waits until the names in `folder` are on disk. Windows has no such thing for a folder, and a
+/// system that refuses is no reason to stop.
+fn flush_folder(folder: &Path) {
+    if cfg!(unix) {
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
 }
 
 /// Renames over a file. On Windows a reader can hold the old one for a moment.

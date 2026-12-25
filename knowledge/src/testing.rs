@@ -14,9 +14,10 @@ use tar::EntryType;
 
 use crate::download::Download;
 use crate::error::{Error, ErrorKind, Result};
-use crate::fetch::{Fetched, fetch};
+use crate::fetch::{Fetched, Now, fetch};
 use crate::place::Place;
 use crate::sources::{Sources, files_digest};
+use crate::update::use_update;
 
 /// A made-up reference file that has the awkward cases: a member with parameters, two with one
 /// name, a property that looks open but isn't, and deprecation in either place.
@@ -319,9 +320,27 @@ impl World {
         }
     }
 
-    /// Fetches into `place`.
+    /// Fetches into `place`, and uses it at once if it waits.
     pub fn fetch(&self, place: &Place) -> Result<Fetched> {
+        let mut fetched = self.only_fetch(place)?;
+        if fetched.now == Now::Waits {
+            let switched = use_update(place, &self.sources)?;
+            fetched.old_one_deleted &= switched.old_one_deleted;
+            fetched.now = Now::InUse;
+        }
+        Ok(fetched)
+    }
+
+    /// Fetches into `place`, as the command does.
+    pub fn only_fetch(&self, place: &Place) -> Result<Fetched> {
         fetch(place, &self.sources, self, &mut |_| {})
+    }
+
+    /// Moves the made-up docs to another commit, named by one digit, of another day.
+    pub fn move_to(&mut self, commit: char, date: &str) {
+        self.sources.repositories[0].commit = commit.to_string().repeat(40);
+        self.sources.repositories[0].commit_date = date.into();
+        self.publish();
     }
 }
 

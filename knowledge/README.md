@@ -8,13 +8,17 @@ This crate builds and reads the copy, called the snapshot, looks exact API names
 
 ## Commands
 
-A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `check` too, as `knowledge.lookup` and so on. No daemon operation or MCP tool starts a download.
+A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `check` too, as `knowledge.lookup` and so on. No daemon operation or MCP tool starts a download or changes which copy is in use.
 
 | Command | What it does |
 |---|---|
-| `betterstudio knowledge fetch` | Checks the licenses, downloads the pinned commits (about 10 MB) and builds the snapshot (about 35 MB) |
-| `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, and any damage |
-| `betterstudio knowledge remove-engine-data` | Takes out all of row 3b and keeps later fetches from bringing it back |
+| `betterstudio knowledge fetch` | Checks the licenses, downloads the pinned commits (about 10 MB) and builds the snapshot (about 35 MB). The first one is in use at once. A later one waits |
+| `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, any damage, and the copies that aren't in use |
+| `betterstudio knowledge changes` | Counts what the update that waits changes. `--all` names every API name and page |
+| `betterstudio knowledge use` | Answers come from the update from now on. The copy from before is kept |
+| `betterstudio knowledge discard` | Deletes the update that waits |
+| `betterstudio knowledge back` | Returns to the copy from before the last update |
+| `betterstudio knowledge remove-engine-data` | Takes out all of row 3b, from every copy, and keeps later fetches from bringing it back. An update that waits is deleted |
 | `betterstudio knowledge fetch --with-engine-data` | Brings it back |
 | `betterstudio knowledge lookup <name>...` | Says what Roblox's reference has on up to 20 exact names |
 | `betterstudio knowledge search "<question>"` | Finds what the sources and our own findings say about a plain question |
@@ -48,6 +52,7 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
   - `checked: false`: it doesn't have the content id this BetterStudio expects, and it hasn't passed a comparison with the copy before it on this computer. Nothing makes that comparison yet.
   - `old: true`: the engine reference's commit is more than 60 days old by this computer's clock. The other sources' commits don't count, because some of those rarely change: their passages have their date in `as_of`. There is no `old` when the clock is more than a day before the commit or the fetch, and then the warning says that nobody can tell the age. A clock that is too far ahead can't be noticed: it makes a copy look old. Nor can one that is behind but later than the fetch: it hides that a copy is old.
 - **At most 6,000 tokens**, counted as decision 0019 rule 8 counts. What didn't fit is in `more`, with the `read` and `from` that get the rest. A field that is too long for any answer, which none is today, is left out, and `left_out` names it. So are entries with the same name when all of them don't fit, which doesn't happen today either. Texts about parameters and returned values that are too long to stand beside them are at the start of `text`, each after its name. With several names, the last ones are left out first, and `left_out` says how many.
+- **An answer and its rest come from one copy.** `more`, and `read_on` for a page, have a `snapshot`: the start of the content id. Give it back with the rest of the question. When another copy is in use by then, the answer is a refusal that says to ask again from the start. Without a `snapshot`, as an older BetterStudio's `more` has none, the copy in use answers.
 - **No snapshot it can trust, no answer.** All of it is checked for damage the first time and again whenever a file's size or time changes (a change that keeps both isn't noticed until BetterStudio starts again). One that says it is from the pinned commits but has another content id is refused too. The refusal says to run `betterstudio knowledge fetch`, with `capability_unavailable` (exit 7) from the command and the operation alike, and never names a folder of the computer.
 
 ## Asking a plain question
@@ -241,7 +246,28 @@ Once per computer, outside every project and repository:
 
 `BETTERSTUDIO_KNOWLEDGE_DIR` moves it. It must be new or empty: a folder with anything in it that BetterStudio didn't put there is refused before anything changes. So is a folder inside a Git repository (a home folder that is one included) or a BetterStudio project, and a path with `..` after a folder that does not exist. The `.betterstudio` folder in your home folder, where your approvals are kept, does not make it a project.
 
-A fetch builds a new snapshot beside the one in use and switches to it in one step at the end. If it stops for any reason, the old one keeps working, and the next fetch clears up what it left. Two fetches at once: the second is refused.
+## Updating and going back
+
+Three copies at most: the one in use, one that waits, and the one from before the last update. Together that is about 100 MB. `current.json` names them, and only the one in use ever answers.
+
+1. **`fetch` never changes an answer.** It builds the new copy beside the others, and the copy waits. It replaces an update that waited before. The new one goes in use at once only when the copy in use can't answer, or when both have the same content or differ only in whether the engine data was left out. The copy from before the last update then stays.
+2. **`changes` shows what the update would change:** the commits, their dates and the Studio build; API names added, gone, newly deprecated and otherwise changed; pages added, gone and changed; and which listed disagreements have a page that changed anywhere, so that somebody has to read them again. It says so when the update is older than the copy in use. It names what changed in a name (`text`, `type`, `tags` and so on), never the values. When only one of the two has engine data, nothing in the comparison rests on it, and it says so: a name then counts as deprecated only when its text says so.
+3. **`use` switches.** The copy that was in use becomes the one from before, and an older one from before is deleted.
+4. **`back` switches the other way.** The copy you left waits, so `use` returns to it, unless a newer update that can be used already waits: then it is deleted. You can go back once, not further.
+
+- **A switch is one step:** renaming one small file. If anything stops it, the copy in use before or the one after is in use, whole. The next of these commands that changes something clears up what was left behind. A daemon that runs answers from the other copy with its next answer.
+- **A copy is checked again when it goes in use,** also when you go back: that no byte of its files was changed since it was put aside (`current.json` has the hash of its manifest, and that has those of the other files), that its database is built as `schema.sql` says (the content id covers only the rows), that this BetterStudio reads it the same way (`REVISION`), that its content is what its commits give, and that decision 0016 still accepts it. For the last one, its licenses must be the ones whose fingerprints are in `sources.json`, and every file from a folder that is still taken. That works without the internet. So only a `fetch` notices a license that changed on GitHub today. If a check fails, it says which file or rule it was, and the copy in use stays.
+- **Going back gives the same answers, to the letter.** Only what an answer says about the copy's age can differ. When a copy turns old in between, that warning takes room, so in some answers a quote ends a little earlier. `more` or `read_on` gets the rest, as always.
+- **Engine data can't come back that way.** `remove-engine-data` takes it out of the copy from before too, and a copy that still has it is refused.
+- **A `fetch` whose result isn't what the pinned commits give is refused** while a copy that answers is in use.
+- **Nothing is deleted while nobody can tell the copies apart:** when `current.json` is missing or damaged, has an entry that BetterStudio doesn't know, or names a copy that isn't there while a whole one without a name could be it. Then `use`, `back` and `discard` change nothing and say so. Only a `fetch` that finishes deletes the copies without a name, once its new one is in use or waits, and it says so. Until then there can be a fourth copy. `remove-engine-data` deletes them at once, and all copies when it can't tell which one is in use, because each could still have engine data.
+- **A copy that isn't finished never counts.** Until `current.json` names the copy, its folder has a file `download` or `current.json` in it, and the rename that gives the copy its name takes the last of them away. So a first `fetch` that was stopped leaves "no snapshot yet", and the next command that changes something deletes what it left.
+- **A copy in use that decision 0016 no longer accepts** keeps answering. `status`, `fetch` and `changes` say so.
+- **One at a time.** While one of these commands changes the copies, another is refused.
+- **Nothing checks yet whether an update makes answers worse.** `changes` says so. That is the last part of roadmap 2G.
+- **An older BetterStudio** answers from the copy in use. It knows nothing of the other two, and its `fetch` and `remove-engine-data` delete them.
+
+If a `fetch` stops for any reason, the copy in use and the one from before stay as they were, and the next one clears up what it left. Only an update that waited can be gone: it is deleted just before the new one is written, so that there are never four copies. While `current.json` is missing or damaged, it isn't deleted first, and there can be four until the `fetch` ends (see above).
 
 ## What is in it
 
@@ -252,7 +278,7 @@ A fetch builds a new snapshot beside the one in use and switches to it in one st
 - **symbol:** one class, member, enum, item, type or library function: its name and Roblox's written text about it (row 3a).
 - **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, dropping lists without text, which only say how many parameters there were, and rewriting the file so nothing is left in it. A file you put in the snapshot's folder yourself stays, and is named, because it could be a copy. A field this code doesn't know goes here too.
 
-`content_id` is a hash of everything but the dates fetched, so two computers with the same commits and the same BetterStudio show the same one. A newer BetterStudio can read the same commits differently. `REVISION` in [`src/store.rs`](src/store.rs) counts those changes, and `status` says "out of date" until the next fetch.
+`content_id` is a hash of everything but the dates fetched, so two computers with the same commits and the same BetterStudio show the same one. A newer BetterStudio can read the same commits differently. `REVISION` in [`src/store.rs`](src/store.rs) counts those changes, and `status` says "out of date" until you use the next fetch.
 
 **What the copy lacks:** the code samples that Roblox's website shows under the entries of the engine reference. Roblox's repository has only their names, not their code. Code inside the guides and inside the reference's own text is there. So an answer without a sample doesn't mean that Roblox shows none.
 
@@ -268,7 +294,7 @@ To move to newer commits:
 
 1. Take the new commit from the history of the branch in `branch`, at `https://github.com/<name>/commits/<branch>`.
 2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
-3. Change `commit` and `commit_date`, then run a fetch.
+3. Change `commit` and `commit_date`, then run a fetch, look at `betterstudio knowledge changes --all`, and run `betterstudio knowledge use`.
 4. Put the new content ids in `EXPECTED` in [`src/store.rs`](src/store.rs): the one `knowledge status` shows, and the one it shows after `remove-engine-data` on a copy. Until then, lookups refuse the new snapshot. The same goes for a raised `REVISION`.
 5. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them. The tests on the real snapshot say when an item's name of today is gone.
 
@@ -283,3 +309,11 @@ cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocaptu
 ```
 
 These print counts, names of files and our own questions only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the builder's own [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.
+
+Updates have a check of their own with real downloads. It fetches each commit in turn into a new temporary folder, compares, uses it and goes back, asks 110 things each time, and deletes the folder:
+
+```sh
+BETTERSTUDIO_TRIAL_DOCS="<commit>@<date> pinned <commit>@<date>" cargo test -p betterstudio-knowledge --test real_update --release --locked -- --ignored --nocapture
+```
+
+Only name commits that you found to be on the official branch, as in step 2 above.

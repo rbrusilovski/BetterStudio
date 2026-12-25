@@ -196,6 +196,7 @@ pub struct StoredRecord {
 pub struct Snapshot {
     folder: PathBuf,
     manifest: Manifest,
+    manifest_sha256: String,
     db: Connection,
 }
 
@@ -203,10 +204,13 @@ pub struct Snapshot {
 pub(crate) const FETCH_AGAIN: &str = "Run `betterstudio knowledge fetch` in a terminal";
 
 pub(crate) fn damaged(what: impl std::fmt::Display) -> Error {
-    Error::new(
-        ErrorKind::Damaged,
-        format!("this computer's knowledge snapshot is damaged ({what}). {FETCH_AGAIN}"),
-    )
+    Error {
+        why: Some(what.to_string()),
+        ..Error::new(
+            ErrorKind::Damaged,
+            format!("this computer's knowledge snapshot is damaged ({what}). {FETCH_AGAIN}"),
+        )
+    }
 }
 
 /// A database problem while reading a snapshot. SQLite's own text can name the file with its whole
@@ -230,7 +234,7 @@ fn json(value: &(impl Serialize + ?Sized)) -> String {
     serde_json::to_string(value).expect("plain text values always serialize")
 }
 
-/// Writes a whole snapshot into `folder`, which must exist and be empty.
+/// Writes a whole snapshot into `folder`, which must exist and hold no other.
 pub fn write(folder: &Path, content: Content<'_>) -> Result<Manifest> {
     let path = folder.join(DATABASE);
     let mut db = Connection::open(&path).map_err(unwritable)?;
@@ -374,7 +378,7 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|err| Error::io("save a file of the snapshot", &err))
 }
 
-fn file_sha256(path: &Path) -> Result<String> {
+pub(crate) fn file_sha256(path: &Path) -> Result<String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|mut file| file.read_to_end(&mut bytes))
@@ -414,6 +418,23 @@ fn content_id(db: &Connection) -> rusqlite::Result<String> {
     Ok(sha256_hex(rows_digests.as_bytes()))
 }
 
+/// Whether the tables and the index are the ones of `schema.sql`, with nothing beside them, and the
+/// index says what its table does. The content id covers only the rows: with two columns' names
+/// swapped, the same rows give other answers.
+fn is_built_right(db: &Connection) -> rusqlite::Result<bool> {
+    let parts = |db: &Connection| -> rusqlite::Result<Vec<[Option<String>; 4]>> {
+        db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?
+            .query_map([], |row| {
+                Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+            })?
+            .collect()
+    };
+    let expected = Connection::open_in_memory()?;
+    expected.execute_batch(SCHEMA)?;
+    let index: String = db.query_row("PRAGMA integrity_check(symbol)", [], |row| row.get(0))?;
+    Ok(parts(db)? == parts(&expected)? && index == "ok")
+}
+
 impl Snapshot {
     /// Opens the snapshot in `folder`. This checks that it is one this version can read, not that
     /// every byte is right: [`Snapshot::verify`] does that.
@@ -425,13 +446,14 @@ impl Snapshot {
             .and_then(|manifest| manifest.get("format")?.as_u64())
             .ok_or_else(|| damaged(format!("{MANIFEST} can't be read")))?;
         if format != u64::from(FORMAT) {
-            return Err(Error::new(
-                ErrorKind::Damaged,
-                format!(
-                    "this computer's knowledge snapshot is in format {format}, and this \
-                     BetterStudio reads format {FORMAT}. {FETCH_AGAIN}"
-                ),
-            ));
+            let why = format!("in format {format}, and this BetterStudio reads format {FORMAT}");
+            return Err(Error {
+                why: Some(format!("it is {why}")),
+                ..Error::new(
+                    ErrorKind::Damaged,
+                    format!("this computer's knowledge snapshot is {why}. {FETCH_AGAIN}"),
+                )
+            });
         }
         let manifest: Manifest = serde_json::from_str(&text)
             .map_err(|_| damaged(format!("{MANIFEST} can't be read")))?;
@@ -448,6 +470,7 @@ impl Snapshot {
         Ok(Self {
             folder: folder.into(),
             manifest,
+            manifest_sha256: sha256_hex(text.as_bytes()),
             db,
         })
     }
@@ -455,6 +478,17 @@ impl Snapshot {
     /// What it is and where it came from.
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The SHA-256 of its manifest's file. That holds the hashes of the other two files, so together
+    /// with [`Snapshot::verify`] it stands for every byte of the copy.
+    pub(crate) fn manifest_sha256(&self) -> &str {
+        &self.manifest_sha256
+    }
+
+    /// The folder it is in.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
     }
 
     /// Reads the whole snapshot again and checks that nothing in it has changed.
@@ -467,6 +501,9 @@ impl Snapshot {
             if &found != expected {
                 return Err(damaged(format!("{name} isn't as it was saved")));
             }
+        }
+        if !is_built_right(&self.db).map_err(unreadable)? {
+            return Err(damaged(format!("{DATABASE} isn't built as a snapshot is")));
         }
         if !self.manifest_agrees().map_err(unreadable)? {
             return Err(damaged(format!("{MANIFEST} isn't as it was saved")));

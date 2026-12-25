@@ -968,6 +968,7 @@ fn odd_input_is_refused_or_answered_plainly() {
             names: vec!["Widget".into(); names],
             read,
             from,
+            snapshot: None,
         };
         match reference.look_up(&query).unwrap_err() {
             Refused::Query(why) => why,
@@ -1037,6 +1038,7 @@ fn a_long_answer_stays_short_and_the_rest_can_be_read() {
                 names: vec!["Crowd".into()],
                 read: Some(part),
                 from: Some(rest.from),
+                snapshot: None,
             };
             let next = reference.look_up(&query).unwrap();
             assert!(cost(&next) <= MOST_TOKENS, "{}", cost(&next));
@@ -1058,6 +1060,7 @@ fn a_long_answer_stays_short_and_the_rest_can_be_read() {
         names: vec!["Crowd".into()],
         read: Some(Part::Members),
         from: Some(u32::MAX),
+        snapshot: None,
     };
     let past = reference.look_up(&query).unwrap();
     assert!(past.answers[0].matches[0].members.is_empty() && past.answers[0].more.is_empty());
@@ -1066,6 +1069,7 @@ fn a_long_answer_stays_short_and_the_rest_can_be_read() {
         names: vec!["Widget:Polish".into()],
         read: Some(Part::Children),
         from: None,
+        snapshot: None,
     };
     let none = reference.look_up(&query).unwrap().left_out.unwrap();
     assert!(none.contains("no `children` to read"), "{none}");

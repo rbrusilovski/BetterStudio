@@ -12,6 +12,10 @@ pub enum ErrorKind {
     NoSnapshot,
     /// There is a snapshot, but it can't be used.
     Damaged,
+    /// No update waits, or there is nothing to go back to.
+    NoOther,
+    /// There is one, but it may not be put in use.
+    Refused,
     /// Another fetch or removal is running.
     Busy,
     /// A license, a README sentence or a page's own terms aren't what decision 0016 looked at.
@@ -36,6 +40,8 @@ pub struct Error {
     pub kind: ErrorKind,
     /// What happened and what to do next.
     pub message: String,
+    /// What is wrong with a copy that can't be used, without what to do about it.
+    pub why: Option<String>,
 }
 
 /// This crate's results.
@@ -47,6 +53,7 @@ impl Error {
         Self {
             kind,
             message: message.into(),
+            why: None,
         }
     }
 

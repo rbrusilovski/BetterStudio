@@ -899,7 +899,7 @@ fn mcp_tools_repeat_the_rules_in_their_descriptions() {
                 "aren't sure",
                 "knowledge.lookup {names: [",
                 "knowledge.search {question}",
-                "knowledge.read {page, from}",
+                "knowledge.read {page, from, snapshot}",
                 "words, not meaning",
                 "weak or nothing_found",
                 "sources don't say",

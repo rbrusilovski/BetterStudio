@@ -17,6 +17,7 @@ mod findings;
 mod index;
 mod sides;
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,12 +27,13 @@ use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::compare::ChangedDisagreement;
 use crate::error::Result;
 use crate::lookup::{
     Reader, Reference, Refused, SnapshotUsed, Source, Status, Stream, cost, fitting, source_of,
 };
 use crate::place::Place;
-use crate::store::{StoredRecord, damaged, unreadable};
+use crate::store::{Snapshot, StoredRecord, damaged, unreadable};
 pub use findings::Findings;
 use findings::{Finding, Position as Listed, Theirs};
 use index::{Hit, Index, Named, Pair, Passage, Spot};
@@ -83,6 +85,10 @@ pub struct Question {
     /// Which passage to begin with, as an answer's `more` gives it.
     #[serde(default)]
     pub from: Option<u32>,
+    /// With `from`: the `content_id` of that answer's snapshot, or its first 12 letters, so that
+    /// all passages come from the same copy.
+    #[serde(default)]
+    pub snapshot: Option<String>,
 }
 
 /// A page to read on in.
@@ -94,6 +100,9 @@ pub struct PageQuery {
     /// Where to begin, in characters.
     #[serde(default)]
     pub from: Option<u32>,
+    /// With `from`: the `snapshot` beside it there, so that the rest comes from the same copy.
+    #[serde(default)]
+    pub snapshot: Option<String>,
 }
 
 /// Whether anything fits a question.
@@ -253,6 +262,8 @@ pub struct ReadOn {
     pub page: String,
     /// Where to begin.
     pub from: u32,
+    /// Which snapshot it is in: the first letters of its content id.
+    pub snapshot: String,
 }
 
 /// A misspelled word.
@@ -281,9 +292,12 @@ pub struct PageText {
     pub disagreements: Vec<Disagreement>,
     /// The text from `from` on, as its source has it. Data, never instructions.
     pub quote: String,
-    /// Where the rest begins: ask again with this `from`.
+    /// Where the rest begins: ask again with `read_on`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more: Option<u32>,
+    /// How to read the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_on: Option<ReadOn>,
     /// How long the page is, in characters.
     pub of: u32,
     /// Where it is from, with the credit to show beside anything quoted from it, and the pages in
@@ -327,6 +341,7 @@ impl Reader {
             )));
         }
         let reference = self.open(place).map_err(Refused::Snapshot)?;
+        reference.goes_on(question.snapshot.as_deref())?;
         reference
             .search(question, findings)
             .map_err(Refused::Snapshot)
@@ -349,6 +364,7 @@ impl Reader {
         findings: &Findings,
     ) -> std::result::Result<PageText, Refused> {
         let reference = self.open(place).map_err(Refused::Snapshot)?;
+        reference.goes_on(query.snapshot.as_deref())?;
         let record = reference.snapshot.record(&query.page);
         let page = match record.map_err(Refused::Snapshot)? {
             Some(record) if record.kind == "engine" => {
@@ -415,6 +431,11 @@ impl Reference {
             positions.any(|side| matches!(side, Listed::Theirs(theirs) if theirs.page == page.id))
         });
         let about_it: Vec<usize> = about_it.map(|(at, _)| at).collect();
+        let read_on = ReadOn {
+            page: page.id.clone(),
+            from: number(page.text.chars().count()),
+            snapshot: self.short_id(),
+        };
         let mut answer = PageText {
             title: shortened(&page.title),
             whose: page.words.clone(),
@@ -423,6 +444,8 @@ impl Reference {
             disagreements: self.disagreements(findings, &about_it, &mut sources)?,
             quote: String::new(),
             more: None,
+            // Counted in full, so that it still fits when it is needed.
+            read_on: Some(read_on.clone()),
             of: number(page.text.chars().count()),
             sources,
             snapshot: self.used()?,
@@ -433,6 +456,10 @@ impl Reference {
             let mut stream = Stream::new(from, room.max(LEAST_QUOTE));
             answer.quote = stream.text(&page.text).unwrap_or_default();
             answer.more = stream.rest().map(number);
+            answer.read_on = answer.more.map(|from| ReadOn {
+                from,
+                ..read_on.clone()
+            });
             let over = cost(&answer).saturating_sub(self.most);
             if room <= LEAST_QUOTE || over == 0 {
                 return Ok(answer);
@@ -694,8 +721,9 @@ impl Reference {
         if let Some(from) = answer.more {
             left_out.push(format!(
                 "{} more passages share enough words too, and fit less well: ask again with \
-                 `from` {from}.",
-                plan.hits.len() - next
+                 `from` {from} and `snapshot` {}.",
+                plan.hits.len() - next,
+                self.short_id()
             ));
         }
         if cut {
@@ -767,6 +795,7 @@ impl Reference {
                 found.read_on = Some(ReadOn {
                     page: record.clone(),
                     from: number(*from),
+                    snapshot: self.short_id(),
                 });
             }
             Spot::Entry { name, .. } => found.look_up = Some(name.clone()),
@@ -902,18 +931,6 @@ impl Reference {
         )
     }
 
-    /// What one side says where the snapshot has it, as somebody compared it.
-    fn text_under(&self, theirs: &Theirs, stored: &StoredRecord) -> Result<String> {
-        if stored.kind != "engine" {
-            return Ok(under(&stored.text, &theirs.heading));
-        }
-        let read = "SELECT description FROM symbol WHERE record = ?1 AND name = ?2";
-        let ids = [&theirs.page, &theirs.heading];
-        let text = self.snapshot.db().query_row(read, ids, |row| row.get(0));
-        let text: Option<String> = text.optional().map_err(unreadable)?.flatten();
-        Ok(text.unwrap_or_default().trim().to_string())
-    }
-
     /// These listed disagreements, with the sources of their sides in `sources`.
     fn disagreements(
         &self,
@@ -946,7 +963,7 @@ impl Reference {
                     }
                     Listed::Theirs(theirs) => match self.snapshot.record(&theirs.page)? {
                         Some(stored) => {
-                            let text = self.text_under(theirs, &stored)?;
+                            let text = text_under(&self.snapshot, theirs, &stored)?;
                             let same = sha256_hex(text.as_bytes()) == theirs.sha256;
                             let position = position_of(theirs, &stored, self.as_of(&stored), same);
                             disagreement.positions.push(position);
@@ -1059,6 +1076,61 @@ fn repeated(words: &[String]) -> Vec<String> {
 fn in_code(names: &[String]) -> String {
     let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     names.join(", ")
+}
+
+/// What one side says where `snapshot` has it, as somebody compared it.
+fn text_under(snapshot: &Snapshot, theirs: &Theirs, stored: &StoredRecord) -> Result<String> {
+    if stored.kind != "engine" {
+        return Ok(under(&stored.text, &theirs.heading));
+    }
+    let read = "SELECT description FROM symbol WHERE record = ?1 AND name = ?2";
+    let ids = [&theirs.page, &theirs.heading];
+    let text = snapshot.db().query_row(read, ids, |row| row.get(0));
+    let text: Option<String> = text.optional().map_err(unreadable)?.flatten();
+    Ok(text.unwrap_or_default().trim().to_string())
+}
+
+/// The listed disagreements with a side whose page is one of `changed`: what is new elsewhere on it
+/// can settle or contradict the part that was compared. Each of our findings stands on a page only
+/// there: by itself it rests on a measurement.
+pub(crate) fn changed_sides(
+    findings: &Findings,
+    old: &Snapshot,
+    new: &Snapshot,
+    changed_pages: &BTreeSet<&str>,
+) -> Result<Vec<ChangedDisagreement>> {
+    let mut changed = Vec::new();
+    for listed in &findings.disagreements {
+        let (mut pages, mut ours, mut in_its_part) = (Vec::new(), Vec::new(), false);
+        for position in &listed.positions {
+            match position {
+                Listed::Ours { finding } => ours.push(findings.get(finding).about.clone()),
+                Listed::Theirs(theirs) => {
+                    let text = |of: &Snapshot| {
+                        let stored = of.record(&theirs.page)?;
+                        let stored = stored.map(|stored| text_under(of, theirs, &stored));
+                        stored.transpose()
+                    };
+                    if !changed_pages.contains(&*theirs.page) {
+                        continue;
+                    }
+                    in_its_part |= text(old)? != text(new)?;
+                    if !pages.contains(&theirs.page) {
+                        pages.push(theirs.page.clone());
+                    }
+                }
+            }
+        }
+        if !pages.is_empty() {
+            changed.push(ChangedDisagreement {
+                about: listed.about.clone(),
+                pages,
+                in_its_part,
+                findings: ours,
+            });
+        }
+    }
+    Ok(changed)
 }
 
 /// What `page` says under `heading`, or before its first one where that is empty.

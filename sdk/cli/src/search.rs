@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use betterstudio_knowledge::lines::{WIDEST, broken};
 use betterstudio_knowledge::lookup::Refused;
 use betterstudio_knowledge::search::{
-    Disagreement, Found, PageQuery, PageText, Question, SearchAnswer,
+    Disagreement, Found, PageQuery, PageText, Question, ReadOn, SearchAnswer,
 };
 use betterstudio_protocol::ids::escape_invisible;
 
@@ -24,6 +24,7 @@ pub fn search(out: Output, args: SearchArgs) -> u8 {
     let question = Question {
         question: args.question.join(" "),
         from: args.from,
+        snapshot: args.snapshot,
     };
     answer(
         out,
@@ -40,6 +41,7 @@ pub fn read(out: Output, args: ReadArgs) -> u8 {
     let query = PageQuery {
         page: args.page,
         from: args.from,
+        snapshot: args.snapshot,
     };
     answer(
         out,
@@ -101,10 +103,14 @@ fn is_command(line: &str) -> bool {
     let Some((value, rest)) = of.and_then(|of| of.split_once('"')) else {
         return false;
     };
+    let is_rest = |rest: &str| {
+        let (from, snapshot) = rest.split_once(" --snapshot ").unwrap_or((rest, ""));
+        from.bytes().all(|byte| byte.is_ascii_digit())
+            && snapshot.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
     let from = rest.strip_prefix(" --from ");
-    let is_number = |of: &str| of.bytes().all(|byte| byte.is_ascii_digit());
     value.chars().all(in_a_command)
-        && from.map_or(rest.is_empty(), is_number)
+        && from.map_or(rest.is_empty(), is_rest)
         && (!value.contains(' ') || line.trim_end().len() <= WIDEST)
 }
 
@@ -129,6 +135,7 @@ fn in_commands(says: &str) -> String {
     let mut says = says.replace("with this `from`", "with this `--from`");
     for (operation, command) in [
         ("`from` ", "`--from` "),
+        ("`snapshot` ", "`--snapshot` "),
         ("`knowledge.lookup`", "`knowledge lookup`"),
         ("`knowledge.read`", "`knowledge read`"),
         ("`read_on`", "\"Read on\""),
@@ -152,6 +159,11 @@ fn command(name: &str, value: &str, rest: &str) -> String {
     } else {
         format!("`knowledge {name}`{rest}, with this between quotes that suit your shell: {value}")
     }
+}
+
+fn rest_of(on: &ReadOn) -> String {
+    let snapshot = escape_invisible(&on.snapshot);
+    format!(" --from {} --snapshot {snapshot}", on.from)
 }
 
 fn disagreements(all: &[Disagreement]) -> String {
@@ -250,7 +262,7 @@ fn show(text: &mut String, passage: &Found) {
     }
     text.push_str(&quoted(&passage.quote));
     if let Some(on) = &passage.read_on {
-        let read = command("read", &on.page, &format!(" --from {}", on.from));
+        let read = command("read", &on.page, &rest_of(on));
         let _ = writeln!(text, "  Read on: {read}");
     }
     if let Some(name) = &passage.look_up {
@@ -269,8 +281,8 @@ fn page_text(page: &PageText) -> String {
         let _ = writeln!(text, "Careful: {careful}");
     }
     text.push_str(&quoted(&page.quote));
-    if let Some(more) = page.more {
-        let _ = writeln!(text, "There is more: --from {more} (of {})", page.of);
+    if let Some(on) = &page.read_on {
+        let _ = writeln!(text, "There is more:{} (of {})", rest_of(on), page.of);
     }
     text.push_str(&disagreements(&page.disagreements));
     text.push('\n');
@@ -367,7 +379,10 @@ mod tests {
         let look_up = |value: &str| format!("  Look up: betterstudio knowledge lookup {value}\n");
         for whole in [
             look_up(&format!("\"{long}\"")),
-            format!("  Read on: betterstudio knowledge read \"docs:{long}.md\" --from 7\n"),
+            format!(
+                "  Read on: betterstudio knowledge read \"docs:{long}.md\" --from 7 --snapshot \
+                 0a1b\n"
+            ),
         ] {
             assert_eq!(wrapped(&whole), whole);
         }
@@ -377,6 +392,7 @@ mod tests {
             look_up(&format!("\"{long}\u{a0}measured\"")),
             look_up(&format!("\"{long}\" BetterStudio measured: it")),
             look_up(&format!("\"{long}\" --from 7 measured")),
+            look_up(&format!("\"{long}\" --from 7 --snapshot 0a1b measured")),
             format!("  Look up: `knowledge lookup`, with this: \"\"{long} it\"\n"),
         ] {
             assert_ne!(wrapped(&broken), broken);
@@ -399,6 +415,7 @@ mod tests {
                 read_on: Some(ReadOn {
                     page: name.clone(),
                     from: 7,
+                    snapshot: "0a1b".into(),
                 }),
                 look_up: Some(name.clone()),
                 ..hostile("", " ", 0)
@@ -406,12 +423,14 @@ mod tests {
             show(&mut text, &found);
             let shown = wrapped(&text);
             let lines: Vec<&str> = shown.lines().collect();
-            let read = format!("  Read on: betterstudio knowledge read \"{name}\" --from 7");
+            let read = format!(
+                "  Read on: betterstudio knowledge read \"{name}\" --from 7 --snapshot 0a1b"
+            );
             let look_up = format!("  Look up: betterstudio knowledge lookup \"{name}\"");
-            assert_eq!(lines.contains(&&*read), words < 6, "{shown}");
+            assert_eq!(lines.contains(&&*read), words < 3, "{shown}");
             assert_eq!(lines.contains(&&*look_up), words < 8, "{shown}");
             let commands = shown.matches("betterstudio knowledge").count();
-            assert_eq!(commands, usize::from(words < 6) + usize::from(words < 8));
+            assert_eq!(commands, usize::from(words < 3) + usize::from(words < 8));
         }
     }
 
@@ -465,7 +484,11 @@ mod tests {
         assert_eq!(wrapped(&link), link);
         let source = format!("Source: docs:{}md\n", "a/".repeat(60));
         assert_eq!(wrapped(&source), source);
-        let read = command("read", &format!("docs:{}", "a/".repeat(60)), " --from 7");
+        let read = command(
+            "read",
+            &format!("docs:{}", "a/".repeat(60)),
+            " --from 7 --snapshot 0a",
+        );
         let read = format!("  Read on: {read}\n");
         assert_eq!(wrapped(&read), read);
     }
