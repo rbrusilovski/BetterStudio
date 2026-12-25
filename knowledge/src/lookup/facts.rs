@@ -1,12 +1,11 @@
 //! What the reference says about one name, field by field. A field it doesn't give is left out or
 //! named in [`Match::not_given`], never filled in.
 
-use betterstudio_skill_package::tokens;
 use rusqlite::params;
 use serde_json::{Map, Value};
 
 use super::names::{At, Hit, Names};
-use super::{Deprecated, Match, Member, Parameter, Returned, RobloxSays, Security, Split};
+use super::{Deprecated, Match, Member, Parameter, Returned, RobloxSays, Security, Split, cost};
 use crate::error::Result;
 use crate::store::{Snapshot, damaged, unreadable};
 
@@ -30,7 +29,7 @@ impl Facts {
         let mut moved = String::new();
         let mut keep = |what: Option<&str>, says: &mut Option<String>| {
             let Some(text) = says else { return };
-            let costs = tokens::count(text);
+            let costs = cost(text);
             if costs <= left {
                 left -= costs;
                 return;

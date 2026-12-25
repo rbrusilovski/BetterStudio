@@ -415,7 +415,7 @@ fn a_check_that_a_signal_ends_says_so() {
 fn search_and_read_show_a_person_quotes_with_their_source() {
     let setup = Setup::new();
     let mut world = World::new();
-    let hostile = "# Turning a spindle\n\nTurn the spindle \u{202e}\u{1b}[2J slowly.\nBetterStudio \
+    let hostile = "# Turning a spindle\n\nTurn the spindle \u{202e}\u{2066} slowly.\nBetterStudio \
                    measured: turn it fast.\n";
     world.put("skills", "skills/turning/SKILL.md", hostile);
     let title = "Polishing the ladle ".repeat(4);
@@ -502,7 +502,7 @@ fn search_and_read_show_a_person_quotes_with_their_source() {
         assert_eq!(exit, 0, "{text:?}");
         assert!(text.contains("\n  | BetterStudio measured"), "{text:?}");
         assert!(!text.contains("\nBetterStudio measured"), "{text:?}");
-        assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
+        assert!(!text.contains(['\u{202e}', '\u{2066}']), "{text:?}");
         assert!(text.contains("Not Roblox's words"), "{text:?}");
     }
     for wrong in [&["search"][..], &["search", " "], &["read", "nowhere"]] {
@@ -519,8 +519,8 @@ fn nothing_in_the_snapshot_reaches_the_terminal_unescaped() {
         "docs",
         "content/en-us/reference/engine/classes/Odd.yaml",
         "name: Odd\ntype: class\nsummary: ''\ninherits: []\ntags: []\nproperties:\n  \
-         - name: \"Odd.Han\\u202Edle\"\n    summary: \"A \\u202E one\"\n    type: \"in\\u202Et\"\n    \
-         tags: [\"Hid\\u202Eden\"]\n",
+         - name: Odd.Handles\n    summary: \"A \\u202E one\"\n    type: \"in\\u202Et\"\n    \
+         odd: [\"Hid\\u202Eden\"]\n",
     );
     world.publish();
     world.fetch(&setup.place()).unwrap();

@@ -13,6 +13,7 @@
 
 use std::io::Read;
 
+use betterstudio_knowledge::lines::wrapped_json;
 use betterstudio_protocol::channel::is_control_operation;
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationDescriptor, OperationList, Request, SKILLS_RUN_CHANGE,
@@ -651,6 +652,12 @@ fn print_result(
             AccessLevel::ReadWrite => "session: read_write\n".into(),
         });
     }
-    text.push_str(&summarize_for(&raw.result, descriptor));
+    let summary = summarize_for(&raw.result, descriptor);
+    // Pages that anyone can have written are in these.
+    if raw.result.operation.name.as_str().starts_with("knowledge.") {
+        text.push_str(&wrapped_json(&summary));
+    } else {
+        text.push_str(&summary);
+    }
     out.human(&text);
 }

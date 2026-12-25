@@ -10,7 +10,7 @@ use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::TScalarStyle;
 
 /// How deep a file may nest. The engine reference goes to 5.
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = 8;
 
 /// One YAML value. Map keys are sorted, so the same file always serializes to the same text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +97,10 @@ impl Builder {
             Event::Alias(_) => return Err("an alias"),
             Event::Scalar(_, _, anchor, tag) if anchor != 0 || tag.is_some() => {
                 return Err("an anchor or a tag");
+            }
+            // An escape can write what the file itself may not have.
+            Event::Scalar(text, ..) if text.contains(crate::import::is_control) => {
+                return Err("a sign that only steers a terminal");
             }
             Event::Scalar(text, TScalarStyle::Plain, _, _) if text.is_empty() || text == "~" => {
                 self.add(Node::Nothing)?;

@@ -15,6 +15,7 @@ use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest, Standing};
 use betterstudio_protocol::ErrorCode;
+use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::reports::{
     KnowledgeCommand, KnowledgeLeak, KnowledgeLeaksReport, KnowledgeReport, KnowledgeSnapshot,
     KnowledgeSource,
@@ -661,7 +662,9 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
             };
             format!(
                 "{}:{}{to}: {what}, from {}",
-                leak.place, leak.line, leak.matches
+                escape_invisible(&leak.place),
+                leak.line,
+                escape_invisible(&leak.matches)
             )
         })
         .collect();
@@ -695,7 +698,7 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
             report.not_looked_inside.len()
         ));
         let names = report.not_looked_inside.iter();
-        lines.extend(names.map(|name| format!("  {name}")));
+        lines.extend(names.map(|name| format!("  {}", escape_invisible(name))));
     }
     if !report.engine_data_compared {
         lines.push(

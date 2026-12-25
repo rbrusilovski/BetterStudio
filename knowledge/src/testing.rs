@@ -355,11 +355,10 @@ pub fn tar_with(entries: &[(&str, EntryType, &str)]) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
     for (name, kind, text) in entries {
         let mut header = tar::Header::new_ustar();
-        // A name too long for its field has its first folder in another.
-        let (folder, rest) = match name.split_once('/') {
-            Some(parts) if name.len() > 100 => parts,
-            _ => ("", *name),
-        };
+        // A name too long for its field has its first folders in another.
+        let cut = name.len().checked_sub(101);
+        let cut = cut.and_then(|from| Some(from + name.get(from..)?.find('/')?));
+        let (folder, rest) = cut.map_or(("", *name), |at| (&name[..at], &name[at + 1..]));
         header.as_mut_bytes()[..rest.len()].copy_from_slice(rest.as_bytes());
         header.as_mut_bytes()[345..345 + folder.len()].copy_from_slice(folder.as_bytes());
         header.set_entry_type(*kind);

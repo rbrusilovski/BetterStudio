@@ -1595,8 +1595,14 @@ impl<'a> Judge<'a> {
             if name == "Enum" {
                 return Ok(Ty::Enums);
             }
-            let of = self.names.type_of_variable(variable).map(String::from);
-            return Ok(of.map_or(Ty::Unknown, |of| self.written_type(&of)));
+            let Some(of) = self.names.type_of_variable(variable).map(String::from) else {
+                return Ok(Ty::Unknown);
+            };
+            // An enum or a list of globals with the name of the class doesn't come between.
+            return Ok(match self.names.types(Some("class"), &of).is_empty() {
+                true => self.written_type(&of),
+                false => self.written_type(&format!("Class.{of}")),
+            });
         }
         let table = (self.names.types(Some("datatype"), name).into_iter())
             .chain(self.names.types(Some("library"), name))

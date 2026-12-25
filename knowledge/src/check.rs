@@ -3,7 +3,7 @@
 //!
 //! - `script` reads the text, `judge` says what each name is, by asking the lookup, and `access`
 //!   who may use it and where.
-//! - [`Reference::check`] puts the answer together, in at most [`MOST_TOKENS`].
+//! - [`Reference::check`] puts the answer together, in at most [`MOST_TOKENS`](crate::lookup::MOST_TOKENS).
 //! - [`check_apart`] does all of that in a program of its own, with limits. **Use this one for a
 //!   script that anybody else wrote:** the others can take all the time, memory and stack there is.
 //!
@@ -27,9 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::lookup::names::{At, Names};
-use crate::lookup::{
-    MOST_TOKENS, Reader, Reference, Refused, SnapshotUsed, Source, WRAPPING, cost,
-};
+use crate::lookup::{Reader, Reference, Refused, SnapshotUsed, Source, cost};
 use crate::place::Place;
 use crate::store::{damaged, unreadable};
 use access::{Against, Side};
@@ -513,7 +511,7 @@ impl Reference {
             not_checked: not_checked(self.names.has_engine_data()),
             sources: vec![whole],
         };
-        let mut left = (MOST_TOKENS - WRAPPING).saturating_sub(cost(&answer));
+        let mut left = self.most.saturating_sub(cost(&answer));
         for group in &groups[from..] {
             let finding = self.finding((text, kind), lines, group, &link)?;
             // In a list, every line of it is further in.
@@ -523,6 +521,10 @@ impl Reference {
             }
             left = left.saturating_sub(costs);
             answer.findings.push(finding);
+        }
+        // Together they can cost more than each alone.
+        while answer.findings.len() > 1 && cost(&answer) > self.most {
+            answer.findings.pop();
         }
         let shown = from + answer.findings.len();
         answer.more = (shown < of).then(|| More {
@@ -746,7 +748,9 @@ impl Reference {
                 told.roblox_says = self.message(at)?;
                 if let Some(message) = &told.roblox_says {
                     let instead = self.replacement_in(message, at)?;
-                    told.right_name = instead.map(|at| names.ask(at));
+                    told.right_name = instead
+                        .map(|at| names.ask(at))
+                        .filter(|name| is_right_name(name));
                 }
                 told.roblox_says = told
                     .roblox_says
@@ -788,7 +792,7 @@ impl Reference {
                  what it is called on, and the text doesn't tell."
             ),
             _ => {
-                told.right_name = Some(ask.clone());
+                told.right_name = Some(ask.clone()).filter(|name| is_right_name(name));
                 match names.sign(at) {
                     Some(':') => format!(
                         "`{ask}` is there, but it needs what it is called on: with `:`, or as its \
@@ -1006,6 +1010,18 @@ impl Reference {
             _ => None,
         })
     }
+}
+
+/// The longest part of a name that a script is told to use. Roblox's longest has 53 letters.
+const LONGEST_PART: usize = 60;
+
+/// Whether `name` is only a name, such as `Widget.Speed`: a source's could also be a sentence, which
+/// would read as BetterStudio's advice.
+fn is_right_name(name: &str) -> bool {
+    name.split(['.', ':']).all(|part| {
+        let fits = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        (1..=LONGEST_PART).contains(&part.len()) && part.chars().all(fits)
+    })
 }
 
 fn is_a_level(mark: &str) -> bool {
