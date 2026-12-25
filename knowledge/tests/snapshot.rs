@@ -210,7 +210,7 @@ fn two_computers_get_the_same_snapshot_and_a_different_commit_shows() {
     world.put(
         "docs",
         "content/en-us/whirring.md",
-        "---\ntitle: Whirring\n---\nNew.\n",
+        &format!("{PAGE}New.\n"),
     );
     world.publish();
     assert_ne!(
