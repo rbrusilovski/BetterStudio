@@ -29,16 +29,43 @@ local function coins()
 	return if value then value.Value else "no Coins"
 end
 
--- Stand AWAY studs from the chest on the spawn's side of it, and look at it, so that the prompt is on the screen.
+-- Stand AWAY studs from the chest, on the spawn's side of it, and look at it.
+local character = player.Character
 local middle = chest:GetBoundingBox().Position
 local away = Vector3.new(0, 0, -30) - Vector3.new(middle.X, 0, middle.Z)
 away = if away.Magnitude > 1 then away.Unit else Vector3.zAxis
 local stand = Vector3.new(middle.X, 3.5, middle.Z) + away * AWAY
-player.Character:PivotTo(CFrame.lookAt(stand, Vector3.new(middle.X, 3.5, middle.Z)))
+character:PivotTo(CFrame.lookAt(stand, Vector3.new(middle.X, 3.5, middle.Z)))
+
+-- A prompt shows only if the camera sees its parent, and a lid can be in the way. So look for a clear view, as a
+-- player would by turning the camera.
+local holder = prompt.Parent
+local target = if holder:IsA("Attachment") then holder.WorldPosition else holder:GetPivot().Position
+local ignore = RaycastParams.new()
+ignore.FilterType = Enum.RaycastFilterType.Exclude
+ignore.FilterDescendantsInstances = { holder, if holder:IsA("Attachment") then holder.Parent else holder, character }
+local function clearView()
+	for _, height in { 0.5, 2, 5, 9 } do
+		for _, turn in { 0, 40, -40, 80, -80, 120, -120, 180 } do
+			for _, distance in { 7, 12 } do
+				local side = CFrame.Angles(0, math.rad(turn), 0) * away
+				local from = target + side * distance + Vector3.new(0, height, 0)
+				if not workspace:Raycast(from, target - from, ignore) then
+					return from
+				end
+			end
+		end
+	end
+	return nil
+end
+local view = clearView()
+if not view then
+	say("camera: nothing gives a clear view of the prompt")
+end
 local camera = workspace.CurrentCamera
 local cameraType = camera.CameraType
 camera.CameraType = Enum.CameraType.Scriptable
-camera.CFrame = CFrame.lookAt(stand + away * 8 + Vector3.new(0, 5, 0), middle)
+camera.CFrame = CFrame.lookAt(view or stand + away * 8 + Vector3.new(0, 5, 0), target)
 
 local shown, began, triggered = 0, 0, 0
 local listening = {
@@ -98,7 +125,10 @@ end
 while following and coroutine.status(following) ~= "dead" do
 	task.wait()
 end
-say(`prompt here: shown {shown}, hold began {began}, triggered {triggered}`)
+say(`prompt here: enabled {prompt.Enabled}, shown {shown}, hold began {began}, triggered {triggered}`)
+if began == 0 and triggered == 0 then
+	say("THE PRESS NEVER HAPPENED. This says nothing about the chest: see README.md")
+end
 if _G.paidAt then
 	say(`last payment: {workspace:GetServerTimeNow() - _G.paidAt} s ago`)
 end

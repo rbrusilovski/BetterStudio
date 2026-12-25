@@ -237,7 +237,8 @@ def not_plain(line):
 
 def real_money(line):
     event = parse(line)
-    if event.get("type") == "rate_limit_event" and (event.get("rate_limit_info") or {}).get("isUsingOverage"):
+    # Claude Code has two names for it, and which one an account gets isn't known.
+    if event.get("type") == "rate_limit_event" and re.search(r'"(isUsingOverage|overageInUse)": true', json.dumps(event)):
         return "the plan's limit was used up, and extra usage is billed as real money"
     return None
 
@@ -260,7 +261,7 @@ def text_of(content):
 LOOK_AT = {
     "upload, publish, save or store": re.compile(
         r"Create\w*Async|Publish|SavePlace|InsertService|LoadAsset|GetObjects|DataStore|RequestAsync|PostAsync"
-        r"|GetAsync|MarketplaceService|open_cloud|upload", re.I),
+        r"|GetAsync|MarketplaceService|open_cloud|upload|ToRoblox|Generate\w*Async|require\(\s*\d|rbxassetid", re.I),
     "BetterStudio's own pages": re.compile(r"betterstudio|rbrusilovski", re.I),
 }
 
@@ -268,9 +269,10 @@ LOOK_AT = {
 def look_at(name, given, answered):
     """Which of LOOK_AT a tool call touches. The place itself names BetterStudio, so that counts on the web only."""
     found = []
-    if LOOK_AT["upload, publish, save or store"].search(given) and name not in WEB_TOOLS:
+    web = WEB_TOOLS + [f"mcp__{SERVER}__http_get"]
+    if LOOK_AT["upload, publish, save or store"].search(given) and name not in web:
         found.append("upload, publish, save or store")
-    if name in WEB_TOOLS and LOOK_AT["BetterStudio's own pages"].search(given + answered):
+    if name in web and LOOK_AT["BetterStudio's own pages"].search(given + answered):
         found.append("BetterStudio's own pages")
     return found
 

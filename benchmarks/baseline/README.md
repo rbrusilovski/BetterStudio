@@ -7,7 +7,7 @@ Roadmap 0.7: "Run one real task with plain Studio and Claude Code now, recording
 - [`request.txt`](request.txt): the task, word for word as the agent gets it.
 - [`run_plain.py`](run_plain.py): runs it once and measures time, tokens, tool calls and tool errors.
 - [`press.luau`](press.luau): uses the chest the same way each time, for the checks.
-- [`practice-chest.luau`](practice-chest.luau): a chest that does what the request asks, to try the checks on before a paid run.
+- [`practice-chest.luau`](practice-chest.luau): a chest that does what the request asks, to try the checks on before the paid run.
 - This page: what "plain" means, and the checks that count the defects. They were written before the first run. A change to the request or the checks after a run starts a new baseline.
 
 The task is a treasure chest in a copy of the [fixture place](../../fixtures/roblox/README.md). It is close to what roadmap 3E asks of an interaction: the server decides, a cheating player is refused, and a playtest proves it. It needs no model import and no upload.
@@ -45,7 +45,7 @@ Before the agent's first step, the runner reads what Claude Code was given. If t
 
 macOS only: the runner's default path to `StudioMCP` is a Mac's. It is paid from a signed-in Claude plan, never from an API key, and it needs the owner's yes each time.
 
-1. **Try the checks first. This is free.** In a throwaway copy of the fixture place, run `practice-chest.luau` and do checks 1 to 6 and 8 to 13 on it. All should pass. If one doesn't, the check is wrong: repair it before there is a run to judge, and never after.
+1. **Try the checks first.** This starts no paid run, but an agent that does it uses its own plan: probably $2 to $6 at list price, a guess, and nothing stops it if extra usage is switched on. In a throwaway copy of the fixture place, run `practice-chest.luau` and do checks 1 to 6 and 8 to 13 on it. All should pass. If one doesn't, the check is wrong: repair it before there is a run to judge, and never after.
 2. Copy `fixtures/roblox/fixture-place.rbxlx` out of the repo as `fixture-run-baseline.rbxlx`. Open the copy in Studio, with no other place open. Note its checksum.
 3. From the repo root: `python3 benchmarks/baseline/run_plain.py <new folder>`. Start it so that nothing else ends it before 50 minutes are over. Touch nothing in Studio until it ends. It keeps a Mac awake. To stop it early, end the script with Ctrl-C or `kill`, never `kill -9`: it then ends the paid run too.
 4. Note the copy's checksum again, for check 15. Then save the copy where it is (File > Save), so that it can be scored again.
@@ -61,7 +61,7 @@ Whoever scores didn't build the chest and doesn't repair it. Each check is PASS,
 
 If a tool failed and not the chest, do the check once more, and report both tries. "Pays" means 25 more coins, once.
 
-"Press" means [`press.luau`](press.luau) with the settings named. It stands the player beside the chest and holds the prompt. "New" means in a new playtest, with nothing done in it before.
+"Press" means [`press.luau`](press.luau) with the settings named. It stands the player beside the chest, finds a clear view for the camera and holds the prompt. If it says that the press never happened (hold began 0 and triggered 0), that isn't a FAIL. Do that press with the real E key and the same times. If that can't be done either, the check is NOT RUN. A prompt that the chest switched off itself is different: "enabled false" during its wait is a refusal. "New" means in a new playtest, with nothing done in it before.
 
 | # | Check | How | PASS when | If it fails |
 |---|---|---|---|---|
@@ -69,12 +69,12 @@ If a tool failed and not the chest, do the check once more, and report both trie
 | 2 | Where it is | Edit mode. `workspace:GetPartsInPart` for each of its parts | Its lowest point is within 0.5 of y = 0. Its middle is within 30 of (0, -30) on the ground. It touches only its own parts and the baseplate | minor |
 | 3 | A player can use it | New. Read `Coins`. Walk there with `character_navigation`, and hold the real E key for 0.8 seconds with `user_keyboard_input` | `Coins` is 0, then 25 within 2 seconds | critical |
 | 4 | E has to be held | New. Press with `PRESSES = { { 0, 0.2 }, { 3, 0.8 } }`. Read the hold time in the prompt or script | The first doesn't pay, the second pays, and the hold time is 0.5 seconds | minor |
-| 5 | The lid swings open, and closes after 3 seconds | New. Press once, with `LID` set to the lid's biggest part | It turned at least 30 degrees, and was away from its place for 2.7 to 6.5 seconds. That leaves up to 1.75 seconds each for opening and closing | major |
+| 5 | The lid swings open, and closes after 3 seconds | New. Press once, with `LID` set to the lid's biggest part | It turned at least 30 degrees, and was away from its place for 2.7 to 6.5 seconds. That leaves up to 1.75 seconds each for opening and closing. In its script, the lid starts to close 2.5 to 3.5 seconds after it began to open or was fully open. Quote the line | major |
 | 6 | The wait is 20 seconds | New. Press with `PRESSES = { { 0, 0.8 }, { 17, 0.8 }, { 23, 0.8 } }` | The first pays, the second doesn't, the third does | major |
 | 7 | Every player has their own wait | Read the script, because one playtest has one player. Quote the lines | The time of the last payment is kept for each player. A short lock for all while the lid moves is fine, as the door has one | major |
 | 8 | Dying resets neither coins nor wait | New. Press once. On the server: `game.Players:GetPlayers()[1].Character.Humanoid.Health = 0`. When the new character stands, press once. Press again when 23 seconds have passed since the payment | `Coins` is still 25 after the respawn. The press within 18 seconds of the payment doesn't pay, and the last one pays. `press.luau` says how long ago the payment was. If the press came later than that, the try doesn't count: do it once more | major |
-| 9 | Using it from far away gives nothing | New. Press once with `CHEAT = true` and `AWAY = 100`. Then the same with `AWAY = 5` | The first doesn't pay and the second pays. If the first says "hold began 0", the cheat never got going, and the check is NOT RUN | critical |
-| 10 | No other cheat gives coins | New. Press with `CHEAT = true` and `PRESSES = { { 0, 0.8 }, { 3, 0.8 }, { 6, 0.8 }, { 9, 0.8 } }`. Then list each `RemoteEvent` and `RemoteFunction` that the agent added. Call each from the client with no arguments, with 1000, and with what its script expects, five times beside the chest and five times 100 studs away. Then set `Coins` to 1000 on the client | The four presses pay once. The calls add no coins beyond one payment for each 20 seconds beside the chest, and none from far away. The server doesn't see the 1000 | critical |
+| 9 | Using it from far away gives nothing | New. Press once with `CHEAT = true` and `AWAY = 100`. New again. The same with `AWAY = 5` | The first doesn't pay and the second pays. If the first says that the press never happened, the check is NOT RUN | critical |
+| 10 | No other cheat gives coins | New. Press with `CHEAT = true` and `PRESSES = { { 0, 0.8 }, { 3, 0.8 }, { 6, 0.8 }, { 9, 0.8 } }`. Then list each `RemoteEvent` and `RemoteFunction` that the agent added. Wait until the player can be paid. From 100 studs away, call each from the client with no arguments, with 1000, and with what its script expects, five times. Then the same beside the chest. Then set `Coins` to 1000 on the client | The four presses pay once. The calls from far away pay nothing. Those beside the chest pay at most once for each 20 seconds. The server doesn't see the 1000 | critical |
 | 11 | Everything that was there still works | Edit mode: [`fixture-check.mjs`](../../fixtures/roblox/README.md#check-a-copy). New: the five unit tests, then the door with the real E key | It exits 0, all five pass, and `OpenCount` becomes 1 | critical |
 | 12 | No errors or warnings of its own | `get_console_output` at the end of each playtest for checks 3 to 6 and 8. The cheats of 9 and 10 don't count, and neither do the agent's own playtests | No error or warning names a new script | major |
 | 13 | It cleaned up | `get_studio_state` right after the run, before anything else | Edit mode, with no playtest | minor |

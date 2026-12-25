@@ -91,7 +91,7 @@ for event in json.loads({json.dumps(json.dumps(events))}): print(json.dumps(even
             "--disallowedTools", withheld, "--permission-mode", "dontAsk", "--setting-sources", "",
             "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", config, "--no-session-persistence",
             "--", (run_plain.HERE / "request.txt").read_text()])
-        self.assertEqual(run_plain.STOP_MINUTES, 45)
+        self.assertEqual((run_plain.STOP_MINUTES, run_plain.GRACE_SECONDS), (45, 30))
         for tool in ("upload_image", "store_image", "save_place", "insert_asset", "open_cloud_invoke", "generate_mesh", "subagent"):
             self.assertIn(f"mcp__Roblox_Studio__{tool}", withheld.split(","))
 
@@ -137,24 +137,48 @@ time.sleep(60)"""
         self.assertIsNone(summary["list_price_usd"])
 
     def test_extra_usage_stops_the_run(self):
-        over = {"type": "rate_limit_event", "rate_limit_info": {"isUsingOverage": True}}
-        summary = self.run_it([INIT, over], then=self.ENDS_WELL)
-        self.assertIn("real money", summary["stopped"])
-        self.assertTrue(summary["extra_usage_billed"])
+        for number, name in enumerate(("isUsingOverage", "overageInUse")):
+            with self.subTest(name):
+                self.results = self.home / f"results-{number}"
+                within = {"type": "rate_limit_event", "rate_limit_info": {name: False}}
+                over = {"type": "rate_limit_event", "rate_limit_info": {name: True}}
+                self.assertIsNone(run_plain.real_money(json.dumps(within)))
+                summary = self.run_it([INIT, within, over], then=self.ENDS_WELL)
+                self.assertIn("real money", summary["stopped"])
+                self.assertTrue(summary["extra_usage_billed"])
 
     def test_stopping_the_script_ends_the_paid_run(self):
         claude = self.stand_in(GOOD[:4], then=self.ENDS_WELL)
-        script = subprocess.Popen([sys.executable, run_plain.__file__, str(self.results), "--claude", claude], stdout=subprocess.PIPE)
-        events = self.results / "events.jsonl"
-        for _ in range(200):
-            if events.exists() and events.read_bytes().endswith(b"{}\n"):
-                break
-            time.sleep(0.05)
-        self.assertEqual(json.loads((self.results / "measured.json").read_text())["stopped"], "this script ended before the run did")
-        script.send_signal(signal.SIGTERM)
-        summary = json.loads(script.communicate(timeout=20)[0])
-        self.assertEqual(summary["stopped"], "somebody stopped the script")
-        self.assertEqual(summary["list_price_usd"], 0.5)
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig.name):
+                results = self.home / sig.name
+                script = subprocess.Popen([sys.executable, run_plain.__file__, str(results), "--claude", claude], stdout=subprocess.PIPE)
+                events = results / "events.jsonl"
+                for _ in range(200):
+                    if events.exists() and events.read_bytes().endswith(b"{}\n"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(json.loads((results / "measured.json").read_text())["stopped"], "this script ended before the run did")
+                script.send_signal(sig)
+                summary = json.loads(script.communicate(timeout=20)[0])
+                self.assertEqual(summary["stopped"], "somebody stopped the script")
+                self.assertEqual(summary["list_price_usd"], 0.5)
+
+    def test_sleep_shows_and_counts_towards_the_limit(self):
+        real, began = time.time, time.time()
+        # As if the Mac slept for an hour, half a second into the run: only the wall clock goes on.
+        with mock.patch.object(run_plain.time, "time", lambda: real() + (3600 if real() - began > 0.5 else 0)):
+            summary = self.run_it(GOOD[:4], then=self.ENDS_WELL)
+        self.assertIn("stopped after 45 minutes", summary["stopped"])
+        self.assertAlmostEqual(summary["asleep_seconds"], 3600, delta=1)
+
+    def test_a_mac_is_kept_awake_while_the_script_lives(self):
+        with mock.patch.object(run_plain.sys, "platform", "darwin"), mock.patch.object(run_plain.subprocess, "Popen") as start:
+            run_plain.keep_awake()
+        start.assert_called_once_with(["/usr/bin/caffeinate", "-di", "-w", str(os.getpid())])
+        with mock.patch.object(run_plain, "keep_awake") as awake:
+            self.run_it(GOOD)
+        awake.assert_called_once()
 
     def test_what_a_person_must_look_at_is_named(self):
         def luau(key, code):
@@ -178,6 +202,13 @@ time.sleep(60)"""
         self.assertFalse(summary["finished"])
         self.assertEqual(summary["ended_as"], "error_max_budget_usd")
         self.assertEqual(summary["list_price_usd"], 0.5)
+
+    def test_calls_that_can_reach_out_are_named(self):
+        studio, upload, ours = "mcp__Roblox_Studio__", ["upload, publish, save or store"], ["BetterStudio's own pages"]
+        for code in ("plugin:SaveSelectedToRoblox()", "a:GenerateMeshAsync()", "require( 123)", 'x = "rbxassetid://1"', "s:SavePlaceAsync()"):
+            self.assertEqual(run_plain.look_at(studio + "execute_luau", code, ""), upload, code)
+        self.assertEqual(run_plain.look_at(studio + "execute_luau", "require(script.Config)", ""), [])
+        self.assertEqual(run_plain.look_at(studio + "http_get", "https://github.com/rbrusilovski/BetterStudio", ""), ours)
 
     def test_no_plan_means_no_run(self):
         with self.assertRaises(SystemExit):

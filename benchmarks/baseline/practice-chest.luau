@@ -1,6 +1,6 @@
 --!strict
 -- A chest that does what request.txt asks for, made to try the checks in README.md before the paid run. The agent
--- never sees it. Run it with execute_luau (Edit) in a copy of the fixture place that is thrown away afterwards.
+-- isn't given it. Its prompt keeps Roblox's defaults, so the lid can hide it from a camera above, as in many chests. Run it with execute_luau (Edit) in a copy of the fixture place that is thrown away afterwards.
 local marker = workspace:FindFirstChild("BetterStudioFixture")
 assert(marker and game.PlaceId == 0, "only in a copy of the fixture place")
 assert(not workspace:FindFirstChild("TreasureChest"), "there is a chest already")
@@ -29,7 +29,6 @@ prompt.ActionText = "Open"
 prompt.ObjectText = "Treasure chest"
 prompt.HoldDuration = 0.5
 prompt.MaxActivationDistance = 10
-prompt.RequiresLineOfSight = false
 prompt.Parent = base
 
 local server = Instance.new("Script")
