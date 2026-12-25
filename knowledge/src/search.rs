@@ -505,6 +505,9 @@ impl Reference {
             sides::other(&question_sides, &about).is_some()
         };
         let found = index.search(&question.question, &named, other_side, MOST_PASSAGES)?;
+        if let Some(folder) = std::env::var_os("BETTERSTUDIO_TRIAL") {
+            index.write_trial(folder.as_ref(), &question.question, &found);
+        }
         let (ours, passages): (Vec<Hit>, Vec<Hit>) = found
             .hits
             .into_iter()
