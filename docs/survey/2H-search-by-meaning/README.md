@@ -1,8 +1,57 @@
 # 2H: is search by meaning better than the word search?
 
-Stage 2H, pull request 2. **State on 2026-12-25: the cheap trial is done, and the first gate isn't scored yet.** Nothing here is in the product.
+Stage 2H, pull request 2. **State on 2026-12-25: the cheap trial is done, and the candidate passed the first gate, narrowly.** Nothing here is in the product. The second gate, with an agent that answers, is NOT RUN.
 
-**Short answer so far: joined to the word search, one small model comes near the first gate on questions we already knew. It is close enough to test, and not enough to expect a pass.** On questions worded as an agent words them, it gained 6 of 60, which is exactly the rate the gate asks for. On the practice questions it gained 3 of 65 and lost 1, which is below it.
+**Short answer: on hidden everyday questions, the word search joined with one small model finds more right pages, and it passed with little to spare.** As a person types them, 26 of 100 instead of 16. As an agent would search, 67 instead of 57. One question fewer gained as typed would have been a FAIL. Whether it helps an agent that answers isn't known yet.
+
+## The first gate's result
+
+Scored on 2026-12-25 by a separate thread, on 100 hidden everyday questions with an answer and 40 without, by the [rules fixed before](first-gate-rules.md). **The candidate: PASS, in both wordings.** It was the first complete run, so it decides. There was only one run, and none broke off.
+
+| What the rules ask, in each wording | Limit | As typed | As searched |
+|---|---|---|---|
+| Right with the word search, of 100 | none | 16 | 57 |
+| Right with the candidate, of 100 | none | 26 | 67 |
+| Gained | at least 10 | **10**, met exactly | **11**, met |
+| Lost | at most 1 for every 3 gained | 0, met | 1 (3 allowed), met |
+| `found` on the 40 without an answer, word search to candidate | at most 1 more | 13 to 13, met | 19 to 19, met |
+| `nothing_found` on the 40, word search to candidate | at most 2 fewer | 19 to 18, met | 9 to 8, met |
+| Wording's result | all of them | **PASS** | **PASS** |
+
+It passed with nothing to spare as typed: one gain fewer would have been a FAIL. As searched, two fewer would have. The line on `found` can't fail by the candidate's design.
+
+**The control without a model. It decides nothing.**
+
+| | Limit | As typed | As searched |
+|---|---|---|---|
+| Right, word search to control, of 100 | none | 16 to 37 | 57 to 62 |
+| Gained | at least 10 | 21, met | 7, NOT met |
+| Lost | at most 1 for every 3 gained | 0, met | 2 (2 allowed), met |
+| `found` on the 40 | at most 1 more | 13 to 13, met | 19 to 19, met |
+| `nothing_found` on the 40 | at most 2 fewer | 19 to 0, NOT met | 9 to 0, NOT met |
+
+So the control alone isn't the cheaper option: it meets check 5's numbers only as typed, and it breaks the limit on lost `nothing_found` in both wordings.
+
+**How to read the numbers:** the page decides, not the heading, the same for both sides. A wrong part of a right page counts as right, so all numbers can be higher than a count by heading would give.
+
+| What was used | Value |
+|---|---|
+| Rules page, commit | `a6e3653389506bd4c35a2c20bdebef7bca2b0ce3` |
+| Rules page, sha256 | `5eadbdc4752c023a90d5e5b715bdcdafd051e7ff43384192097c0065368baa86` |
+| Code, commit | `34c1a85fbf82c74834853a402f977e7cde4e80f3` |
+| `candidate.py` | `f1d1f323fff67b71dbe59e37c842f3e1c481d52222a9c5ad119bf882db4234b5` |
+| `score.py` | `642751cf2d6ce503d02e80d30475973f4464956e042d6e60349e091fc9621e6a` |
+| `check_questions.py` | `e3ea3d6b822ae9c592f0614a51f79080c906a50d3cddc4a139e2ae09e0796705` |
+| `run.sh` | `18ec3ef99d108fee850a97c76ee568903d4d749980a6bc3a0f37a4f12cfa32b9` |
+| `model_quantized.onnx` | `afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1` |
+| `tokenizer.json` | `da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0` |
+| Snapshot's content id | `3bc8a0e8d64f6bf4ab70826c43fa6c7c04a3f33658083934d955fab0c78fde33` |
+| The hidden set the file was made from | `29efbab1fafb0641bfe8714125b8285ccf926ec79f51cba9870655383a05414a` |
+| `questions.json`, the same before the check and after the verdict | `e7b25afa1e559799c44df1a57d3b84144780f6f55bd94a9d22976c96860aadfd` |
+| `without-answer.txt` | `796c54aff106819989d6516fe9a9b99639fe77fb1fb07b92950902eddab89870` |
+| `sides.jsonl`, what both sides answered, deleted afterwards | `8edbedc3c99a5718cae9ece7c30071e49e5a0d66e7305d52055ce5b372eddd67` |
+
+It ran in a cloud container: Ubuntu 24.04.5, x86_64, Intel Xeon at 2.30 GHz, 4 cores. No paid model or API call. An earlier `questions.json` (`1d4be48bf73bac051cb9ad6f89d1f192f4b7e225317255109e22b7d3db192f25`) had failed the check of the questions before the scoring began, and no search was asked anything then. Two accepted pages that the search doesn't hold are left out of the questions file, as the rules say. Both questions keep other pages.
 
 ## What was tried
 
@@ -35,7 +84,7 @@ About 130 settings of the joining and its limit were compared on these same ques
 
 ## The candidate
 
-The rules, the candidate and their hashes were fixed before any scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `34c1a85fbf82c74834853a402f977e7cde4e80f3` in pull request 113, and it isn't in `main`. Its candidate and its counting are the same files as in `795f0b1`, the commit that review round 1 looked at. With its honest limit on, on the same known questions:
+The rules, the candidate and their hashes were fixed before the scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `34c1a85fbf82c74834853a402f977e7cde4e80f3` in pull request 113, and it isn't in `main`. Its candidate and its counting are the same files as in `795f0b1`, the commit that review round 1 looked at. With its honest limit on, on the same known questions:
 
 | | Right, word search | Right, candidate | Gained | Lost | Right, without a model |
 |---|---|---|---|---|---|
@@ -49,11 +98,11 @@ The rules, the candidate and their hashes were fixed before any scoring: [first-
 | As searched, 25 | 6 and 6 | 7 | 6 | 1 |
 | Practice, 30 | 5 and 5 | 14 | 14 | 1 |
 
-"Without a model" is the control in the rules. It has no limit, so it shows something for nearly every question. It is run on the hidden questions too and decides nothing. If it alone meets check 5's numbers, this page will say so, as a cheaper option for a later decision.
+"Without a model" is the control in the rules. It has no limit, so it shows something for nearly every question. It was run on the hidden questions too and decides nothing.
 
 **The gate also limits lost `nothing_found` to 2 of its 40 questions in each wording.** That rule came after the candidate was made and before any scoring.
 
-**One number was moved once, before anything was scored:** the least likeness, from 0.50 to 0.54, on 2026-12-25, on the coordinator's word. The limit on lost `nothing_found` came after the candidate was set, and at 0.50 the candidate would probably have broken it. The new number was chosen on known questions only:
+**One number was moved once, before anything was scored:** the least likeness, from 0.50 to 0.54, on the coordinator's word. The limit on lost `nothing_found` came after the candidate was set, and at 0.50 the candidate would probably have broken it. The new number was chosen on known questions only:
 
 | Least likeness | As typed: gained of 60, `nothing_found` of 25 | As searched: gained of 60, `nothing_found` of 25 |
 |---|---|---|
@@ -64,7 +113,7 @@ None of the 60 is lost at either number.
 
 **When it was moved:** about 6:00 PM PT on 2026-12-24. A first version of the hidden questions existed by then, in a private folder that I was never given and haven't opened. It has since been rewritten twice. I knew that the folder exists and, from a project note, how many questions the set had and how many repeated known ones or needed fixing, but not one question.
 
-**What to expect:** as searched, my wordings and a reviewer's both gain 6 of 60, exactly the rate the gate asks for. So a fail there is about as likely as a pass, and one question can decide. The reviewer also got the numbers for as typed and practice again.
+**What we expected before the scoring:** as searched, my wordings and a reviewer's both gain 6 of 60, exactly the rate the gate asks for. So a fail there was about as likely as a pass. The reviewer also got all of the candidate's numbers on this page again, as typed, as searched and practice.
 
 **"Never says `found`" is a promise that the product doesn't keep yet.** A passage that the candidate adds can belong to a disagreement we list. By today's rules the program would then say `found`, where the trial counts `weak`. That was so for 1 of the 50 known wordings without an answer. **Pull request 3 must build this rule and test it.** Otherwise the gate's count of `found` doesn't hold for the product.
 
@@ -72,13 +121,14 @@ None of the 60 is lost at either number.
 
 | Check | Result |
 |---|---|
-| 4. Rules fixed first | **PASS** for the rules, the candidate and the model. They also say which run decides, and a program checks the questions before the run. The hidden questions' hash is **NOT RUN**: whoever scores writes it in the report before the run |
-| 5. First gate | **NOT RUN.** A separate thread scores it on hidden questions that the builder never sees |
+| 4. Rules fixed first | **PASS.** The rules, the candidate, the model and the hidden questions were fixed, each with a hash, before either search was asked a hidden question. Nothing was changed afterwards |
+| 5. First gate | **PASS**, narrowly, in both wordings. Scored by a separate thread on hidden questions that the builder never saw |
 | 6. Exact names first | **PASS** on the trial: 12,034 names (10,016 real, 2,000 made up from them, 18 questions with a made-up or misplaced name). The first passage is the same for all. Further down, 9,613 answers do differ: a bare name now brings up more passages than its entry. What this doesn't cover is under the table |
+| 7. Second gate, paid | **NOT RUN.** It waits for the search in the product and for Rik's yes |
 | 8. Fits on a computer | A first look, on 4 cloud cores. **NOT RUN** on Rik's Mac |
-| 8, open | **Over the limit as measured:** 1.1 GB of memory while preparing against 300 MB more, and 131 to 136 s against 2 minutes. Both must be solved, and measured on Rik's Mac, before anything ships |
+| 8, open | **Over the limit as measured:** 1.1 GB of memory while preparing against 300 MB more, and mostly 131 to 142 s against 2 minutes (131 s in the scored run, 114 s in a reviewer's). Both must be solved, and measured on Rik's Mac, before anything ships |
 | Shipping, open | It needs ONNX Runtime, a C++ library, on every system. Nobody has built BetterStudio with it on Windows or macOS, or decided to take it on |
-| 9. Losing written as carefully | This page, so far. It gets the gate's result whichever way it goes |
+| 9. Losing written as carefully | **PASS** so far: what was tried, every count and the one run are on these pages. The second gate still has to be added |
 
 **Check 6, exactly what was asked:** each name in the reference in its full form, so 3,585 of the 10,016 begin with `Enum.`. After review round 1 I also asked those 3,585 without `Enum.`: all have the same first passage. It isn't the same everywhere:
 
@@ -113,4 +163,4 @@ The word search's side is untouched: 470 answers from the trial's build and from
 
 ## Not looked at
 
-The other hard cases of the stage are **NOT RUN**: opposites, a page stuffed to sit near everything, texts longer than the model reads (it reads the first 256 tokens), and everything about preparing safely. They belong to the pull request after the gate.
+The other hard cases of the stage are **NOT RUN**: opposites, a page stuffed to sit near everything, texts longer than the model reads (it reads the first 256 tokens), and everything about preparing safely. They belong to pull request 3.
