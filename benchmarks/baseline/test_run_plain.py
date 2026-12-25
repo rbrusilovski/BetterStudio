@@ -2,8 +2,12 @@
 
 import json
 import os
+import re
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,7 +18,7 @@ STUDIO = "mcp__Roblox_Studio__execute_luau"
 INIT = {"type": "system", "subtype": "init", "claude_code_version": "9", "tools": ["WebFetch", "WebSearch", STUDIO],
         "mcp_servers": [{"name": "Roblox_Studio", "status": "connected"}]}
 RESULT = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 3, "duration_api_ms": 2500,
-          "total_cost_usd": 0.5, "result": "Built it.", "permission_denials": [{}],
+          "total_cost_usd": 0.5, "result": "Built it.", "permission_denials": [{"tool_use_id": "z"}],
           "modelUsage": {"claude-opus-5-6": {"inputTokens": 1, "outputTokens": 2, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 4},
                          "claude-haiku-5-5": {"inputTokens": 10, "outputTokens": 20}}}
 
@@ -65,14 +69,36 @@ for event in json.loads({json.dumps(json.dumps(events))}): print(json.dumps(even
         self.assertEqual((self.results / "final-message.md").read_text(), "Built it.\n")
         self.assertEqual(run_plain.summarize(self.results), summary)
 
-    def test_only_the_plan_and_no_betterstudio_reach_the_run(self):
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "CLAUDECODE": "1", "BETTERSTUDIO_DAEMON_ADDR": "x"}):
+    def test_the_run_is_started_exactly_so(self):
+        """Every word here keeps the run plain, limited or harmless. Change one only on purpose."""
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "CLAUDECODE": "1", "BETTERSTUDIO_DAEMON_ADDR": "x",
+                                          "DISABLE_PROMPT_CACHING": "1", "CLAUDE_CONFIG_DIR": "/c"}):
             self.run_it(GOOD)
         argv, env, files = json.loads((self.home / "started.json").read_text())
-        self.assertFalse([k for k in env if k.startswith(("ANTHROPIC_", "CLAUDE", "BETTERSTUDIO_"))])
+        self.assertLessEqual(set(env) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}, {
+            "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "CLAUDE_CONFIG_DIR",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"})
         self.assertEqual(files, [])
-        self.assertEqual(argv[argv.index("--max-budget-usd") + 1], "8")
-        self.assertEqual(argv[-1], (run_plain.HERE / "request.txt").read_text())
+        config = argv[argv.index("--mcp-config") + 1]
+        studio = ("character_navigation execute_luau get_best_practices get_console_output get_roblox_skill get_studio_state "
+                  "http_get inspect_instance list_roblox_skills list_roblox_studios multi_edit screen_capture script_grep "
+                  "script_read script_search search_game_tree start_stop_play user_keyboard_input user_mouse_input").split()
+        withheld = argv[argv.index("--disallowedTools") + 1]
+        self.assertEqual(argv[1:], [
+            "-p", "--output-format", "stream-json", "--verbose", "--model", "claude-opus-5-6", "--effort", "high",
+            "--max-budget-usd", "8", "--tools", "WebFetch,WebSearch",
+            "--allowedTools", ",".join(["WebFetch", "WebSearch"] + [f"mcp__Roblox_Studio__{tool}" for tool in studio]),
+            "--disallowedTools", withheld, "--permission-mode", "dontAsk", "--setting-sources", "",
+            "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", config, "--no-session-persistence",
+            "--", (run_plain.HERE / "request.txt").read_text()])
+        self.assertEqual(run_plain.STOP_MINUTES, 45)
+        for tool in ("upload_image", "store_image", "save_place", "insert_asset", "open_cloud_invoke", "generate_mesh", "subagent"):
+            self.assertIn(f"mcp__Roblox_Studio__{tool}", withheld.split(","))
+
+    def test_no_studio_tool_is_forgotten(self):
+        recorded = run_plain.HERE.parents[1] / "adapters/studio/tests/fixtures/tools/0.751.0.7511598-macos.json"
+        names = set(re.findall(r'"name": ?"([a-z_]+)"', recorded.read_text()))
+        self.assertEqual(names, set(run_plain.STUDIO_TOOLS) | set(run_plain.WITHHELD_TOOLS))
 
     def test_another_mcp_server_stops_the_run(self):
         other = {**INIT, "mcp_servers": INIT["mcp_servers"] + [{"name": "betterstudio", "status": "connected"}]}
@@ -85,13 +111,67 @@ for event in json.loads({json.dumps(json.dumps(events))}): print(json.dumps(even
         self.assertIn("failed", run_plain.not_plain(json.dumps({**INIT, "mcp_servers": [{"name": "Roblox_Studio", "status": "failed"}]})))
         self.assertIn("missing", run_plain.not_plain(json.dumps({**INIT, "tools": ["WebFetch"]})))
 
-    def test_out_of_time_is_reported_and_use_is_unknown_not_zero(self):
+    # A stand-in that, like Claude Code, writes its last event on SIGINT, after the call that was cut off.
+    ENDS_WELL = f"""
+import signal
+def last(*_):
+    for event in json.loads({json.dumps(json.dumps([answer("b", True), RESULT]))}): print(json.dumps(event), flush=True)
+    os._exit(0)
+signal.signal(signal.SIGINT, last)
+print("{{}}", flush=True)
+time.sleep(60)"""
+
+    def test_out_of_time_keeps_what_was_used(self):
         with mock.patch.object(run_plain, "STOP_MINUTES", 0.03):
-            summary = self.run_it(GOOD[:-1], then="time.sleep(60)")
+            summary = self.run_it(GOOD[:4], then=self.ENDS_WELL)
         self.assertFalse(summary["finished"])
         self.assertIn("stopped after", summary["stopped"])
-        self.assertIsNone(summary["tokens"])
+        self.assertEqual((summary["tokens"]["input"], summary["list_price_usd"]), (11, 0.5))
+        self.assertEqual(summary["tool_errors"], {STUDIO: 1})  # "a", and not "b", which our stop cut off
+
+    def test_a_run_that_does_not_end_is_killed_and_its_use_is_unknown_not_zero(self):
+        with mock.patch.object(run_plain, "STOP_MINUTES", 0.02), mock.patch.object(run_plain, "GRACE_SECONDS", 1):
+            summary = self.run_it(GOOD[:-1], then="import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(60)")
         self.assertLess(summary["wall_seconds"], 20)
+        self.assertIsNone(summary["tokens"])
+        self.assertIsNone(summary["list_price_usd"])
+
+    def test_extra_usage_stops_the_run(self):
+        over = {"type": "rate_limit_event", "rate_limit_info": {"isUsingOverage": True}}
+        summary = self.run_it([INIT, over], then=self.ENDS_WELL)
+        self.assertIn("real money", summary["stopped"])
+        self.assertTrue(summary["extra_usage_billed"])
+
+    def test_stopping_the_script_ends_the_paid_run(self):
+        claude = self.stand_in(GOOD[:4], then=self.ENDS_WELL)
+        script = subprocess.Popen([sys.executable, run_plain.__file__, str(self.results), "--claude", claude], stdout=subprocess.PIPE)
+        events = self.results / "events.jsonl"
+        for _ in range(200):
+            if events.exists() and events.read_bytes().endswith(b"{}\n"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(json.loads((self.results / "measured.json").read_text())["stopped"], "this script ended before the run did")
+        script.send_signal(signal.SIGTERM)
+        summary = json.loads(script.communicate(timeout=20)[0])
+        self.assertEqual(summary["stopped"], "somebody stopped the script")
+        self.assertEqual(summary["list_price_usd"], 0.5)
+
+    def test_what_a_person_must_look_at_is_named(self):
+        def luau(key, code):
+            return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": key, "name": STUDIO, "input": {"code": code}}]}}
+        search = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w", "name": "WebSearch", "input": {"query": "chest"}}]}}
+        page = answer("w", False)
+        page["message"]["content"][0]["content"] = [{"type": "text", "text": "github.com/rbrusilovski/BetterStudio"}]
+        quiet = answer("q", False)
+        quiet["message"]["content"][0]["content"] = "Error: Could not find BetterStudioFixture"
+        gone = answer("g", True)
+        gone["message"]["content"][0]["content"] = "<tool_use_error>Error: No such tool available: x</tool_use_error>"
+        summary = self.run_it([INIT, luau("u", "AssetService:CreateAssetAsync(x)"), answer("u", False), search, page,
+                               luau("q", "print(1)"), quiet, luau("g", ""), gone, RESULT])
+        self.assertEqual([(hit["tool"], hit["what"]) for hit in summary["look_at"]],
+                         [(STUDIO, "upload, publish, save or store"), ("WebSearch", "BetterStudio's own pages")])
+        self.assertEqual(summary["tool_errors"], {STUDIO: 1})
+        self.assertEqual(summary["refused_calls"], 2)  # "g", and the one the last event names
 
     def test_out_of_money_is_not_finished(self):
         summary = self.run_it([INIT, {**RESULT, "subtype": "error_max_budget_usd", "is_error": True}], then="sys.exit(1)")

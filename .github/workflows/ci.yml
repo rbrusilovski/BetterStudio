@@ -2,7 +2,7 @@ name: CI
 
 # Format, lint and test the Rust workspace on Windows (MSVC) and macOS, as decisions 0003 and
 # 0004 describe. Tests that need a live Studio are #[ignore]d and never run here. The fixtures
-# job runs the fixture tests on Linux when fixtures/ or this file change.
+# job runs the fixture tests on Linux when fixtures/, benchmarks/baseline/ or this file change.
 
 on:
   pull_request:
@@ -69,10 +69,10 @@ jobs:
       - name: SDK tests with serde_json's preserve_order on
         run: cargo test -p betterstudio-sdk --locked --features test-preserve-order
 
-  # The fixture tests (fixtures/roblox, fixtures/blender and the Roblox fixture checker) need no
+  # The fixture tests (fixtures/roblox, fixtures/blender, benchmarks/baseline and the Roblox fixture checker) need no
   # Studio and take seconds. The trigger above is shared with the rust jobs, so a paths filter
   # there would skip them too; instead this job's first step looks at the diff and the test
-  # steps run only when fixtures/ or this file changed.
+  # steps run only when fixtures/, benchmarks/baseline/ or this file changed.
   fixtures:
     runs-on: ubuntu-latest
     timeout-minutes: 15
