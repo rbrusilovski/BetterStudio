@@ -1,0 +1,38 @@
+name: Spike (temporary)
+on:
+  push:
+    branches: [claude/project-thread-lvocee]
+permissions:
+  contents: read
+jobs:
+  spike:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, file: onnxruntime-linux-x64-1.29.0.tgz, lib: onnxruntime-linux-x64-1.29.0/lib/libonnxruntime.so.1.29.0 }
+          - { os: windows-latest, file: onnxruntime-win-x64-1.29.0.zip, lib: onnxruntime-win-x64-1.29.0/lib/onnxruntime.dll }
+          - { os: macos-latest, file: onnxruntime-osx-arm64-1.29.0.tgz, lib: onnxruntime-osx-arm64-1.29.0/lib/libonnxruntime.1.29.0.dylib }
+    defaults:
+      run:
+        shell: bash
+        working-directory: spike
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: rustup toolchain install
+      - run: |
+          curl --fail -sSLO https://github.com/microsoft/onnxruntime/releases/download/v1.29.0/${{ matrix.file }}
+          case ${{ matrix.file }} in *.zip) 7z x -y -bso0 ${{ matrix.file }};; *) tar xzf ${{ matrix.file }};; esac
+          ls -l ${{ matrix.file }} ${{ matrix.lib }}
+          npm pack kontexta-reranker-model@1.1.0 > /dev/null 2>&1
+          tar xzf kontexta-reranker-model-1.1.0.tgz
+      - run: cargo build --release
+      - run: |
+          ls -l target/release/spike*
+          target/release/spike "$PWD/${{ matrix.lib }}" package/models/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx tokens.json vectors.bin
+          (sysctl -n machdep.cpu.brand_string || grep -m1 'model name' /proc/cpuinfo) 2>/dev/null
+      - uses: actions/upload-artifact@v4
+        with: { name: "vectors-${{ matrix.os }}", path: spike/vectors.bin }
