@@ -18,7 +18,7 @@ use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{
     MISSING_WITHOUT_ENGINE_DATA, Manifest, Snapshot, SnapshotSource, Standing,
 };
-use betterstudio_knowledge::update::{self, Left};
+use betterstudio_knowledge::update::{self, Left, Switched};
 use betterstudio_knowledge::worse::{Count, Judged, judge};
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
@@ -627,36 +627,38 @@ pub fn use_update(out: Output) -> u8 {
         let place = Place::of_this_user()?;
         let comparing = &mut || out.note(COMPARING);
         let done = update::use_update(&place, &Sources::pinned(), comparing)?;
-        let mut notes = vec!["The update is in use now.".to_string()];
-        notes.push(match (done.left, &done.no_way_back) {
-            (Left::WasDamaged, _) => {
-                "The copy that was in use until now was damaged, so it was deleted.".into()
-            }
-            (_, None) => {
-                "The copy from before is kept: `betterstudio knowledge back` returns to it.".into()
-            }
-            (_, Some(why)) => format!("Nobody can go back to the copy from before: {why}."),
-        });
-        if !done.compared {
-            notes.push(
-                "Nothing was compared, because no copy on this computer could answer.".into(),
-            );
-        }
-        if done.engine_data_not_compared {
-            notes.push(
-                "Its engine data was compared with nothing, because the copy from before has none. \
-                 So this comparison doesn't make it count as checked."
-                    .into(),
-            );
-        }
-        if !done.old_one_deleted {
-            notes.push(STILL_OPEN.into());
-        }
-        Ok(Shown::new(place, Some(done.now), notes))
+        Ok(used(place, done))
     };
     finish(out, run().map_err(|err| front(&err)), |shown| {
         show(out, KnowledgeCommand::Use, shown)
     })
+}
+
+fn used(place: Place, done: Switched) -> Shown {
+    let mut notes = vec!["The update is in use now.".to_string()];
+    notes.push(match (done.left, &done.no_way_back) {
+        (Left::WasDamaged, _) => {
+            "The copy that was in use until now was damaged, so it was deleted.".into()
+        }
+        (_, None) => {
+            "The copy from before is kept: `betterstudio knowledge back` returns to it.".into()
+        }
+        (_, Some(why)) => format!("Nobody can go back to the copy from before: {why}."),
+    });
+    if !done.compared {
+        notes.push("Nothing was compared, because no copy on this computer could answer.".into());
+    }
+    if done.engine_data_not_compared {
+        notes.push(
+            "Its engine data was compared with nothing, because the copy from before has none. \
+             So this comparison doesn't make it count as checked."
+                .into(),
+        );
+    }
+    if !done.old_one_deleted {
+        notes.push(STILL_OPEN.into());
+    }
+    Shown::new(place, Some(done.now), notes)
 }
 
 /// `knowledge back`.
@@ -1356,6 +1358,41 @@ mod tests {
         world.move_to('3', "2026-02-03T00:00:00Z");
         world.only_fetch(&place).unwrap();
         (dir, world, Shown::new(place, None, Vec::new()))
+    }
+
+    /// The engine data a person takes back is no update, but answers change. An update that has it
+    /// while the copy in use doesn't was compared without it.
+    #[test]
+    fn engine_data_that_only_the_new_copy_has_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place::at(dir.path().join("knowledge")).unwrap();
+        let mut world = World::new();
+        let compared_with_nothing = |world: &World| {
+            let done = update::use_update(&place, &world.sources, &mut || {}).unwrap();
+            let notes = used(place.clone(), done).notes.join("\n");
+            notes.contains("Its engine data was compared with nothing")
+        };
+        world.fetch(&place).unwrap();
+        world.move_to('3', "2026-02-03T00:00:00Z");
+        world.only_fetch(&place).unwrap();
+        assert!(!compared_with_nothing(&world));
+
+        fetch::remove_engine_data(&place).unwrap();
+        fetch::allow_engine_data(&place).unwrap();
+        world.move_to('4', "2026-02-04T00:00:00Z");
+        world.only_fetch(&place).unwrap();
+        assert!(compared_with_nothing(&world));
+
+        fetch::remove_engine_data(&place).unwrap();
+        fetch::allow_engine_data(&place).unwrap();
+        for says in [
+            "Only what rests on engine data changes",
+            "No answer changes",
+        ] {
+            let done = world.only_fetch(&place).unwrap();
+            let shown = fetched(Output { json: true }, place.clone(), done, None).unwrap();
+            assert!(shown.notes.join("\n").contains(says), "{:?}", shown.notes);
+        }
     }
 
     /// Another command takes the update away while `changes` compares it. The copy in use is fine.

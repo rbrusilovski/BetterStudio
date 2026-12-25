@@ -1157,4 +1157,13 @@ items:
     let used = shop.use_it();
     assert!(used.compared && used.engine_data_not_compared);
     assert!(!shop.is_checked());
+
+    // The message that the copy in use has already isn't new.
+    refuse(&shop, true);
+    put_crate(&mut shop, &warned, &warned_part);
+    shop.update('d');
+    shop.use_it();
+    refuse(&shop, false);
+    shop.update('e');
+    assert_eq!(exact_lost(&shop).1, Vec::<String>::new());
 }
