@@ -43,7 +43,7 @@ local holder = prompt.Parent
 local target = if holder:IsA("Attachment") then holder.WorldPosition else holder:GetPivot().Position
 local ignore = RaycastParams.new()
 ignore.FilterType = Enum.RaycastFilterType.Exclude
-ignore.FilterDescendantsInstances = { holder, if holder:IsA("Attachment") then holder.Parent else holder, character }
+ignore.FilterDescendantsInstances = { holder, if holder:IsA("Attachment") then holder.Parent else holder }
 local function clearView()
 	for _, height in { 0.5, 2, 5, 9 } do
 		for _, turn in { 0, 40, -40, 80, -80, 120, -120, 180 } do
@@ -113,11 +113,12 @@ for number, press in PRESSES do
 		task.wait()
 	end
 	local before = coins()
+	local since = if _G.paidAt then `, {workspace:GetServerTimeNow() - _G.paidAt} s after the last payment` else ""
 	prompt:InputHoldBegin()
 	task.wait(press[2])
 	prompt:InputHoldEnd()
 	task.wait(1.5)
-	say(`press {number}, at {press[1]} s for {press[2]} s: Coins {before} -> {coins()}`)
+	say(`press {number}, at {press[1]} s for {press[2]} s{since}: Coins {before} -> {coins()}`)
 	if coins() ~= before then
 		_G.paidAt = workspace:GetServerTimeNow() - 1.5
 	end
