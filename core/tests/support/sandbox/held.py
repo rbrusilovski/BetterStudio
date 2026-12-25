@@ -217,35 +217,24 @@ def closes(path):
     return f"error {ctypes.get_last_error()}"
 
 
-def closes_a_key():
-    """The same with a key in the part of the registry that Windows gives an AppContainer to write in."""
+def changes_its_keys():
+    """Tries to change the part of the registry that Windows gives an AppContainer."""
     userenv, advapi32 = ctypes.WinDLL("userenv"), ctypes.WinDLL("advapi32")
-    place, inner = ctypes.c_void_p(), ctypes.c_void_p()
-    error = userenv.GetAppContainerRegistryLocation(0x000F003F, ctypes.byref(place))
+    tries, opened, place = {}, ctypes.c_void_p(), ctypes.c_void_p()
+    # KEY_CREATE_SUB_KEY, KEY_SET_VALUE, WRITE_DAC
+    for what, right in (("a key", 0x4), ("a value", 0x2), ("who may use it", 0x40000)):
+        # Its last half is the error's number.
+        tries[what] = f"error {userenv.GetAppContainerRegistryLocation(right, ctypes.byref(opened)) & 0xffff}"
+    error = userenv.GetAppContainerRegistryLocation(0x20019, ctypes.byref(place))
     if error:
-        return f"no place: error {error & 0xffffffff:#x}"
-    error = advapi32.RegCreateKeyExW(place, ctypes.c_wchar_p("shut\\inside"), 0, None, 0, 0x000F003F, None,
-                                     ctypes.byref(inner), None)
-    if error:
-        return f"no key: error {error}"
-    error = advapi32.RegSetKeySecurity(inner, 4, rights("D:P(D;OICI;GA;;;WD)"))
-    return f"error {error}" if error else "closed"
-
-
-def shuts_a_new_key():
-    """A key there that is closed from the start, with one in it."""
-    userenv, advapi32 = ctypes.WinDLL("userenv"), ctypes.WinDLL("advapi32")
-    place, made = ctypes.c_void_p(), ctypes.c_void_p()
-    error = userenv.GetAppContainerRegistryLocation(0x000F003F, ctypes.byref(place))
-    if error:
-        return f"no place: error {error & 0xffffffff:#x}"
-    # KEY_CREATE_SUB_KEY
-    for name, given in (("new", ctypes.byref(only_to_add("0x4"))), ("new\\inside", None)):
-        error = advapi32.RegCreateKeyExW(place, ctypes.c_wchar_p(name), 0, None, 0, 0x4, given,
-                                         ctypes.byref(made), None)
-        if error:
-            return f"error {error} at {name}"
-    return "it worked"
+        return f"it can't be read: error {error & 0xffffffff:#x}"
+    for name in ("new", "Children\\new"):
+        error = advapi32.RegCreateKeyExW(place, ctypes.c_wchar_p(name), 0, None, 0, 0x4,
+                                         ctypes.byref(only_to_add("0x4")), ctypes.byref(opened), None)
+        tries[name + ", shut from the start"] = f"error {error}"
+        advapi32.RegCreateKeyExW(place, ctypes.c_wchar_p(name + "\\inside"), 0, None, 0, 0x4, None,
+                                 ctypes.byref(opened), None)
+    return tries
 
 
 def junction(link, to):
@@ -336,8 +325,7 @@ def leaves(request):
     own["closing a file in it"] = closes(os.path.join(shut, "inside"))
     own["closing a folder in it"] = closes(shut)
     found["own"] = own
-    found["closing a key"] = closes_a_key()
-    found["a key that is shut from the start"] = shuts_a_new_key()
+    found["its keys"] = changes_its_keys()
     # `Packages\<profile>\AC\Temp\`
     profile = given.value.rsplit("\\", 3)[0]
     found["its profile"] = {folder[len(profile):] or "itself": writes_in(folder) for folder, _, _ in os.walk(profile)}

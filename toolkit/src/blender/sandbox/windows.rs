@@ -30,8 +30,9 @@ use windows_sys::Win32::Foundation::{
     STATUS_DLL_NOT_FOUND,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS,
-    SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W,
+    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    SE_OBJECT_TYPE, SE_REGISTRY_KEY, SET_ACCESS, SetEntriesInAclW, SetNamedSecurityInfoW,
+    TRUSTEE_IS_SID, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, GetAppContainerFolderPath,
@@ -43,6 +44,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Registry::KEY_READ;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
 use super::super::folder;
@@ -63,6 +65,9 @@ pub use starter::start_if_asked;
 
 /// What the name of each profile starts with. All in small letters, as Windows writes its folder.
 const PROFILE: &str = "betterstudio.blender.";
+
+/// Where Windows keeps each profile's keys, the way `SetNamedSecurityInfoW` names them.
+const KEYS: &str = r"CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage\";
 
 const TRY_AGAIN: &str = "Try again; if it stays like this, tell the person: BetterStudio may need a fix \
                          for this computer";
@@ -89,8 +94,13 @@ impl Holder for AppContainer {
         };
         let profile = Profile::new().map_err(couldnt("Windows made no profile for it"))?;
         profile.clear_what_others_left();
-        allow(folder, profile.sid.0, READ_AND_WRITE)
-            .map_err(couldnt("Blender's folder couldn't be opened to it"))?;
+        allow(
+            SE_FILE_OBJECT,
+            folder.as_os_str(),
+            profile.sid.0,
+            READ_AND_WRITE,
+        )
+        .map_err(couldnt("Blender's folder couldn't be opened to it"))?;
         // Out of Blender's reach, so what it says there is the starter's own word.
         let says = private_folder().map_err(couldnt("it got no folder for its word"))?;
         let word = says.path().join("word");
@@ -169,9 +179,10 @@ const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 /// The same, and write and delete, but not change who may.
 const READ_AND_WRITE: u32 = READ | FILE_GENERIC_WRITE | DELETE;
 
-/// Gives the AppContainer `sid` these rights in `folder` and all that will be in it, and no others.
-fn allow(folder: &Path, sid: PSID, rights: u32) -> io::Result<()> {
-    let folder = wide(folder.as_os_str());
+/// Gives the AppContainer `sid` these rights in a folder, or a key of the registry, and all that will be in it,
+/// and no others.
+fn allow(kind: SE_OBJECT_TYPE, place: &OsStr, sid: PSID, rights: u32) -> io::Result<()> {
+    let place = wide(place);
     let access = EXPLICIT_ACCESS_W {
         grfAccessPermissions: rights,
         grfAccessMode: SET_ACCESS,
@@ -192,8 +203,8 @@ fn allow(folder: &Path, sid: PSID, rights: u32) -> io::Result<()> {
     // null is allowed there.
     unsafe {
         let done = worked(GetNamedSecurityInfoW(
-            folder.as_ptr(),
-            SE_FILE_OBJECT,
+            place.as_ptr(),
+            kind,
             DACL_SECURITY_INFORMATION,
             ptr::null_mut(),
             ptr::null_mut(),
@@ -204,8 +215,8 @@ fn allow(folder: &Path, sid: PSID, rights: u32) -> io::Result<()> {
         .and_then(|()| worked(SetEntriesInAclW(1, &access, old, &mut new)))
         .and_then(|()| {
             worked(SetNamedSecurityInfoW(
-                folder.as_ptr(),
-                SE_FILE_OBJECT,
+                place.as_ptr(),
+                kind,
                 DACL_SECURITY_INFORMATION,
                 ptr::null_mut(),
                 ptr::null_mut(),
@@ -256,13 +267,14 @@ impl Profile {
             _in_use: in_use,
         };
         new.only_to_read(&new.all.join(&new.name))?;
+        new.only_to_read_keys()?;
         Ok(new)
     }
 
     /// Lets Blender only read in the profile's folder, before it runs. It could make a folder there that nobody may
-    /// look into, its owner included, and only an administrator could delete that. Blender works without.
+    /// look into, its owner included, and then BetterStudio couldn't delete that. Blender works without.
     fn only_to_read(&self, folder: &Path) -> io::Result<()> {
-        allow(folder, self.sid.0, READ)?;
+        allow(SE_FILE_OBJECT, folder.as_os_str(), self.sid.0, READ)?;
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
@@ -270,6 +282,18 @@ impl Profile {
             }
         }
         Ok(())
+    }
+
+    /// The same with the keys that Windows made for it in the person's part of the registry.
+    fn only_to_read_keys(&self) -> io::Result<()> {
+        let its_own = format!("{KEYS}{}", self.name);
+        let read = |key: &str| allow(SE_REGISTRY_KEY, key.as_ref(), self.sid.0, KEY_READ);
+        read(&its_own)?;
+        // For AppContainers within this one. Nothing says that every Windows makes it.
+        match read(&format!(r"{its_own}\Children")) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        }
     }
 
     /// Deletes the profiles that daemons left when they were killed. What can't be deleted now is tried again

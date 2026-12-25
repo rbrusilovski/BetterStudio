@@ -556,7 +556,9 @@ fn real_what_held_blender_leaves_goes() {
                 assert!(refused, "{what} in {place}: {made}");
             }
         }
-        assert_eq!(found["a key that is shut from the start"], "it worked");
+        for (what, made) in found["its keys"].as_object().unwrap() {
+            assert_eq!(made, "error 5", "{what} in its keys");
+        }
         temporary = found["its temporary folder"].as_str().unwrap().into();
         assert!(!temporary.starts_with(&own));
     });
