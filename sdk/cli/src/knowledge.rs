@@ -222,7 +222,7 @@ pub fn changes(out: Output, args: &ChangesArgs) -> u8 {
     let look = || {
         let place = Place::of_this_user()?;
         let mut shown = Shown::new(place, None, Vec::new());
-        shown.compare(out, args.all)?;
+        shown.compare(&mut || out.note(COMPARING), args.all)?;
         Ok(shown)
     };
     finish(out, look().map_err(|err| front(&err)), |shown| {
@@ -231,8 +231,9 @@ pub fn changes(out: Output, args: &ChangesArgs) -> u8 {
 }
 
 impl Shown {
-    /// Adds what the update that waits would change, and what to do with it.
-    fn compare(&mut self, out: Output, all: bool) -> Known<()> {
+    /// Adds what the update that waits would change, and what to do with it. `comparing` is called
+    /// when the comparison begins, which takes seconds.
+    fn compare(&mut self, comparing: &mut dyn FnMut(), all: bool) -> Known<()> {
         self.place.check_names()?;
         let in_use = self.place.open_checked()?;
         let waiting = self
@@ -242,48 +243,49 @@ impl Shown {
         let Some(waiting) = waiting else {
             return Err(update::nothing(Spare::Waiting));
         };
-        out.note(COMPARING);
+        comparing();
+        let done = self.add_changes(&in_use, &waiting, all);
+        // Nothing holds the copies still meanwhile. Whatever came out, it is about an update that no
+        // longer waits when another command took it.
+        match self.place.open_spare(Spare::Waiting) {
+            Ok(Some(now)) if now.manifest() == waiting.manifest() => done,
+            Ok(_) => Err(Error::new(
+                ErrorKind::NoOther,
+                "the update that waited isn't there any more: another command used it, deleted it or \
+                 fetched a new one meanwhile",
+            )),
+            Err(err) => Err(cant_compare(err)),
+        }
+    }
+
+    fn add_changes(&mut self, in_use: &Snapshot, waiting: &Snapshot, all: bool) -> Known<()> {
         let right_losses = Sources::pinned().right_losses;
-        let compared = compare(&in_use, &waiting, &Findings::ours()).and_then(|changes| {
-            let judged = judge(&in_use, &waiting, &changes, &right_losses)?;
+        let compared = compare(in_use, waiting, &Findings::ours()).and_then(|changes| {
+            let judged = judge(in_use, waiting, &changes, &right_losses)?;
             Ok((changes, judged))
         });
-        let (changes, judged) = compared.map_err(|err| self.why_not_compared(&waiting, err))?;
+        let (changes, judged) = compared.map_err(|err| {
+            // By itself `err` reads as if the one in use is damaged.
+            match update::unusable(&self.place, &Sources::pinned(), waiting) {
+                Ok(Some(why)) => cant_compare(Error {
+                    why: Some(why),
+                    ..Error::new(ErrorKind::Damaged, "")
+                }),
+                _ => err,
+            }
+        })?;
         let worse = !judged.reasons().is_empty();
         self.changes_text = changes_text(&changes, &judged, all);
         self.in_use = Some(changes.from.clone());
         self.waiting = Some(changes.to.clone());
         self.changes = Some(changes_report(changes, judged, all));
-        self.notes.extend(not_accepted(&in_use)?);
-        let mut what = what_to_do(&self.place, Spare::Waiting, &waiting)?;
+        self.notes.extend(not_accepted(in_use)?);
+        let mut what = what_to_do(&self.place, Spare::Waiting, waiting)?;
         if worse && what == WAITS {
             what = WORSE.into();
         }
         self.notes.push(what);
         Ok(())
-    }
-
-    /// Nothing holds the copies still while two are compared, so `err` can be about `waiting`, which
-    /// another command deleted or somebody changed. By itself it reads as if the one in use is damaged.
-    fn why_not_compared(&self, waiting: &Snapshot, err: Error) -> Error {
-        let now = match self.place.open_spare(Spare::Waiting) {
-            Ok(now) => now.filter(|now| now.manifest() == waiting.manifest()),
-            Err(now) => return cant_compare(now),
-        };
-        if now.is_none() {
-            return Error::new(
-                ErrorKind::NoOther,
-                "the update that waited isn't there any more: another command used it, deleted it or \
-                 fetched a new one meanwhile",
-            );
-        }
-        match update::unusable(&self.place, &Sources::pinned(), waiting) {
-            Ok(Some(why)) => cant_compare(Error {
-                why: Some(why),
-                ..Error::new(ErrorKind::Damaged, "")
-            }),
-            _ => err,
-        }
     }
 }
 
@@ -527,7 +529,7 @@ pub fn fetch(out: Output, args: &FetchArgs) -> u8 {
         if args.with_engine_data {
             fetch::allow_engine_data(&place)?;
         }
-        let lost = names_are_lost(&place);
+        let lost = names_are_lost(&place).or_else(|| damaged_until_now(&place));
         let done = fetch::fetch(&place, &Sources::pinned(), &Curl, &mut |step| {
             out.note(step)
         })?;
@@ -546,6 +548,16 @@ fn names_are_lost(place: &Place) -> Option<String> {
          name was deleted."
             .into()
     })
+}
+
+/// What to say when a fetch puts a new copy in place of a damaged one, which it does at once.
+fn damaged_until_now(place: &Place) -> Option<String> {
+    let err = place.open_checked().err()?;
+    let why = (err.kind == ErrorKind::Damaged).then(|| err.why.unwrap_or(err.message))?;
+    Some(format!(
+        "The copy that was in use until now couldn't be used any more, so the new one replaced it \
+         at once: {why}."
+    ))
 }
 
 fn fetched(out: Output, place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
@@ -568,7 +580,7 @@ fn fetched(out: Output, place: Place, done: Fetched, lost: Option<String>) -> Kn
     }
     let mut shown = Shown::new(place, Some(done.manifest), notes);
     if done.now == Now::Waits {
-        shown.compare(out, false)?;
+        shown.compare(&mut || out.note(COMPARING), false)?;
     }
     Ok(shown)
 }
@@ -1287,28 +1299,85 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use betterstudio_knowledge::testing::World;
 
-    /// Another command deletes the update while `changes` compares it. The copy in use is fine.
-    #[test]
-    fn an_update_that_is_gone_meanwhile_is_not_called_a_damaged_snapshot() {
+    /// A copy in use and an update that waits.
+    fn waits() -> (tempfile::TempDir, World, Shown) {
         let dir = tempfile::tempdir().unwrap();
         let place = Place::at(dir.path().join("knowledge")).unwrap();
         let mut world = World::new();
         world.fetch(&place).unwrap();
         world.move_to('3', "2026-02-03T00:00:00Z");
         world.only_fetch(&place).unwrap();
-        let shown = Shown::new(place, None, Vec::new());
-        let waiting = shown.place.open_spare(Spare::Waiting).unwrap().unwrap();
-        let failed = || Error::new(ErrorKind::Damaged, "this computer's snapshot is damaged");
-        let still_there = shown.why_not_compared(&waiting, failed());
-        // Made-up sources aren't accepted, which is the first thing to say.
-        assert!(still_there.message.contains("the update that waits can't"));
+        (dir, world, Shown::new(place, None, Vec::new()))
+    }
 
-        update::throw_away(&shown.place).unwrap();
-        let gone = shown.why_not_compared(&waiting, failed());
-        assert_eq!(gone.kind, ErrorKind::NoOther);
-        assert!(gone.message.contains("isn't there any more"), "{gone}");
+    /// Another command takes the update away while `changes` compares it. The copy in use is fine.
+    #[test]
+    fn an_update_that_is_gone_meanwhile_is_never_shown_as_waiting() {
+        type Take = fn(&Place, &mut World);
+        let cases: [(&str, Take); 3] = [
+            ("deleted", |place, _| {
+                update::throw_away(place).unwrap();
+            }),
+            // Its folder stays, so the comparison itself succeeds.
+            ("used", |place, world| {
+                update::use_update(place, &world.sources, &mut || {}).unwrap();
+            }),
+            ("replaced", |place, world| {
+                world.move_to('4', "2026-02-04T00:00:00Z");
+                world.only_fetch(place).unwrap();
+            }),
+        ];
+        for (what, take) in cases {
+            let (_dir, mut world, mut shown) = waits();
+            let place = shown.place.clone();
+            let err = shown
+                .compare(&mut || take(&place, &mut world), false)
+                .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::NoOther, "{what}: {err}");
+            assert!(
+                err.message.contains("isn't there any more"),
+                "{what}: {err}"
+            );
+        }
+        // At other moments of the comparison. It may also end before that.
+        for wait in [50, 150, 300, 500] {
+            let (_dir, _world, mut shown) = waits();
+            let place = shown.place.clone();
+            let done = std::thread::scope(|scope| {
+                let mut take = || {
+                    let place = &place;
+                    scope.spawn(move || {
+                        std::thread::sleep(Duration::from_millis(wait));
+                        update::throw_away(place).unwrap();
+                    });
+                };
+                shown.compare(&mut take, false)
+            });
+            if let Err(err) = done {
+                assert!(
+                    err.message.contains("isn't there any more"),
+                    "{wait}: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fetch_says_that_it_replaced_a_damaged_copy() {
+        let (_dir, _world, shown) = waits();
+        assert_eq!(damaged_until_now(&shown.place), None);
+        for entry in std::fs::read_dir(shown.place.root()).unwrap() {
+            let notices = entry.unwrap().path().join("NOTICES.txt");
+            if notices.exists() {
+                std::fs::write(notices, "").unwrap();
+            }
+        }
+        let said = damaged_until_now(&shown.place).unwrap();
+        assert!(said.contains("the new one replaced it at once: "), "{said}");
     }
 }

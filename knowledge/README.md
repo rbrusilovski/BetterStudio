@@ -270,7 +270,7 @@ If a `fetch` stops for any reason, the copy in use and the one from before stay 
 
 ### When an update is worse
 
-`fetch` and `changes` say it, and `use` refuses such an update. `use` compares again at that moment, whatever was shown before, and then looks at the update once more: one that changed during the comparison isn't used. This BetterStudio asks the copy in use and the update the same things, without a model or the internet ([`src/worse.rs`](src/worse.rs)). It takes a few seconds. The update is worse when any of these is true:
+`fetch` and `changes` say it, and `use` refuses such an update. `use` compares again at that moment, whatever was shown before, and then looks at the update once more: one that isn't the same any more isn't used. One exception isn't noticed: a program that puts another copy in the update's place only during the comparison, and puts the update back before that look. Then the other copy was compared, and the update goes in use and counts as checked. Whoever can write in the knowledge folder is trusted (see below). This BetterStudio asks the copy in use and the update the same things, without a model or the internet ([`src/worse.rs`](src/worse.rs)). It takes a few seconds. The update is worse when any of these is true:
 
 - More than 2 of the 124 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
 - One of our findings or listed disagreements no longer comes up when somebody asks about it in its own words. A disagreement comes up only when no side of it is missing.
@@ -298,6 +298,8 @@ The refusal names each question, finding and disagreement that was lost, and ten
   | All texts of the reference emptied, guides left alone | 4 | 0 | refused |
 
   The number of questions is a difference, so pages that are added can make up for some that are lost. `changes` counts every one of those pages as changed, so look at that number too.
+
+  Two more get through. A page whose text is replaced by filler of the same length isn't cut, so only the questions notice it, and they ask for few of the pages. And each update is compared only with the copy in use, so small losses can add up over several updates: a page can lose half of its text each time.
 - **It can't see a right fact that became a wrong one.** `changes` counts the names and pages that changed, and a person looks. Our findings come with BetterStudio and are asked for by their own titles, so they nearly always come up: mostly it is a disagreement that loses a side.
 - **A BetterStudio from between pull requests 112 and 117** doesn't know what `current.json` says after this one's `use`. It calls the file damaged, and its `use`, `back` and `discard` refuse until its next `fetch`. Lookups still work. An older one ignores it.
 - **A raised `REVISION` or `FORMAT`** can give the same thing another id or kind. Before raising one, try an update from a copy that the older BetterStudio made.

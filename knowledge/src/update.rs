@@ -175,8 +175,9 @@ fn switch(
         newer_waits = judged.is_ok_and(|judged| judged.refusal().is_none())
             && matches!(changed_since(place, Spare::Waiting, &newer), Ok(None));
     }
-    // Comparing takes seconds, and others can write to the disk meanwhile. Only what was looked at
-    // goes in use, and what is wrong with it now explains why comparing it failed.
+    // Comparing takes seconds, and others can write to the disk meanwhile. What isn't the same any
+    // more doesn't go in use, and what is wrong with it now explains why comparing it failed. A swap
+    // that was put back before this isn't noticed (README, "When an update is worse").
     if let Some(why) = changed_since(place, which, &next)? {
         return Err(refused(why));
     }
@@ -240,18 +241,19 @@ fn judged(accepted: &Sources, old: &Snapshot, new: &Snapshot) -> Result<Judged> 
 /// that one is damaged. What to do goes first: the losses can be many.
 fn worse(why: &str, in_use_is_whole: bool) -> Error {
     let first = if in_use_is_whole {
-        "The copy in use wasn't changed. `betterstudio knowledge changes --all` names everything \
-         that is gone"
+        "No option uses it anyway. The copy in use wasn't changed. `betterstudio knowledge changes \
+         --all` names everything that is gone"
     } else {
         "The copy in use is damaged, so it was compared with the one from before, and `betterstudio \
-         knowledge back` returns to that one"
+         knowledge back` returns to that one. This command has no option that uses the update \
+         anyway. `betterstudio knowledge fetch` replaces a damaged copy at once, with what this \
+         BetterStudio pins"
     };
     Error::new(
         ErrorKind::Refused,
         format!(
-            "the update that waits wasn't used, because it makes answers worse. No option uses it \
-             anyway: tell Rik or Tay. {first}. `betterstudio knowledge discard` deletes the \
-             update. What is worse: {why}"
+            "the update that waits wasn't used, because it makes answers worse. Tell Rik or \
+             Tay. {first}. `betterstudio knowledge discard` deletes the update. What is worse: {why}"
         ),
     )
 }

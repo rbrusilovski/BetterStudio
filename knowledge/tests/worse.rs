@@ -5,10 +5,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use betterstudio_knowledge::compare::compare;
 use betterstudio_knowledge::error::ErrorKind;
 use betterstudio_knowledge::fetch::Now;
 use betterstudio_knowledge::lookup::{Query, Reader, SnapshotUsed};
 use betterstudio_knowledge::place::{Place, Spare};
+use betterstudio_knowledge::search::Findings;
 use betterstudio_knowledge::store::{Content, DATABASE, Manifest, write};
 use betterstudio_knowledge::testing::World;
 use betterstudio_knowledge::update::{Left, Switched, go_back, unusable, use_update};
@@ -650,5 +652,40 @@ fn no_name_in_a_refusal_reads_like_our_own_words() {
     );
     for ours in ["betterstudio: ", "It passed", "Now run", "Matte`"] {
         assert!(!refusal.contains(ours), "{ours}: {refusal}");
+    }
+}
+
+/// Exactly half may go, and blanks are no text.
+#[test]
+fn a_page_is_cut_when_it_lost_more_than_half_of_its_letters() {
+    let page = |letters: usize, blanks: usize| {
+        let text = "a\n".repeat(letters) + &" ".repeat(blanks) + "b\n";
+        format!("---\ntitle: Letters\n---\n\n{text}")
+    };
+    // Each has one letter more than it says.
+    let cases = [
+        ("half", page(99, 0), page(49, 0), false),
+        ("one more than half", page(99, 0), page(48, 0), true),
+        ("blanks for letters", page(99, 0), page(48, 400), true),
+        ("only blanks", page(99, 400), page(99, 0), false),
+    ];
+    let mut shop = Shop::new();
+    let path = |what: &str| format!("content/en-us/cut/{}.md", what.replace(' ', "-"));
+    for (what, before, _, _) in &cases {
+        shop.world.put("creator-docs", &path(what), before);
+    }
+    shop.update('4');
+    shop.use_it();
+    for (what, _, after, _) in &cases {
+        shop.world.put("creator-docs", &path(what), after);
+    }
+    shop.update('5');
+    let old = shop.place.open_checked().unwrap();
+    let new = shop.place.open_spare(Spare::Waiting).unwrap().unwrap();
+    let changes = compare(&old, &new, &Findings::ours()).unwrap();
+    assert_eq!(changes.pages_changed.len(), cases.len());
+    for (what, _, _, is_cut) in &cases {
+        let id = format!("creator-docs:{}", path(what));
+        assert_eq!(changes.pages_cut.contains(&id), *is_cut, "{what}");
     }
 }
