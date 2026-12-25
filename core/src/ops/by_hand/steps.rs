@@ -1,11 +1,12 @@
 //! What a person has to click to import a file. The names are those of Studio 0.751.0.7511598 on macOS,
 //! where the steps were followed up to "press Import" on 2026-12-23
-//! (`docs/survey/2E-local-build/import-window.md`). Some words were changed because of that. On 2026-12-24
-//! all of them were done once on a Mac, and the file arrived whole: an agent opened the file and set the
-//! settings, because the person asked it to, and the person did check 2 and pressed Import. The first two
-//! sentences of step 1, what steps 5 to 8 say about the button Import, and that steps 8 and 9 are for the
-//! person alone, are newer. No person has followed steps 4 to 8 alone, and nobody has done any of them on
-//! Windows (`adapters/studio/tests/LIVE.md`).
+//! (`docs/survey/2E-local-build/import-window.md`). Some words were changed because of that. On
+//! 2026-12-24 all of them were done once on a Mac, and the file arrived whole: an agent opened the file
+//! and set the settings, because the person asked it to, and the person did check 2 and pressed Import.
+//! Newer than that run: the first two sentences of step 1, what steps 5, 6 and 8 say about the button
+//! Import and how to close its window, "more than this one file" in step 6, the values and taking back
+//! the screen in step 8, and that steps 8 and 9 are for the person alone. No person has followed steps 4
+//! to 8 alone, and nobody has done any of them on Windows (`adapters/studio/tests/LIVE.md`).
 
 use std::borrow::Cow;
 
@@ -156,7 +157,7 @@ pub fn steps(place: &str, file: &str, sha256: &str, model: &str) -> Vec<String> 
         "Studio shows a window named Import Preview, with the settings, and a panel named Import Queue. To close that window, use the button in its top corner, never the ones at the bottom: Import is one of them. If the panel holds more than this one file, close the window, clear the panel and go back to step 4. To clear it, click the broom icon at its top left, which says \"Clear queue\" when the pointer rests on it. If the panel isn't empty then, stop here. If there is no window with settings, click this file's name in the panel. Never press Start Import in the panel.".into(),
         "Some headings are folded shut at first, such as Rig General, File Transform, File Geometry and Object Geometry, and so are lines in the list of meshes next to them. Open them all. Then set everything in `settings`, top to bottom. Studio usually starts with three of them wrong: Name, Upload to Roblox and Anchored. Those under Object General and Object Geometry show when you click a mesh in the list. Skip a setting only if it still isn't there with every heading open. If one is shown that isn't in `settings`, such as the name of a mesh, leave it as it is.".into(),
         format!(
-            "Do this step yourself. If your agent did the ones before it, first take back the control of your screen. In Import Preview, click the top line of the list of meshes. Name has to be {model}, as your own terminal showed it. Upload to Roblox has to be off, Anchored on, and Creator the account or group that is to own the upload. Look for warnings in the window. Then do check 2 on the page from step 1: the end of File Path in the panel, and the preview. If anything looks wrong, close the window and clear the panel as in step 6, and stop here: nothing is uploaded yet. Don't press Import before you have read steps 9 to 11."
+            "Do this step yourself. If your agent did the ones before it, first take back the control of your screen. In Import Preview, click the top line of the list of meshes. Name has to be {model:?}, without the quotes, as your own terminal showed it. Upload to Roblox has to be off, Anchored on, and Creator the account or group that is to own the upload. Look for warnings in the window. Then do check 2 on the page from step 1: the panel holds only this file, the end of its File Path is right, and so is the preview. If anything looks wrong, close the window and clear the panel as in step 6, and stop here: nothing is uploaded yet. Don't press Import before you have read steps 9 to 11."
         ),
         "In the window Import Preview, press Import yourself, once. This uploads, and can't be undone.".into(),
         "Wait until Studio says it is done. If it shows an error, don't press Import again: write down what it says. If the file is still in the panel, don't press Start Import there.".into(),

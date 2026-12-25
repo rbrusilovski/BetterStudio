@@ -72,7 +72,9 @@ If it matters, do the clicks yourself.
 
 ## How an agent could fake your yes
 
-On 2026-12-24 Rik was told a short version of this section, not the whole page, and answered "understood": an agent with a terminal can type the number, write the note, or replace `betterstudio`, and what protects you is that only you press Import, after two checks that don't use BetterStudio. **That protection is gone while an agent has control of your screen:** then it can press Import too.
+On 2026-12-24 Rik was told a short version of this section, not the whole page, and answered "understood": an agent with a terminal can type the number, write the note, or replace `betterstudio`, and what protects you is that only you press Import, after two checks that don't use BetterStudio.
+
+**That protection is gone while an agent has control of your screen:** then it can press Import too, and BetterStudio can't stop it. That wasn't part of the short version. Rik was told it in a message of its own, later on 2026-12-24, which asked whether the yes to an agent doing clicks still stands. Rik answered with a thumbs-up, not in words.
 
 | How | Tried | What helps |
 |---|---|---|
