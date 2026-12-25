@@ -28,9 +28,10 @@ pub(super) fn read(folder: &Path, name: &str, most: u64) -> io::Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Deletes `folder` with all that is in it, also what was closed to its owner. What still can't be deleted
-/// stays, and the rest goes. Without a sandbox, whatever ran there can see to it that something can't: with
-/// a file that macOS was told to keep, for example.
+/// Deletes `folder` with all that is in it. Whatever ran there can see to it that something can't be deleted.
+/// On macOS and Linux what was closed to its owner is opened again, what still can't be deleted stays (such
+/// as, without a sandbox, a file that macOS was told to keep), and the rest goes. On Windows nothing is opened
+/// again, and the first thing that can't be deleted ends it, so more can stay.
 pub(super) fn remove(folder: &Path) -> io::Result<()> {
     system::remove(folder)
 }

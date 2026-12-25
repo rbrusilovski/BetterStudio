@@ -50,7 +50,12 @@ Only the tools that read `.blend` files need it. Install Blender 5.2 or later fr
 betterstudio blender use "<path to the Blender program or app>"
 ```
 
-On macOS, Blender has to be an app, as blender.org gives it, and BetterStudio runs it in a sandbox: a `.blend` made to break Blender can't reach your files or the network. On Windows and Linux there is no sandbox yet. There such a file could reach both, so be careful with files from strangers. Each answer says which it was (`sandbox`). [`toolkit/README.md`](../toolkit/README.md) says what is protected, and how Blender is chosen and run.
+On macOS, Blender has to be an app, as blender.org gives it, and BetterStudio runs it in a sandbox. That keeps a `.blend` made to break Blender away from your files, the network and your other programs. Two things it doesn't do:
+
+- **Such a file can still give a false answer.** Don't rely on what BetterStudio says of a file from a stranger.
+- **Some things stay open to it:** macOS's own libraries, the graphics driver, your account's name, the computer's name, and what tells your Mac from others. It can't send them anywhere, but they could end up in the answer.
+
+On Windows and Linux there is no sandbox yet. There such a file could reach your files and the network, so be careful with files from strangers. Each answer says which it was (`sandbox`). [`toolkit/README.md`](../toolkit/README.md) says what is protected, and how Blender is chosen and run.
 
 ## Get the Roblox knowledge
 

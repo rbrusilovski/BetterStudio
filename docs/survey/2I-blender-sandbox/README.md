@@ -63,12 +63,12 @@ Blender asks for much more, such as services of macOS, and does without.
 **Still open to a broken Blender:** the graphics driver, which is part of macOS's core; the computer's name; the Mac's model and probably what disks it has; the names in `/`; and macOS's own libraries. In `/Applications`, `/Library`, `/private/etc` and the rest of `/System` and `/usr` nothing could be read.
 
 **On Rik's Mac** (2026-12-24, pull request 1's test) no window asked for anything. Two things came out of it:
-- *The graphics processor.* Without `AGXDeviceUserClient`, 5.2.5 breaks down there. The other name we had guessed, `IOSurfaceRootUserClient`, isn't needed, so it is out of the profile. **Intel Macs and other graphics processors are untried.** If one needs another name, `mesh.inspect` gives no answer but the error `sandbox_not_confirmed`, which says that the sandbox may keep something from Blender that it needs. Seen by taking out the name that GitHub's Macs need ([run 51675866083](https://github.com/rbrusilovski/BetterStudio/actions/runs/51675866083), 5.2.5). macOS may also say that Blender quit unexpectedly.
+- *The graphics processor.* Without `AGXDeviceUserClient`, 5.2.5 breaks down there. The other name we had guessed, `IOSurfaceRootUserClient`, isn't needed, so it is out of the profile. **Intel Macs and other graphics processors are untried.** If one needs another name, `mesh.inspect` gives no answer but the error `sandbox_not_confirmed`. It says that Blender ended before it opened any file, and that the sandbox may keep something from Blender that it needs. Seen by taking out the name that GitHub's Macs need ([run 51675866083](https://github.com/rbrusilovski/BetterStudio/actions/runs/51675866083), 5.2.5). macOS may also say that Blender quit unexpectedly.
 - *Empty settings files stayed behind,* one each time, named `betterstudio.test.…`. The test made them, not BetterStudio, which writes no macOS settings: it plants another program's settings, and macOS keeps an empty file after they are deleted. The test now keeps them in a file of its own, and fails if macOS still has settings or a job of its after a run.
 
 ### Switched on for macOS
 
-Pull request 3 moved the profile into the product. Now BetterStudio's own code starts Blender in it, and the same misbehaving script runs against that. With Blender 5.2.5 and 5.3.0, on GitHub's macOS 15.8.3 ([run 51673934413](https://github.com/rbrusilovski/BetterStudio/actions/runs/51673934413)) and macOS 26.7.3 (the "Blender" check of pull request 3):
+Pull request 3 moved the profile into the product. Now BetterStudio's own code starts Blender in it, and the same misbehaving script runs against that. This is what GitHub's macOS 15.8.3 showed with Blender 5.2.5 and 5.3.0 ([run 51673934413](https://github.com/rbrusilovski/BetterStudio/actions/runs/51673934413)). @@RUNS@@
 
 | | Result |
 |---|---|
@@ -110,7 +110,7 @@ Two kinds of AppContainer were tried. The **less privileged** one is proposed. I
   - *limits on a job (all eight for windows and the like):* the titles were stopped, the screen wasn't;
   - *no calls to Windows' window system at all:* Blender doesn't start (0xC0000142);
   - *an account token without the sign-in's own group and the administrators':* the same, unless it also gets the station, and then it adds nothing here.
-- *One station for all.* Windows names it after the sign-in, so all runs and some other programs share it. Two runs at once worked, and so did a run beside a station with the same rights as the person's own. Beside one with narrower rights Blender didn't start (0xC0000142), so it would be refused, not run unprotected. Whether two runs can see something of each other in the station wasn't tried.
+- *One station for all.* Windows names it after the sign-in, so all runs and some other programs share it. Two runs at once worked, and so did a run beside a station with the same rights as the person's own. Beside one with narrower rights Blender didn't start (0xC0000142), so it would be refused, not run unprotected. Whether two runs can see something of each other in the station wasn't tried here. Pull request 4 does.
 - *The network* was refused at once in the proposed kind, for the computer's own addresses and for github.com. The same held with all three firewall profiles off, on GitHub's throwaway computer only, before Blender got its own window station.
 
 **Still open to a broken Blender, in either kind.** Of the entries in each place, those that open:
