@@ -216,7 +216,7 @@
           ]
         },
         "state": {
-          "description": "`ready`, `starting` while Studio is still starting, or `not_answering`: it is open, but it\nis busy or frozen. A newer daemon may say something else; only `ready` means ready.",
+          "description": "`ready`, `starting` for one with no place open (it sits on its start page, or is still\nloading), or `not_answering`: it is open, but it is busy or frozen. A newer daemon may say\nsomething else; only `ready` means ready.",
           "type": "string"
         },
         "studio_id": {

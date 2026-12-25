@@ -809,7 +809,7 @@ fn a_tool_that_changes_something_needs_write_access() {
 /// The daemon's death is the one ending it can't clean up after itself.
 #[test]
 fn a_killed_daemon_leaves_no_program_running() {
-    let world = World::new();
+    let world = World::long();
     let daemon = Foreground::start(&world.env);
     std::thread::scope(|scope| {
         let running = scope.spawn(|| world.run(&json!({ "mode": "hang" })));

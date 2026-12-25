@@ -414,10 +414,43 @@ fn doctor_no_studio_open_is_not_ready() {
     let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
     assert_eq!(run.code, 8, "{run:?}");
     let report = run.json();
-    assert_eq!(check(&report, "studio_instances")["state"], "not_ready");
+    let listed = check(&report, "studio_instances");
+    assert_eq!(listed["state"], "not_ready");
+    let said = listed["reason"].as_str().unwrap();
+    assert!(said.starts_with("no Studio is open"), "{said}");
     assert_eq!(check(&report, "studio_server")["state"], "ok");
     nothing_that_needs_studio_is_ready(&report, "no_studio");
     every_problem_names_a_next_step(&report);
+    daemon.stop();
+}
+
+/// Studio on its start page is in its server's list, with no place. That isn't `ok`, and it isn't
+/// starting either.
+#[test]
+fn doctor_with_studio_on_its_start_page_says_that_no_place_is_open() {
+    let env = Env::with_scenario("normal,playtest=start_page");
+    let daemon = Foreground::start(&env);
+    let project = project(AccessLevel::ReadWrite);
+    // Studio gives a new id when its place closes.
+    remember(project.path(), "<studio-id-9>");
+    let folder = arg(project.path());
+    let run = env.cli(&["doctor", "--json", "--project", &folder]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    let listed = check(&report, "studio_instances");
+    assert_eq!(listed["state"], "not_ready", "{listed}");
+    let said = listed["reason"].as_str().unwrap();
+    assert!(
+        said.starts_with("Studio is open, but no place is open in it: open a place"),
+        "{said}"
+    );
+    assert_eq!(check(&report, "studio_server")["state"], "ok");
+    nothing_that_needs_studio_is_ready(&report, "no_studio");
+    every_problem_names_a_next_step(&report);
+    let run = env.cli(&["doctor", "--project", &folder]);
+    assert!(run.stdout.contains(said), "{run:?}");
+    assert!(!run.stdout.contains("starting"), "{run:?}");
+    assert_eq!(env.fake.count("tools/call execute_luau"), 0);
     daemon.stop();
 }
 
