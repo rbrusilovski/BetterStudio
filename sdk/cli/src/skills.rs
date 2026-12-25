@@ -232,7 +232,7 @@ fn ask_and_run(
 }
 
 /// The project, if its lock file is one that may be used.
-fn open_project(folder: Option<&Path>) -> Result<Project, FrontDoorError> {
+pub(crate) fn open_project(folder: Option<&Path>) -> Result<Project, FrontDoorError> {
     let project = Project::open(&project_folder(folder)?);
     let project = project.map_err(|err| failure(err.to_operation_error()))?;
     let lock_file = project.roots().resolve(LOCK_FILE);
@@ -290,7 +290,7 @@ fn show_or_write_index(out: Output, args: &SkillsIndexArgs) -> Result<(), FrontD
             "{AGENTS_FILE} has the list of this project's skills now, about {tokens} tokens. Changes \
              to the skills keep it up to date. Add the file to Git.\nIt is for agents without \
              BetterStudio's MCP server. An agent that has both reads the skills twice, up to about \
-             2,000 tokens at the start of each session."
+             2,400 tokens at the start of each session."
         )),
         SkillsIndexResult::Nothing => {
             out.human(&format!("The list of skills in {AGENTS_FILE} was up to date."));

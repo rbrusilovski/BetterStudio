@@ -9,13 +9,15 @@
 //! language, apart from what can't be seen.
 //!
 //! What only the author says is never put as something BetterStudio found.
+//!
+//! [`when_to_use`] is for an agent: the author's one line in the MCP server's instructions.
 
 use std::collections::BTreeSet;
 
 use betterstudio_core::ops::skills::about;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_protocol::{OperationDescriptor, SideEffects};
-use betterstudio_skill_package::Package;
+use betterstudio_skill_package::{Package, USE_WHEN_TOKENS, tokens};
 use betterstudio_skill_store::{Computer, Done};
 use serde_json::Value;
 
@@ -93,6 +95,16 @@ fn words(place: Place, indent: &str, name: &str, text: &str) -> String {
         }
     }
     rows(&format!("{indent}| "), &format!("{name}: {shown}"))
+}
+
+/// A skill's `use_when` to stand in double quotes in the MCP server's own instructions, where a model
+/// may take it for ours. None if it could end the line or the quotes, look like a mark of ours or of
+/// the client's, or is longer than a new skill's may be.
+pub fn when_to_use(text: &str) -> Option<String> {
+    let quotes = |c: char| if "\"“”`".contains(c) { '\'' } else { c };
+    let text: String = text.chars().map(quotes).collect();
+    let harmless = text.chars().all(|c| is_plain(c) && !"<>".contains(c));
+    (harmless && tokens::count(&text) <= USE_WHEN_TOKENS).then_some(text)
 }
 
 /// The text of `value`'s field `key`.
