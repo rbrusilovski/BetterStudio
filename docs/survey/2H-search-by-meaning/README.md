@@ -68,7 +68,7 @@ The word search's side is untouched: 470 answers from the trial's build and from
 | | Limit | First look |
 |---|---|---|
 | Download | 150 MB | 24 MB for the model, and about 28 MB for the library that runs it |
-| Preparing a copy | 2 minutes | 131 s. Close to the limit, so the Mac decides |
+| Preparing a copy | 2 minutes | 131 s, **over** on this computer. Rik's Mac is what counts, and it is NOT RUN |
 | One question more | 1 s | 0.03 s, and about 0.1 s to load the model |
 | Memory | 300 MB more | About 50 MB while asking. **While preparing, 1.1 GB as the trial is written, which is over.** A sample with small batches took 210 MB, so it looks fixable |
 
