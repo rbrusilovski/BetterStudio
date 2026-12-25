@@ -16,6 +16,7 @@ use std::rc::Rc;
 use rusqlite::OptionalExtension as _;
 
 use super::access;
+use super::old_names;
 use super::script::{self, Def, Kind, Node, NodeId, Operator, Script, Span, Type, Use, VarId};
 use super::{KnownKind, Reason, Verdict};
 use crate::error::Result;
@@ -295,6 +296,8 @@ pub(super) fn judge(
         fields: HashMap::new(),
         written_types: HashMap::new(),
         members: HashMap::new(),
+        old_members: HashMap::new(),
+        by_old_name: HashSet::new(),
         // With these, every global can be something else.
         own_environment: script.nodes.iter().any(|node| {
             matches!(node.kind, Kind::Global)
@@ -364,6 +367,10 @@ struct Judge<'a> {
     written_types: HashMap<String, Ty>,
     /// The members found, by type and name.
     members: HashMap<(At, char, &'a str), Vec<At>>,
+    /// The members found by an old name, in the same way.
+    old_members: HashMap<(At, char, &'a str), Vec<At>>,
+    /// The expressions that have a member by an old name that Studio still takes.
+    by_old_name: HashSet<NodeId>,
     own_environment: bool,
     /// The datatypes and libraries that a script can reach by their names.
     tables: Vec<At>,
@@ -402,6 +409,7 @@ impl<'a> Judge<'a> {
 
     /// Goes through all expressions, and says whether that changed nothing.
     fn sweep(&mut self, reports: bool) -> Result<bool> {
+        self.by_old_name.clear();
         let script = self.script;
         let before = std::mem::take(&mut self.types);
         self.fitting.clear();
@@ -1490,16 +1498,21 @@ impl<'a> Judge<'a> {
             not_allowed(self, found);
             return Ok(());
         }
+        let by_old_name = self.by_old_name.contains(&id);
         let mut outdated = !hits.is_empty();
         for hit in hits {
-            outdated &= self.is_deprecated(*hit)?;
+            outdated &= by_old_name || self.is_deprecated(*hit)?;
         }
         if outdated {
             let about = match against {
                 Some((of, Reason::MaybeNotAllowed)) => About::Use { of, sets },
                 _ => About::Entry(hits[0]),
             };
-            self.report(id, Reason::Deprecated, about, at_text);
+            let reason = match by_old_name {
+                true => Reason::OldName,
+                false => Reason::Deprecated,
+            };
+            self.report(id, reason, about, at_text);
         } else if let Some(found) = against {
             not_allowed(self, found);
         } else {
@@ -1659,6 +1672,103 @@ impl<'a> Judge<'a> {
         found.clone()
     }
 
+    /// The members called `name` on `owner` or above it, or else those that Studio still takes this
+    /// old name for.
+    fn on_by_any_name(
+        &mut self,
+        id: NodeId,
+        owner: At,
+        sign: char,
+        name: &'a str,
+    ) -> Result<Vec<At>> {
+        let hits = self.on(owner, sign, name);
+        if !hits.is_empty() {
+            return Ok(hits);
+        }
+        let hits = self.by_an_old_name(owner, sign, name)?;
+        if !hits.is_empty() {
+            self.by_old_name.insert(id);
+        }
+        Ok(hits)
+    }
+
+    /// The members of `owner` that Studio still takes this old name for, as far as that was tried.
+    fn by_an_old_name(&mut self, owner: At, sign: char, name: &'a str) -> Result<Vec<At>> {
+        if let Some(known) = self.old_members.get(&(owner, sign, name)) {
+            return Ok(known.clone());
+        }
+        let names = self.names;
+        let hits = |today: &str| -> Vec<At> {
+            let hits = names.member(owner, sign, today).into_iter();
+            hits.map(|hit| hit.at).collect()
+        };
+        let mut found = Vec::new();
+        if let Some(today) = old_names::member(&names.get(owner).name, name) {
+            found = hits(today);
+        } else if self.kind(owner) == "class"
+            && let Some(today) = old_names::with_a_big_letter(name)
+        {
+            for hit in hits(&today) {
+                if self.may_have_an_old_name(hit)? && self.was_tried(hit)? {
+                    found.push(hit);
+                }
+            }
+        }
+        self.old_members.insert((owner, sign, name), found.clone());
+        Ok(found)
+    }
+
+    /// Whether scripts have this member at all. Studio takes no old name for one that they don't.
+    fn may_have_an_old_name(&mut self, member: At) -> Result<bool> {
+        Ok(!self.has_tag(member, access::NOT_SCRIPTABLE)?)
+    }
+
+    /// Whether the old name of this member was tried in Studio. A callback can only be set, and what
+    /// only some scripts may read wasn't looked at.
+    fn was_tried(&mut self, member: At) -> Result<bool> {
+        let class = &self.names.get(self.names.get(member).owner).name;
+        Ok(old_names::were_tried(class)
+            && self.kind(member) != "callback"
+            && access::is_open_to_read(self.snapshot, self.names, member)?)
+    }
+
+    /// Reports a name that a class doesn't have. If only its first letter is small, it can be an old
+    /// name that nobody has tried, or of a class below this one.
+    fn is_missing_on_class(
+        &mut self,
+        id: NodeId,
+        class: At,
+        exact: bool,
+        (sign, name): (char, &str),
+    ) -> Result<()> {
+        if !self.reports {
+            return Ok(());
+        }
+        let at_text = self.script.nodes[id].name.start;
+        let owner = &self.names.get(class).name;
+        if let Some(today) = old_names::with_a_big_letter(name) {
+            let above = self.above(class);
+            for at in self.names.called(&today) {
+                let of = self.names.get(at).owner;
+                let is_of_it = of == class || above.contains(&of);
+                let is_below = !exact && self.above(of).contains(&class);
+                let fits = sign == '.' || self.names.sign(at) == Some(':');
+                if (is_of_it || is_below) && fits && self.may_have_an_old_name(at)? {
+                    let asked = format!("Class.{owner}{sign}{today}");
+                    let about = About::Missing {
+                        on: Some(class),
+                        asked,
+                    };
+                    self.report(id, Reason::MaybeOldName, about, at_text);
+                    return Ok(());
+                }
+            }
+        }
+        let asked = format!("Class.{owner}{sign}{name}");
+        self.is_missing(id, at_text, name, Some(class), asked);
+        Ok(())
+    }
+
     fn member(
         &mut self,
         id: NodeId,
@@ -1676,7 +1786,7 @@ impl<'a> Judge<'a> {
             }
             Ty::Child(class) => self.on_object(id, on, class, false, (sign, name, usage)),
             Ty::Value(datatype) | Ty::Table(datatype) => {
-                let hits = self.on(datatype, sign, name);
+                let hits = self.on_by_any_name(id, datatype, sign, name)?;
                 if hits.is_empty() {
                     let word = if self.kind(datatype) == "library" {
                         "Library"
@@ -1703,7 +1813,7 @@ impl<'a> Judge<'a> {
             }
             Ty::Event(_) => match self.datatype("RBXScriptSignal") {
                 Some(signal) => {
-                    let hits = self.on(signal, sign, name);
+                    let hits = self.on_by_any_name(id, signal, sign, name)?;
                     if hits.is_empty() {
                         let asked = format!("Datatype.RBXScriptSignal{sign}{name}");
                         self.is_missing(id, at_text, name, Some(signal), asked);
@@ -1748,19 +1858,36 @@ impl<'a> Judge<'a> {
                 )
             }
             Ty::Enum(of) => {
-                let items = self.names.members(of).iter().copied();
-                let items: Vec<At> = items.filter(|at| self.names.short(*at) == name).collect();
+                let names = self.names;
+                let called = |name: &str| -> Vec<At> {
+                    let items = names.members(of).iter().copied();
+                    items.filter(|at| names.short(*at) == name).collect()
+                };
+                let of_enum = &names.get(of).name;
+                let mut items = called(name);
+                if items.is_empty()
+                    && let Some(today) = old_names::item(of_enum, name)
+                {
+                    items = called(today);
+                    self.by_old_name.insert(id);
+                }
                 if sign == '.' && !items.is_empty() {
                     self.in_reference(id, at_text, &items, usage)?;
                     return Ok(Ty::Item);
                 }
-                let item = format!("{}.{name}", self.names.get(of).name);
-                if sign == '.' && self.reports && self.mentioned()?.enums.contains(&item) {
+                let item = format!("{of_enum}.{name}");
+                let is_an_item = old_names::is_an_item_without_entry(of_enum, name)
+                    || self.reports && self.mentioned()?.enums.contains(&item);
+                if sign == '.' && is_an_item {
                     self.unsure(id, Reason::OnlyMentioned);
                     return Ok(Ty::Item);
                 }
                 let asked = format!("Enum.{item}");
                 self.on_datatype_or(id, "Enum", (sign, name, usage), (Some(of), asked))
+            }
+            Ty::Item if old_names::works_without_entry("EnumItem", name) => {
+                self.right();
+                Ok(Ty::Unknown)
             }
             Ty::Item => {
                 let asked = format!("Datatype.EnumItem{sign}{name}");
@@ -1891,13 +2018,7 @@ impl<'a> Judge<'a> {
         let at_text = self.script.nodes[id].name.start;
         let hits = self.on(class, sign, name);
         if !hits.is_empty() {
-            let of = self.is_there(id, sign, usage, hits)?;
-            return Ok(match of {
-                Ty::Event(Some(event)) if !exact && self.differs_below(class, event)? => {
-                    Ty::Event(None)
-                }
-                of => of,
-            });
+            return self.is_on_object(id, (class, exact), (sign, usage), hits);
         }
         if sign == '.'
             && usage == Use::Read
@@ -1915,6 +2036,15 @@ impl<'a> Judge<'a> {
                 member: name.into(),
             };
             self.report(id, Reason::InheritanceUnknown, about, at_text);
+            return Ok(Ty::Unknown);
+        }
+        let hits = self.by_an_old_name(class, sign, name)?;
+        if !hits.is_empty() {
+            self.by_old_name.insert(id);
+            return self.is_on_object(id, (class, exact), (sign, usage), hits);
+        }
+        if old_names::works_without_entry(&self.names.get(class).name, name) {
+            self.right();
             return Ok(Ty::Unknown);
         }
         let asked = format!("Class.{}{sign}{name}", self.names.get(class).name);
@@ -1970,28 +2100,27 @@ impl<'a> Judge<'a> {
         if matches!(self.types[on], Ty::Child(_))
             && let Kind::Member { on: owner, .. } = self.script.nodes[on].kind
             && let Some(signal) = self.datatype("RBXScriptSignal")
-            && !self.on(signal, sign, name).is_empty()
+            && let hits = self.on_by_any_name(id, signal, sign, name)?
+            && !hits.is_empty()
         {
             if self.reports {
                 self.judged.unsure -= 1;
                 let event = self.slice(&self.script.nodes[on].name);
-                let start = self.script.nodes[on].name.start;
-                let class = match self.types[owner] {
-                    Ty::Object { class, .. } => class,
-                    _ => class,
+                let (class, exact) = match self.types[owner] {
+                    Ty::Object { class, exact } => (class, exact),
+                    _ => (class, false),
                 };
-                let asked = format!("Class.{}.{event}", self.names.get(class).name);
                 // Nothing covers what is before it any more.
                 let before = self.behind(owner);
                 if let Some(covered) = self.covered.remove(&before) {
                     self.found.insert(before, covered);
                 }
-                self.is_missing(on, start, event, Some(class), asked);
-                self.right();
+                self.is_missing_on_class(on, class, exact, ('.', event))?;
+                self.in_reference(id, at_text, &hits, usage)?;
             }
             return Ok(Ty::Unknown);
         }
-        self.is_missing(id, at_text, name, Some(class), asked);
+        self.is_missing_on_class(id, class, exact, (sign, name))?;
         Ok(Ty::Unknown)
     }
 
@@ -2014,6 +2143,22 @@ impl<'a> Judge<'a> {
     }
 
     /// A member that is there. What it gives, and whether it is used as what it is.
+    /// What members of an object give, which can be of a class below `class` if it isn't `exact`.
+    fn is_on_object(
+        &mut self,
+        id: NodeId,
+        (class, exact): (At, bool),
+        (sign, usage): (char, Use),
+        hits: Vec<At>,
+    ) -> Result<Ty> {
+        Ok(match self.is_there(id, sign, usage, hits)? {
+            Ty::Event(Some(event)) if !exact && self.differs_below(class, event)? => {
+                Ty::Event(None)
+            }
+            of => of,
+        })
+    }
+
     fn is_there(&mut self, id: NodeId, sign: char, usage: Use, hits: Vec<At>) -> Result<Ty> {
         let at_text = self.script.nodes[id].name.start;
         // Where a name is several things, the one that fits the sign is meant.

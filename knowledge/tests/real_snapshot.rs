@@ -1257,7 +1257,7 @@ fn the_samples_have_only_the_mistakes_that_were_read() {
         .filter(|((verdict, _), _)| *verdict == Verdict::Mistake)
         .map(|(_, many)| many)
         .sum();
-    assert_eq!((blocks, mistakes), (2082, 84));
+    assert_eq!((blocks, mistakes), (2082, 83));
     assert!(judged * 10 > (judged + unsure) * 6, "most uses are judged");
 }
 
@@ -1486,4 +1486,60 @@ fn a_real_name_in_the_wrong_place_is_never_called_made_up() {
         names.len(),
         places.len()
     );
+}
+
+/// 2F: names that BetterStudio saw working in real Studio and that the reference lacks.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn old_names_seen_working_in_studio_are_no_mistakes() {
+    let (place, _snapshot, _db) = snapshot();
+    let reference = Reader::default().open(&place).unwrap();
+    for (script, expected) in [
+        ("print(Enum.KeyCode.A:IsA('KeyCode'))", None),
+        (
+            "local h: Humanoid = ... h:SetClickToWalkEnabled(true)",
+            None,
+        ),
+        (
+            "local p = RaycastParams.new() p.FilterType = Enum.RaycastFilterType.Blacklist",
+            Some((Reason::OldName, "Enum.RaycastFilterType.Exclude")),
+        ),
+        (
+            "game:GetService('Players').PlayerAdded:connect(print)",
+            Some((Reason::OldName, "RBXScriptSignal:Connect")),
+        ),
+        (
+            "print(workspace.Camera)",
+            Some((Reason::OldName, "Workspace.CurrentCamera")),
+        ),
+        (
+            "local p = Instance.new('Part') p.anchored = true",
+            Some((Reason::OldName, "BasePart.Anchored")),
+        ),
+        // Seen only with BetterStudio's own tools, and nobody tried the other.
+        (
+            "print(Enum.AssetType.SpawnEffect)",
+            Some((Reason::OnlyMentioned, "")),
+        ),
+        (
+            "local a: AnimationTrack = ... a:play()",
+            Some((Reason::MaybeOldName, "")),
+        ),
+        (
+            "print(workspace:findfirstchild('A'))",
+            Some((Reason::MadeUp, "")),
+        ),
+    ] {
+        let (found, _, _) = check(&reference, script);
+        let found: Vec<(Reason, &str)> = found
+            .iter()
+            .map(|found| {
+                (
+                    found.reason,
+                    found.right_name.as_deref().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(found, Vec::from_iter(expected), "{script}");
+    }
 }
