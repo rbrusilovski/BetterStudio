@@ -305,42 +305,63 @@ impl Processor for Avx2 {
     #[target_feature(enable = "avx2")]
     unsafe fn block(rows: [&[[u8; 4]]; ROWS], weights: &[Four]) -> [[i32; COLUMNS]; ROWS] {
         use std::arch::x86_64::{
-            __m128i, _mm_cvtepu8_epi16, _mm_cvtsi32_si128, _mm_loadu_si128, _mm256_add_epi32,
-            _mm256_broadcastq_epi64, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
-            _mm256_setzero_si256, _mm256_storeu_si256,
+            __m256i, _mm_loadu_si128, _mm256_add_epi32, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
+            _mm256_set1_epi64x, _mm256_setzero_si256, _mm256_storeu_si256,
         };
+        // Each row once in 16 bits. No step is longer than `INNER`.
+        let mut wide = [[0i64; INNER / 4]; ROWS];
+        for (wide, row) in wide.iter_mut().zip(&rows) {
+            for (wide, row) in wide.iter_mut().zip(*row) {
+                let [a, b, c, d] = row.map(i64::from);
+                *wide = a | b << 16 | c << 32 | d << 48;
+            }
+        }
         let mut out = [[0; COLUMNS]; ROWS];
-        // Two rows and 8 columns at a time fit in the registers.
-        for (rows, out) in rows.as_chunks::<2>().0.iter().zip(out.as_chunks_mut::<2>().0) {
+        let to_sums = |low: __m256i, high: __m256i, out: &mut [i32]| {
+            let mut pairs = [[0i32; 2]; 8];
+            let [first, second] = pairs.as_chunks_mut::<4>().0 else { return };
+            // SAFETY: each has the 32 bytes that are written.
+            unsafe {
+                _mm256_storeu_si256(first.as_mut_ptr().cast(), low);
+                _mm256_storeu_si256(second.as_mut_ptr().cast(), high);
+            }
+            for (out, [a, b]) in out.iter_mut().zip(pairs) {
+                *out = a + b;
+            }
+        };
+        // Four rows and 8 columns at a time fit in the registers.
+        for (rows, out) in wide.as_chunks::<4>().0.iter().zip(out.as_chunks_mut::<4>().0) {
             for half in 0..2 {
-                let mut sums = [[_mm256_setzero_si256(); 2]; 2];
+                let zero = _mm256_setzero_si256();
+                let [mut a, mut b, mut c, mut d] = [zero; 4];
+                let [mut e, mut f, mut g, mut h] = [zero; 4];
                 for (at, weights) in weights.iter().enumerate() {
-                    let sixteen = weights.as_chunks::<16>().0;
-                    let sixteen: [&[i8; 16]; 2] = [&sixteen[2 * half], &sixteen[2 * half + 1]];
-                    let sixteen = sixteen.map(|sixteen| {
-                        // SAFETY: it has the 16 bytes that are read.
-                        let read = unsafe { _mm_loadu_si128(sixteen.as_ptr().cast::<__m128i>()) };
-                        _mm256_cvtepi8_epi16(read)
-                    });
-                    for (sums, row) in sums.iter_mut().zip(rows) {
-                        let four = _mm_cvtsi32_si128(i32::from_le_bytes(row[at]));
-                        let four = _mm256_broadcastq_epi64(_mm_cvtepu8_epi16(four));
-                        for (sum, sixteen) in sums.iter_mut().zip(sixteen) {
-                            *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(four, sixteen));
-                        }
-                    }
+                    let sixteen = &weights.as_chunks::<16>().0[2 * half..];
+                    // SAFETY: each has the 16 bytes that are read.
+                    let (low, high) = unsafe {
+                        (
+                            _mm256_cvtepi8_epi16(_mm_loadu_si128(sixteen[0].as_ptr().cast())),
+                            _mm256_cvtepi8_epi16(_mm_loadu_si128(sixteen[1].as_ptr().cast())),
+                        )
+                    };
+                    let four = _mm256_set1_epi64x(rows[0][at]);
+                    a = _mm256_add_epi32(a, _mm256_madd_epi16(four, low));
+                    b = _mm256_add_epi32(b, _mm256_madd_epi16(four, high));
+                    let four = _mm256_set1_epi64x(rows[1][at]);
+                    c = _mm256_add_epi32(c, _mm256_madd_epi16(four, low));
+                    d = _mm256_add_epi32(d, _mm256_madd_epi16(four, high));
+                    let four = _mm256_set1_epi64x(rows[2][at]);
+                    e = _mm256_add_epi32(e, _mm256_madd_epi16(four, low));
+                    f = _mm256_add_epi32(f, _mm256_madd_epi16(four, high));
+                    let four = _mm256_set1_epi64x(rows[3][at]);
+                    g = _mm256_add_epi32(g, _mm256_madd_epi16(four, low));
+                    h = _mm256_add_epi32(h, _mm256_madd_epi16(four, high));
                 }
-                for (sums, out) in sums.iter().zip(&mut *out) {
-                    let mut parts = [[[0i32; 2]; 4]; 2];
-                    for (part, sum) in parts.iter_mut().zip(sums) {
-                        // SAFETY: it has the 32 bytes that are written.
-                        unsafe { _mm256_storeu_si256(part.as_mut_ptr().cast(), *sum) };
-                    }
-                    let parts = parts.as_flattened().iter().map(|[a, b]| a + b);
-                    for (out, sum) in out[half * 8..].iter_mut().zip(parts) {
-                        *out = sum;
-                    }
-                }
+                let part = half * 8..half * 8 + 8;
+                to_sums(a, b, &mut out[0][part.clone()]);
+                to_sums(c, d, &mut out[1][part.clone()]);
+                to_sums(e, f, &mut out[2][part.clone()]);
+                to_sums(g, h, &mut out[3][part]);
             }
         }
         out
@@ -772,13 +793,22 @@ fn real_only(scores: &mut [[[f32; LANES]; GROUPS]], length: usize) {
 /// What `query` has in common with each token of a group.
 #[inline(always)]
 fn products(query: &[f32], keys: &[[[f32; LANES]; GROUPS]]) -> [[f32; LANES]; GROUPS] {
-    let mut sums = [[0f32; LANES]; GROUPS];
+    // One variable for each group: the compiler makes slow code of a loop over them.
+    let [mut a, mut b, mut c, mut d] = [[0f32; LANES]; GROUPS];
     for (query, keys) in query.iter().zip(keys) {
-        for (sums, keys) in sums.iter_mut().zip(keys) {
-            for (sum, key) in sums.iter_mut().zip(keys) {
-                *sum += query * key;
-            }
-        }
+        a = plus(a, *query, &keys[0]);
+        b = plus(b, *query, &keys[1]);
+        c = plus(c, *query, &keys[2]);
+        d = plus(d, *query, &keys[3]);
+    }
+    [a, b, c, d]
+}
+
+/// `sums`, and `times` as much as `more`.
+#[inline(always)]
+fn plus(mut sums: [f32; LANES], times: f32, more: &[f32; LANES]) -> [f32; LANES] {
+    for (sum, more) in sums.iter_mut().zip(more) {
+        *sum += times * more;
     }
     sums
 }
