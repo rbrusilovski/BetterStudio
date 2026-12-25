@@ -1,6 +1,6 @@
 # The first gate of stage 2H: rules, fixed before it is scored
 
-Written 2026-12-25 by the candidate's builder, who has not seen the hidden questions. From the commit that adds this file on, nothing here and nothing in this folder changes until the gate is scored, and nothing is changed afterwards and tried again on the same questions.
+Written 2026-12-25 by the candidate's builder, who has not seen the hidden questions. The limit on lost `nothing_found` and the control's part were settled the same day, before scoring. From the commit that adds this file on, nothing here and nothing in this folder changes until the gate is scored, and nothing is changed afterwards and tried again on the same questions.
 
 ## The two sides
 
@@ -20,24 +20,25 @@ What the candidate does:
 100 everyday questions with an answer and 40 without, each in two wordings: as a person types it, and as an agent would search for it. A question is right when a page on its list is among the first five passages. **In each of the two wordings** the candidate must:
 
 - gain at least 10 questions of the 100 (right now, not right with the word search), and lose at most 1 for every 3 it gains;
-- say `found` to at most 1 more of the 40 than the word search does.
+- say `found` to at most 1 more of the 40 than the word search does;
+- say `nothing_found` to at most 2 fewer of the 40 than the word search does.
 
 It passes only when both wordings do. `score.py` counts it. A near miss is a miss.
 
-**By rule 4, the second part can't fail.** So the report also gives how many of the 40 still get `nothing_found`, which the candidate can take away. That isn't part of the mark.
+The last line isn't in the stage's check 5. The coordinator added it on 2026-12-25, before anything was scored and before the hidden questions were ready, because by rule 4 the line above it can't fail: without it, a candidate that always shows something would lose nothing.
 
-**The control** is the candidate without the model and without its limit: the word search's first two, then the same two word lists. It is reported beside the candidate and decides nothing. If it gains as much, words did it and not meaning.
+**The control** is the candidate without the model and without its limit: the word search's first two, then the same two word lists. It runs on the same hidden questions and is reported beside the candidate. **It decides nothing in the gate.** If it alone meets check 5's numbers, the record says so plainly, as a cheaper option for a later decision, and also whether it keeps to the limit on lost `nothing_found`.
 
 ## Check 6
 
-For every name in the reference, and the made-up and misplaced ones in `knowledge/tests`, the first passage and `names` are the same on both sides. `names.py` checks it.
+For every name in the reference that has a passage, 2,000 made up from them, and the made-up and misplaced ones in the known questions, the first passage and `names` are the same on both sides. `names.py` checks it.
 
 ## What is fixed
 
 | What | sha256 |
 |---|---|
 | `candidate.py` | `cf7652e20e91d9ef6efae3c7f470387b0ef787b4f9eca262c8774c2d21fd0b2e` |
-| `score.py` | `a2140ad85d6204d52eb3fdf1b1ef91db8cceb3505cc2a081f003cb0e997f1c53` |
+| `score.py` | `642751cf2d6ce503d02e80d30475973f4464956e042d6e60349e091fc9621e6a` |
 | The model, `onnx/model_quantized.onnx` of `Xenova/all-MiniLM-L6-v2` at revision `751bff3` | `afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1` |
 | Its `tokenizer.json` | `da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0` |
 | The snapshot's content id | `3bc8a0e8d64f6bf4ab70826c43fa6c7c04a3f33658083934d955fab0c78fde33` |
@@ -48,7 +49,7 @@ For every name in the reference, and the made-up and misplaced ones in `knowledg
 On Linux with Python 3.13, `onnxruntime` 1.29.0, `numpy` 2.5.3 and `tokenizers` 0.23.3.
 
 1. Get the two model files. In a cloud thread, where Hugging Face is blocked, they are in the npm package `kontexta-reranker-model` 1.1.0, under `models/Xenova/all-MiniLM-L6-v2/`. `candidate.py` refuses any others.
-2. Write the hidden questions as `score.py` describes at its top, outside the repository, and note the file's sha256.
+2. Write the hidden questions as `score.py` describes at its top, outside the repository, and write down the file's sha256 before the run. It must be the hash of the questions as last checked, not of an earlier version.
 3. Fetch a snapshot into a new folder in `/tmp` named by `BETTERSTUDIO_KNOWLEDGE_DIR`.
 4. `python3 score.py --texts questions.json > questions.txt`
 5. `./run.sh <new work folder> <model folder> questions.txt`. The first run reads every passage, about 3 minutes.

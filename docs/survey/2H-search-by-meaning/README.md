@@ -35,7 +35,7 @@ About 100 settings of the joining and its limit were compared on these same ques
 
 ## The candidate
 
-The rules, the candidate and their hashes were fixed before any scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `8d37e4752cbd22b157f17b95a7c383f09de5c063` in this pull request, and it isn't in `main`. With its honest limit on, on the same known questions:
+The rules, the candidate and their hashes were fixed before any scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `d392def35123dc93931092d6403e66c3b16db7e1` in this pull request, and it isn't in `main`. With its honest limit on, on the same known questions:
 
 | | Right, word search | Right, candidate | Gained | Lost | Right, without a model |
 |---|---|---|---|---|---|
@@ -49,7 +49,9 @@ The rules, the candidate and their hashes were fixed before any scoring: [first-
 | As searched, 25 | 6 and 6 | 7 | 4 | 1 |
 | Practice, 30 | 5 and 5 | 14 | 13 | 1 |
 
-"Without a model" is the control in the rules. It has no limit, so it shows something for nearly every question.
+"Without a model" is the control in the rules. It has no limit, so it shows something for nearly every question. It is run on the hidden questions too and decides nothing. If it alone meets check 5's numbers, this page will say so, as a cheaper option for a later decision.
+
+**The gate also limits lost `nothing_found` to 2 of its 40 questions in each wording.** That rule came after the candidate was made and before any scoring. Here the candidate already loses 3 of only 25 as searched, so at this setting it would more likely than not fail on that alone.
 
 ## Checks
 
@@ -59,6 +61,8 @@ The rules, the candidate and their hashes were fixed before any scoring: [first-
 | 5. First gate | **NOT RUN.** A separate thread scores it on hidden questions that the builder never sees |
 | 6. Exact names first | **PASS** on the trial: 12,034 names (10,016 real, 2,000 made up from them, 18 questions with a made-up or misplaced name). The first passage is the same for all. `names` and lookups aren't touched. Further down, 9,703 answers do differ: a bare name now brings up more passages than its entry |
 | 8. Fits on a computer | A first look, on 4 cloud cores. **NOT RUN** on Rik's Mac |
+| 8, open | **Over the limit as measured:** 1.1 GB of memory while preparing against 300 MB more, and 131 to 136 s against 2 minutes. Both must be solved, and measured on Rik's Mac, before anything ships |
+| Shipping, open | It needs ONNX Runtime, a C++ library, on every system. Nobody has built BetterStudio with it on Windows or macOS, or decided to take it on |
 | 9. Losing written as carefully | This page, so far. It gets the gate's result whichever way it goes |
 
 The word search's side is untouched: 470 answers from the trial's build and from a clean build of `553152f` were the same, byte for byte.
@@ -70,7 +74,7 @@ The word search's side is untouched: 470 answers from the trial's build and from
 | Download | 150 MB | 24 MB for the model, and about 28 MB for the library that runs it |
 | Preparing a copy | 2 minutes | 131 s, **over** on this computer. Rik's Mac is what counts, and it is NOT RUN |
 | One question more | 1 s | 0.03 s, and about 0.1 s to load the model |
-| Memory | 300 MB more | About 50 MB while asking. **While preparing, 1.1 GB as the trial is written, which is over.** A sample with small batches took 210 MB, so it looks fixable |
+| Memory | 300 MB more | About 50 MB while asking. **While preparing, 1.1 GB as the trial is written, which is over, and open.** A sample with small batches took 210 MB, so it looks fixable |
 
 - **It needs a large C++ library, ONNX Runtime (MIT), on every system.** The Rust-only way I tried, `tract` 0.22, added 16 MB and 147 packages, didn't load the 8-bit model as it is, and took 1 s for one long passage where ONNX Runtime takes 0.06 s with the same model. Preparing would take hours.
 - Building with ONNX Runtime on Windows and macOS is **NOT RUN**.
