@@ -7,32 +7,50 @@ permissions:
 jobs:
   spike:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, file: onnxruntime-linux-x64-1.29.0.tgz, lib: onnxruntime-linux-x64-1.29.0/lib/libonnxruntime.so.1.29.0 }
-          - { os: windows-latest, file: onnxruntime-win-x64-1.29.0.zip, lib: onnxruntime-win-x64-1.29.0/lib/onnxruntime.dll }
-          - { os: macos-latest, file: onnxruntime-osx-arm64-1.29.0.tgz, lib: onnxruntime-osx-arm64-1.29.0/lib/libonnxruntime.1.29.0.dylib }
+        os: [ubuntu-latest, windows-latest, macos-latest]
     defaults:
       run:
         shell: bash
-        working-directory: spike
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: "spike/own" }
       - run: |
-          curl --fail -sSLO https://github.com/microsoft/onnxruntime/releases/download/v1.29.0/${{ matrix.file }}
-          case ${{ matrix.file }} in *.zip) 7z x -y -bso0 ${{ matrix.file }};; *) tar xzf ${{ matrix.file }};; esac
-          ls -l ${{ matrix.file }} ${{ matrix.lib }}
-          npm pack kontexta-reranker-model@1.1.0 > /dev/null 2>&1
-          tar xzf kontexta-reranker-model-1.1.0.tgz
-      - run: cargo build --release
-      - run: |
-          ls -l target/release/spike*
-          target/release/spike "$PWD/${{ matrix.lib }}" package/models/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx tokens.json vectors.bin
+          cd "$RUNNER_TEMP" && npm pack kontexta-reranker-model@1.1.0 > /dev/null 2>&1 && tar xzf kontexta-reranker-model-1.1.0.tgz && mkdir model
+          cp package/models/Xenova/all-MiniLM-L6-v2/{tokenizer.json,onnx/model_quantized.onnx} model/
           (sysctl -n machdep.cpu.brand_string || grep -m1 'model name' /proc/cpuinfo) 2>/dev/null
-      - uses: actions/upload-artifact@v4
-        with: { name: "vectors-${{ matrix.os }}", path: spike/vectors.bin }
+      - name: Plain Rust, on made-up tokens
+        run: |
+          cd spike/own && cargo build --release --locked
+          for processor in A=1 NO512=1 PLAIN=1; do
+            env $processor target/release/own "$RUNNER_TEMP/model/model_quantized.onnx" ../tokens.json "$RUNNER_TEMP/$processor.bin" 3
+          done
+          python -c "import hashlib,sys;[print(f[-9:],hashlib.sha256(open(f,'rb').read()).hexdigest()) for f in sys.argv[1:]]" "$RUNNER_TEMP"/*.bin
+      - name: The trial's code, as it is
+        env:
+          BETTERSTUDIO_KNOWLEDGE_DIR: ${{ runner.temp }}/snapshot
+          PYTHONUTF8: 1
+        run: |
+          git fetch -q --depth 1 origin 34c1a85fbf82c74834853a402f977e7cde4e80f3
+          git worktree add -q --detach "$RUNNER_TEMP/trial" 34c1a85fbf82c74834853a402f977e7cde4e80f3
+          pip -q install onnxruntime==1.29.0 numpy==2.5.3 tokenizers==0.23.3
+          python -c "import json;open('spike/q.txt','w',newline='\n').write('\n'.join(json.load(open('spike/asked.json')))+'\n')"
+          mkdir "$RUNNER_TEMP/work"
+          (cd "$RUNNER_TEMP/trial" && cargo build -q --release --locked -p betterstudio-cli --bin betterstudio && cargo build -q --release --locked -p betterstudio-knowledge --example trial
+           target/release/betterstudio knowledge fetch | head -1
+           BETTERSTUDIO_TRIAL="$RUNNER_TEMP/work" target/release/examples/trial < "$GITHUB_WORKSPACE/spike/q.txt" > "$RUNNER_TEMP/work/word-answers.jsonl")
+          python spike/systems.py "$RUNNER_TEMP/trial" "$RUNNER_TEMP/work" "$RUNNER_TEMP/model" spike/base.json
+      - name: Plain Rust, on all passages
+        run: |
+          spike/own/target/release/own "$RUNNER_TEMP/model/model_quantized.onnx" "$RUNNER_TEMP/work/tokens.json" "$RUNNER_TEMP/all.bin" "$(python -c 'import os;print(os.cpu_count())')"
+          python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$RUNNER_TEMP/all.bin"
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/work" "$RUNNER_TEMP/snapshot" "$RUNNER_TEMP/all.bin"
