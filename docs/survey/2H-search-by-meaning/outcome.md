@@ -6,7 +6,7 @@
 
 **No reason was recorded.** Rik chose "Stop the stage here" on a card and typed nothing. The card put this in front of Rik:
 
-- **Preparing a copy was over both limits on Rik's Mac** (M5): 128 to 142 s against 120, and 321 to 343 MB for the whole program against 300.
+- **Preparing a copy was over both limits on Rik's Mac** (M5): 128 to 142 s against 120, and 321 to 343 MB against 300.
 - **The free first gate passed only narrowly:** from 57 to 67 right of 100, as an agent searches. See [README.md](README.md).
 - **Only the paid comparison would show whether an agent's answers get better.** It would have cost up to $40.
 
