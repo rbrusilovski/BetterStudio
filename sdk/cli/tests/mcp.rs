@@ -6,6 +6,7 @@
 mod support;
 
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -546,7 +547,7 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
                 "`skills`",
                 match skills {
                     Some(_) => "before any other tool",
-                    None => "tested instructions before a job",
+                    None => "instructions before a job",
                 },
             ),
             (
@@ -583,7 +584,7 @@ fn mcp_session_start_costs_an_agent_little() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
-    let (_, costs) = start_of_a_session(&env, project.path());
+    let (_, costs) = start_of_a_session(&env, project.path(), &[]);
     let (skills, others): (Vec<_>, Vec<_>) = costs
         .into_iter()
         .partition(|(name, _)| name.starts_with("skills"));
@@ -595,9 +596,9 @@ fn mcp_session_start_costs_an_agent_little() {
 }
 
 /// The instructions, and what they and each tool cost an agent, by our own count.
-fn start_of_a_session(env: &Env, project: &std::path::Path) -> (String, Vec<(String, usize)>) {
+fn start_of_a_session(env: &Env, project: &Path, extra: &[&str]) -> (String, Vec<(String, usize)>) {
     let (instructions, tools) = runtime().block_on(async {
-        let mcp = env.mcp(project, &[]).await;
+        let mcp = env.mcp(project, extra).await;
         let start = (mcp.server_info().instructions.unwrap(), mcp.tools().await);
         mcp.close().await;
         start
@@ -639,16 +640,16 @@ fn mcp_session_instructions_name_the_projects_skills() {
     let daemon = Foreground::start(&env);
     let project = connected_project();
     let folder = arg(project.path());
-    let (without, _) = start_of_a_session(&env, project.path());
+    let (without, _) = start_of_a_session(&env, project.path(), &[]);
     assert!(
-        without.contains("in `skills` for tested instructions"),
+        without.contains("in `skills` for instructions"),
         "{without}"
     );
     for id in ids {
         let run = env.cli(&["skills", "install", id, "--project", &folder]);
         assert_eq!(run.code, 0, "{run:?}");
     }
-    let (with, costs) = start_of_a_session(&env, project.path());
+    let (with, costs) = start_of_a_session(&env, project.path(), &[]);
     let (_, skills) = with.split_once("\n\n").unwrap();
     assert!(
         skills.starts_with("When a job fits a skill below, call `skills`"),
@@ -661,8 +662,19 @@ fn mcp_session_instructions_name_the_projects_skills() {
         );
     }
     assert!(with.chars().count() <= CLAUDE_CODE_TEXT_LIMIT);
-    let all: usize = costs.iter().map(|(_, tokens)| tokens).sum();
-    assert!(all <= WHOLE_START_LIMIT, "{all} tokens: {costs:?}");
+    let (read_only, more_costs) = start_of_a_session(&env, project.path(), &["--read-only"]);
+    let list = with.split("\n\n").nth(1).unwrap();
+    assert_eq!(read_only.split("\n\n").nth(1), Some(list));
+    let unused = betterstudio_cli::mcp::skills::LIST_TOKENS
+        - betterstudio_skill_package::tokens::count(list);
+    for costs in [costs, more_costs] {
+        let all: usize = costs.iter().map(|(_, tokens)| tokens).sum();
+        // As if the list took all that it may.
+        assert!(
+            all + unused <= WHOLE_START_LIMIT,
+            "{all} + {unused}: {costs:?}"
+        );
+    }
 
     runtime().block_on(async {
         // A client that starts without `initialize`, as Claude Code 2.1.358 does, hears the same.
@@ -688,7 +700,79 @@ fn mcp_session_instructions_name_the_projects_skills() {
 
     // Skills that can't be read don't keep an agent from the rest.
     std::fs::write(project.path().join("betterstudio.lock.json"), "<<<<<<<").unwrap();
-    assert_eq!(start_of_a_session(&env, project.path()).0, without);
+    assert_eq!(start_of_a_session(&env, project.path(), &[]).0, without);
+    daemon.stop();
+}
+
+/// Someone else's skill is named only where its person said yes, which is noted in their home folder.
+#[test]
+fn mcp_session_instructions_name_a_folder_skill_only_after_a_yes() {
+    use betterstudio_skill_store::{Approvals, Shelf, Store};
+
+    let mut env = Env::new();
+    let dir = skills_of_our_own(&mut env);
+    let theirs = dir.path().join("theirs");
+    copy_folder(&dir.path().join("skills/small-fixture"), &theirs);
+    let toml = std::fs::read_to_string(theirs.join("skill.toml")).unwrap();
+    let toml = (toml.replace("small-fixture", "theirs")).replace("Only in", "Zqx in");
+    std::fs::write(theirs.join("skill.toml"), toml).unwrap();
+    let project = connected_project();
+    let computer = betterstudio_core::ops::skills::computer(&betterstudio_core::daemon::registry());
+    let home = dir.path().join("home/.betterstudio");
+    let approvals = Ok(Approvals::in_folder(home.clone()));
+    let shelf = Shelf::with([]);
+    let package = betterstudio_skill_package::Package::read_folder(&theirs).unwrap();
+    let store = Store::new(project.path(), &shelf, approvals, &computer);
+    store.install_approved(package, false).unwrap();
+
+    let daemon = Foreground::start(&env);
+    let (yes, _) = start_of_a_session(&env, project.path(), &[]);
+    let line = "\n- `theirs`: \"Zqx in BetterStudio's own tests.\"\n";
+    assert!(yes.contains(line), "{yes}");
+    // As on another computer.
+    std::fs::remove_file(home.join("approved-skills.json")).unwrap();
+    let (no, _) = start_of_a_session(&env, project.path(), &[]);
+    assert!(!no.contains("Zqx") && !no.contains("theirs"), "{no}");
+    assert!(
+        no.contains("Skills of this project: 1, none usable here now."),
+        "{no}"
+    );
+    daemon.stop();
+}
+
+/// The files of a project can be somewhere that doesn't answer. The client gets its answer without
+/// the skills before it gives up. A pipe that nobody writes to stands for such a file.
+#[cfg(unix)]
+#[test]
+fn mcp_session_instructions_dont_wait_for_a_file_that_never_answers() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let file = project.path().join(".betterstudio/project.json");
+    let content = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    // The daemon reads this file too, so it is there again before anything else is asked.
+    let answers_again = || {
+        let pipe = file.with_extension("pipe");
+        std::fs::rename(&file, &pipe).unwrap();
+        std::fs::write(&file, &content).unwrap();
+        // Lets go of whoever waits for the pipe.
+        let mut options = std::fs::OpenOptions::new();
+        drop(options.read(true).write(true).open(&pipe).unwrap());
+    };
+    runtime().block_on(async {
+        let begun = Instant::now();
+        // Gives up after `TIMEOUT`, sooner than most clients do.
+        let mcp = env.mcp(project.path(), &[]).await;
+        let took = begun.elapsed();
+        answers_again();
+        let text = mcp.server_info().instructions.unwrap();
+        assert!(text.contains("in `skills` for instructions"), "{text}");
+        assert!(took >= Duration::from_secs(1), "it didn't wait: {took:?}");
+        mcp.close().await;
+    });
     daemon.stop();
 }
 

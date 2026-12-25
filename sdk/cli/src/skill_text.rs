@@ -103,7 +103,7 @@ fn words(place: Place, indent: &str, name: &str, text: &str) -> String {
 pub fn when_to_use(text: &str) -> Option<String> {
     let quotes = |c: char| if "\"“”`".contains(c) { '\'' } else { c };
     let text: String = text.chars().map(quotes).collect();
-    let harmless = text.chars().all(|c| is_plain(c) && !"<>".contains(c));
+    let harmless = text.chars().all(|c| is_plain(c) && !r"<>\".contains(c));
     (harmless && tokens::count(&text) <= USE_WHEN_TOKENS).then_some(text)
 }
 
@@ -502,7 +502,10 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
     let files: Vec<_> = files
         .map(|(path, len)| format!("{path} ({len} bytes)"))
         .collect();
-    text.push_str(&ours(&format!("Its files: {}", files.join(", "))));
+    text.push_str(&ours(&format!(
+        "Its files, none of which BetterStudio runs: {}",
+        files.join(", ")
+    )));
     let mut in_short = String::new();
     let undeclared: BTreeSet<_> = package.undeclared(&computer.operations);
     let (known, changing) = (names_known(computer), changing(&computer.operations));
@@ -558,10 +561,15 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
             format!("{problems} and {notes_too}, listed above.")
         }
     }));
-    text.push_str(&ours(
+    // It is in the MCP server's instructions, where a model may trust it more than an answer.
+    let told = match when_to_use(&m.use_when) {
+        Some(_) => "the \"Use when\" line",
+        None => "the skill's ID",
+    };
+    text.push_str(&ours(&format!(
         "Read its pages before you say yes: BetterStudio can't judge what they tell your agent to \
-         do. BetterStudio itself runs nothing from the package.",
-    ));
+         do. Each session in this project tells it {told}."
+    )));
     text
 }
 
@@ -874,6 +882,21 @@ mod tests {
         );
         assert!(short.contains("no problems with its form") || short.contains("PROBLEM"));
         assert!(short.contains("BetterStudio can't judge"), "{short}");
+    }
+
+    /// The MCP server's instructions give what the author says there, so a yes is also to that.
+    #[test]
+    fn the_question_says_that_each_session_tells_the_agent_of_it() {
+        let when = "Only in BetterStudio's own tests.";
+        for (said, told) in [
+            (when, "the \"Use when\" line."),
+            ("Any job. <b>", "the skill's ID."),
+        ] {
+            let text = ask(|_, text| text.replace(when, said));
+            let short = text.split_once("in short:\n").unwrap().1;
+            let said = format!("Each session in this project tells it {told}\n");
+            assert!(short.replace("\n# ", " ").ends_with(&said), "{short}");
+        }
     }
 
     /// The skill can't run these itself. The agent has them, and a page may say to run them.
