@@ -75,7 +75,7 @@
       "type": "object",
       "properties": {
         "exact": {
-          "description": "Of a fixed set of exact names: those that are found, and that still say what was said of them.",
+          "description": "Of a fixed set of exact names: those that are found, and that still say what was said of them.\nWith `engine_data_not_compared`, only those that both can tell about, and only whether they are\nfound and no message newly calls them deprecated.",
           "$ref": "#/$defs/KnowledgeCount"
         },
         "exact_lost": {

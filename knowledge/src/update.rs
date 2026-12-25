@@ -42,6 +42,9 @@ pub struct Switched {
     /// Whether the update was compared with the copy that was in use, or with the one before it when
     /// that one couldn't answer, and passed. False when no copy could, and after going back.
     pub compared: bool,
+    /// Whether the update has engine data that was compared with nothing, because the copy it was
+    /// compared with has none. Then this comparison doesn't make it count as checked.
+    pub engine_data_not_compared: bool,
     /// Whether what isn't kept is gone from the disk. One still open on Windows is deleted later.
     pub old_one_deleted: bool,
 }
@@ -149,6 +152,7 @@ fn switch(
     // Without a copy that answers, there are no answers that this one could make worse. The one from
     // before still has some when the one in use is damaged.
     let mut compared = None;
+    let mut engine_data_not_compared = false;
     if which == Spare::Waiting {
         let in_use = was.as_ref().filter(|copy| answers(copy));
         let before = match in_use {
@@ -157,6 +161,7 @@ fn switch(
         };
         if let Some(old) = in_use.or(before.as_ref()) {
             comparing();
+            engine_data_not_compared = next.manifest().engine_data && !old.manifest().engine_data;
             compared = Some(judged(accepted, old, &next));
         }
     }
@@ -185,7 +190,9 @@ fn switch(
     if let Some(why) = compared.as_ref().and_then(Judged::refusal) {
         return Err(worse(&why, was.is_some()));
     }
-    let passed = compared.map(|_| next.manifest().content_id.clone());
+    let compared = compared.is_some();
+    let passed = compared && !engine_data_not_compared;
+    let passed = passed.then(|| next.manifest().content_id.clone());
     // Windows deletes no file that is open.
     let now = next.manifest().clone();
     drop(next);
@@ -197,13 +204,13 @@ fn switch(
         Spare::Before if change.has(Spare::Waiting)? => Left::WaitsInstead,
         Spare::Before => Left::Waits,
     };
-    let compared = passed.is_some();
     let old_one_deleted = change.use_spare(which, was, newer_waits, passed)?;
     Ok(Switched {
         now,
         left,
         no_way_back,
         compared,
+        engine_data_not_compared,
         old_one_deleted,
     })
 }

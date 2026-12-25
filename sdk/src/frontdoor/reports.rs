@@ -422,6 +422,8 @@ pub struct KnowledgeAnswers {
     /// How many pages the snapshot in use has.
     pub pages: usize,
     /// Of a fixed set of exact names: those that are found, and that still say what was said of them.
+    /// With `engine_data_not_compared`, only those that both can tell about, and only whether they are
+    /// found and no message newly calls them deprecated.
     pub exact: KnowledgeCount,
     /// The names that got worse, each with how.
     pub exact_lost: KnowledgeList,

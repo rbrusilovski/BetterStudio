@@ -445,7 +445,7 @@ fn changes_text(changes: &Changes, judged: &Judged, all: bool) -> Vec<String> {
         let pages = listed.pages.iter();
         lines.extend(pages.map(|page| format!("      Page: {}", escape_invisible(page))));
     }
-    lines.extend(answers_text(judged, all));
+    lines.extend(answers_text(judged, changes.engine_data_differs, all));
     if all {
         let changed: Vec<String> = changes.names_changed.iter().map(changed_name).collect();
         for (what, names) in [
@@ -476,7 +476,7 @@ const MOST_SHOWN: usize = 10;
 
 /// Whether the update makes answers worse, and all of our own words that it loses. The names and
 /// pages are in the lists of what is gone.
-fn answers_text(judged: &Judged, all: bool) -> Vec<String> {
+fn answers_text(judged: &Judged, engine_data_differs: bool, all: bool) -> Vec<String> {
     let reasons = judged.reasons();
     let mut lines = Vec::new();
     if reasons.is_empty() {
@@ -508,10 +508,12 @@ fn answers_text(judged: &Judged, all: bool) -> Vec<String> {
         judged.ours,
     ));
     lines.extend(judged.ours_lost.iter().map(lost));
-    lines.push(counted(
-        "Exact names found, with what was said of them",
-        judged.exact,
-    ));
+    let exact = if engine_data_differs {
+        "Exact names found, of those that both can tell about"
+    } else {
+        "Exact names found, with what was said of them"
+    };
+    lines.push(counted(exact, judged.exact));
     let shown = if all { usize::MAX } else { MOST_SHOWN };
     lines.extend(judged.exact_lost.iter().take(shown).map(lost));
     if judged.exact_lost.len() > shown {
@@ -630,6 +632,13 @@ pub fn use_update(out: Output) -> u8 {
         if !done.compared {
             notes.push(
                 "Nothing was compared, because no copy on this computer could answer.".into(),
+            );
+        }
+        if done.engine_data_not_compared {
+            notes.push(
+                "Its engine data was compared with nothing, because the copy from before has none. \
+                 So this comparison doesn't make it count as checked."
+                    .into(),
             );
         }
         if !done.old_one_deleted {

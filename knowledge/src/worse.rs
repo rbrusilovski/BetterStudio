@@ -26,7 +26,7 @@ use serde::Deserialize;
 
 use crate::compare::Changes;
 use crate::error::Result;
-use crate::exact::{Exact, NAMES};
+use crate::exact::Exact;
 use crate::lookup::Reference;
 use crate::search::{Findings, Fits, Question};
 use crate::sources::RightLosses;
@@ -100,7 +100,8 @@ pub struct Judged {
     pub pages: usize,
     /// Those that are gone or lost more than half of their text, without the ones that are right to.
     pub pages_lost: Vec<String>,
-    /// Exact names that are found and say what they said, but for those that are right not to.
+    /// Exact names that are found and say what they said, but for those that are right not to. When
+    /// only one copy has the engine data, those that the other can't tell about aren't among them.
     pub exact: Count,
     /// Each of those that got worse, with how.
     pub exact_lost: Vec<String>,
@@ -126,12 +127,7 @@ pub fn judge(
         (old.join().expect("it doesn't panic"), new)
     });
     let (old, new) = (old?, new?);
-    let exact_lost = (old.exact).worse_in(&new.exact, |of| right.names.contains(of));
-    let exact = Count {
-        before: old.exact.found(),
-        after: old.exact.found() - exact_lost.len(),
-        of: NAMES.len(),
-    };
+    let exact = (old.exact).compare(&new.exact, |of| right.names.contains(of));
     let mut judged = Judged {
         names: changes.names,
         names_lost: without(&changes.names_gone, |name| right.names.contains(name)),
@@ -140,8 +136,12 @@ pub fn judge(
             &[&*changes.pages_gone, &changes.pages_cut].concat(),
             |page| right.pages.contains(page),
         ),
-        exact,
-        exact_lost,
+        exact: Count {
+            before: exact.found,
+            after: exact.found - exact.worse.len(),
+            of: exact.asked,
+        },
+        exact_lost: exact.worse,
         ..Judged::default()
     };
     let both = old.questions.into_iter().zip(new.questions);

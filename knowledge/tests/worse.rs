@@ -11,9 +11,11 @@ use betterstudio_knowledge::fetch::Now;
 use betterstudio_knowledge::lookup::{Query, Reader, SnapshotUsed};
 use betterstudio_knowledge::place::{Place, Spare};
 use betterstudio_knowledge::search::Findings;
+use betterstudio_knowledge::sources::RightLosses;
 use betterstudio_knowledge::store::{Content, DATABASE, Manifest, write};
 use betterstudio_knowledge::testing::World;
 use betterstudio_knowledge::update::{Left, Switched, go_back, unusable, use_update};
+use betterstudio_knowledge::worse::{Count, judge};
 use betterstudio_protocol::digest::sha256_hex;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -776,19 +778,19 @@ fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
             "tags in another field",
             CRATE.replace("    tags:", "    marks:"),
             PART.into(),
-            "`Part.Name: no longer says its tags`",
+            "`Part.Name: no longer has all its tags`",
         ),
         (
             "one tag less",
             CRATE.replace("[Heavy]", "[Other]"),
             PART.into(),
-            "`Part.Anchored: no longer says its tags`",
+            "`Part.Anchored: no longer has all its tags`",
         ),
         (
             "open to all",
             CRATE.replace("WorkshopSecurity", "None"),
             PART.into(),
-            "`Part.Position: no longer says its security`",
+            "`Part.Position: is open to more scripts there`",
         ),
         (
             "no security at all",
@@ -800,7 +802,7 @@ fn an_update_that_breaks_exact_lookups_is_refused_and_each_is_named() {
             "no capabilities",
             CRATE.replace("[Crane]", "[]"),
             PART.into(),
-            "`Part.Position: no longer says its capabilities`",
+            "`Part.Position: needs no capability there any more`",
         ),
         (
             "everything deprecated",
@@ -904,7 +906,7 @@ fn a_deprecation_message_counts_like_the_tag() {
     put_crate(&mut shop, CRATE, PART);
     shop.update('6');
     let refusal = shop.refusal();
-    let says = "`Part.Position: no longer says its deprecation`";
+    let says = "`Part.Position: isn't deprecated there any more`";
     assert!(refusal.contains(says), "{refusal}");
 
     put_crate(&mut shop, &tag, PART);
@@ -949,4 +951,210 @@ events:
         assert!(refusal.contains(says), "{parents}: {refusal}");
         assert!(!refusal.contains("are gone"), "{parents}: {refusal}");
     }
+}
+
+/// What the lookups lose, whatever the rest of the rule says.
+fn exact_lost(shop: &Shop) -> (Count, Vec<String>) {
+    let old = shop.place.open_checked().unwrap();
+    let new = shop.place.open_spare(Spare::Waiting).unwrap().unwrap();
+    let changes = compare(&old, &new, &Findings::ours()).unwrap();
+    let judged = judge(&old, &new, &changes, &RightLosses::default()).unwrap();
+    (judged.exact, judged.exact_lost)
+}
+
+/// Each fact on its own, with the words for how it got worse.
+#[test]
+fn every_fact_that_is_gone_is_noticed_alone() {
+    let whole = format!(
+        "{CRATE}methods:
+  - name: Crate:Destroy
+    summary: ''
+    parameters:
+      - name: hammer
+        type: Hammer
+        summary: ''
+    returns:
+      - type: Planks
+        summary: ''
+    tags: [Deprecated]
+"
+    );
+    let shapes = "\
+name: PartType
+type: enum
+summary: ''
+items:
+  - name: Ball
+    summary: ''
+    value: 7
+";
+    let put = |shop: &mut Shop, crate_: &str, part: &str, shapes: &str| {
+        put_crate(shop, crate_, part);
+        let path = format!("{ENGINE}/enums/PartType.yaml");
+        shop.world.put("creator-docs", &path, shapes);
+        shop.update('5');
+    };
+    let mut shop = with_crate();
+    put(&mut shop, &whole, PART, shapes);
+    shop.use_it();
+
+    let on_crate = |old: &str, new: &str| {
+        assert!(whole.contains(old), "{old}");
+        [
+            whole.replacen(old, new, 1),
+            PART.to_string(),
+            shapes.to_string(),
+        ]
+    };
+    let cases = [
+        (
+            on_crate("type: Spot", "type: ''"),
+            "Part.Position: no longer says its type",
+        ),
+        (
+            on_crate("thread_safety: ReadSafe", "thread_safety: ''"),
+            "Part.Position: no longer says its thread safety",
+        ),
+        (
+            on_crate("thread_safety: ReadSafe", "threads: ReadSafe"),
+            "Part.Position: no longer says its thread safety",
+        ),
+        (
+            on_crate("write: WorkshopSecurity", "write: ''"),
+            "Part.Position: no longer says its security",
+        ),
+        (
+            on_crate("read: None", "read: ''"),
+            "Part.Position: no longer says its security",
+        ),
+        (
+            on_crate("write: WorkshopSecurity", "write: None"),
+            "Part.Position: is open to more scripts there",
+        ),
+        (
+            on_crate("read: None", "read: WorkshopSecurity"),
+            "Part.Position: isn't open to every script there",
+        ),
+        (
+            on_crate("[Crane]", "[]"),
+            "Part.Position: needs no capability there any more",
+        ),
+        (
+            on_crate("tags: [Heavy]", "tags: []"),
+            "Part.Position: no longer has all its tags",
+        ),
+        (
+            on_crate("tags: [Heavy]", "tags: [Heavy, Deprecated]"),
+            "Part.Position: is deprecated there",
+        ),
+        (
+            on_crate("type: Hammer", "type: ''"),
+            "Part.Destroy: no longer says its parameters' types",
+        ),
+        (
+            on_crate("type: Planks", "type: ''"),
+            "Part.Destroy: no longer says its returned types",
+        ),
+        (
+            on_crate("tags: [Deprecated]", "tags: []"),
+            "Part.Destroy: isn't deprecated there any more",
+        ),
+        (
+            [
+                whole.clone(),
+                PART.into(),
+                shapes.replace("value: 7", "value:"),
+            ],
+            "Enum.PartType.Ball: no longer says its value",
+        ),
+    ];
+    for ([crate_, part, shapes], says) in cases {
+        put(&mut shop, &crate_, &part, &shapes);
+        let (count, lost) = exact_lost(&shop);
+        assert_eq!(lost, [says]);
+        assert_eq!(count.after, count.before - 1, "{says}");
+    }
+    // It was deprecated already, so another way to say so is no news.
+    let [both, part, _] = on_crate(
+        "tags: [Deprecated]",
+        "tags: [Deprecated]\n    deprecation_message: Use a saw.",
+    );
+    put(&mut shop, &both, &part, shapes);
+    assert_eq!(exact_lost(&shop).1, [""; 0]);
+    // A class that inherits nothing loses what it inherited too.
+    let alone = PART.replace("[Crate]", "[]");
+    put(&mut shop, &whole, &alone, shapes);
+    let lost = exact_lost(&shop).1;
+    assert!(
+        lost.contains(&"Part: no longer says its superclasses".into()),
+        "{lost:?}"
+    );
+}
+
+/// Without the engine data on either side the texts still say it. With it on one side only, nothing
+/// that rests on it is compared, and an update that brings it isn't checked by that.
+#[test]
+fn engine_data_that_nothing_was_compared_with_is_never_checked() {
+    let warned = CRATE.replace(
+        "    summary: ''\n",
+        "    summary: ''\n    deprecation_message: Take a barrel.\n",
+    );
+    let warned_part = PART
+        .replace("[Crate]", "[]")
+        .replace("tags: []", "tags: []\ndeprecation_message: Take a barrel.");
+    let shapes = "\
+name: PartType
+type: enum
+summary: ''
+items:
+  - name: Ball
+    summary: ''
+    value: 7
+";
+    let shapes_path = format!("{ENGINE}/enums/PartType.yaml");
+    let mut shop = with_crate();
+    shop.world.put("creator-docs", &shapes_path, shapes);
+    shop.update('5');
+    shop.use_it();
+    let (all, _) = {
+        put_crate(&mut shop, &CRATE.replace("Spot", "Place"), PART);
+        shop.update('6');
+        exact_lost(&shop)
+    };
+
+    // The update has none: the names that need it aren't counted, and texts still are.
+    let refuse = |shop: &Shop, refuse: bool| {
+        let change = shop.place.change().unwrap();
+        change.refuse_engine_data(refuse).unwrap();
+    };
+    refuse(&shop, true);
+    shop.update('7');
+    let (some, lost) = exact_lost(&shop);
+    assert!(some.of < all.of && some.before < all.before, "{some:?}");
+    assert_eq!((some.after, lost), (some.before, vec![]));
+    put_crate(&mut shop, &warned, &warned_part);
+    shop.update('8');
+    let deprecated = vec!["Part: is deprecated there".to_string()];
+    assert_eq!(exact_lost(&shop).1, deprecated);
+    put_crate(&mut shop, CRATE, PART);
+    shop.update('9');
+    let used = shop.use_it();
+    assert!(used.compared && !used.engine_data_not_compared);
+    assert!(shop.is_checked());
+
+    // Neither has any.
+    put_crate(&mut shop, &warned, &warned_part);
+    shop.update('a');
+    let (both, lost) = exact_lost(&shop);
+    assert_eq!((both.of, lost), (all.of, deprecated.clone()));
+
+    // Only the update has it, and nobody can see that a field was renamed.
+    refuse(&shop, false);
+    shop.update('b');
+    assert_eq!(exact_lost(&shop).1, deprecated);
+    put_crate(&mut shop, CRATE, &PART.replace("inherits:", "parents:"));
+    shop.update('c');
+    let used = shop.use_it();
+    assert!(used.compared && used.engine_data_not_compared);
+    assert!(!shop.is_checked());
 }

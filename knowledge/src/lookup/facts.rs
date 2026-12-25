@@ -28,53 +28,66 @@ pub(crate) struct Stated {
     /// Every value of each. A blank one is given, but doesn't say anything.
     facts: Vec<(&'static str, Vec<String>)>,
     tags: Vec<String>,
-    /// With the tag or only with a message.
-    deprecated: bool,
+    /// Whether a message says that it is deprecated. It can say so without the tag.
+    message: bool,
 }
 
 const SECURITY: &str = "security";
+const CAPABILITIES: &str = "capabilities";
 /// How the reference writes that something needs no security.
 const NO_SECURITY: &str = "None";
+const DEPRECATED: &str = "Deprecated";
 
 impl Stated {
-    /// Which of the facts are here and gone in `new`. One that says something else there isn't gone.
-    pub fn gone_in(&self, new: &Self) -> Vec<&'static str> {
-        let blank = |values: &[String]| values.iter().filter(|v| v.trim().is_empty()).count();
-        let mut gone = Vec::new();
-        for ((name, old), (_, new)) in self.facts.iter().zip(&new.facts) {
-            let opened = |(old, new): (&String, &String)| old != NO_SECURITY && new == NO_SECURITY;
-            // A parameter less is another signature. None at all means that nothing says them.
-            if (new.is_empty() && !old.is_empty())
-                || blank(new) > blank(old)
-                || old.iter().zip(new).any(opened)
-            {
-                gone.push(*name);
-            }
-        }
-        if self.tags.iter().any(|tag| !new.tags.contains(tag)) {
-            gone.push("tags");
-        } else if self.deprecated && !new.deprecated {
-            gone.push("deprecation");
-        }
-        gone
+    fn is_deprecated(&self) -> bool {
+        self.message || self.tags.iter().any(|tag| tag == DEPRECATED)
     }
 
-    /// What `new` warns of and this doesn't: that nobody should use it any more, or that not every
-    /// script can.
-    pub fn warned_in(&self, new: &Self) -> Vec<&'static str> {
-        let mut warned = Vec::new();
-        if new.deprecated && !self.deprecated {
-            warned.push("is deprecated there");
+    /// How `new` says less than this, or warns of more. A fact that says something else isn't worse.
+    pub fn worse_in(&self, new: &Self) -> Vec<String> {
+        let blank = |values: &[String]| values.iter().filter(|v| v.trim().is_empty()).count();
+        let (mut gone, mut says) = (Vec::new(), Vec::new());
+        for ((name, old), (_, new)) in self.facts.iter().zip(&new.facts) {
+            // A parameter less is another signature. None at all means that nothing says them.
+            if (new.is_empty() && !old.is_empty()) || blank(new) > blank(old) {
+                gone.push(*name);
+                continue;
+            }
+            let both = || old.iter().zip(new);
+            let opened = both().any(|(old, new)| old != NO_SECURITY && new == NO_SECURITY);
+            let closed = both().any(|(old, new)| {
+                old == NO_SECURITY && new != NO_SECURITY && !new.trim().is_empty()
+            });
+            match *name {
+                SECURITY if opened => says.push("is open to more scripts there".to_string()),
+                CAPABILITIES if opened => says.push("needs no capability there any more".into()),
+                _ => {}
+            }
+            if *name == SECURITY && closed {
+                says.push("isn't open to every script there".into());
+            }
         }
-        let closed = |(old, new): (&String, &String)| {
-            old == NO_SECURITY && new != NO_SECURITY && !new.trim().is_empty()
-        };
-        let mut both = self.facts.iter().zip(&new.facts);
-        if both.any(|((name, old), (_, new))| *name == SECURITY && old.iter().zip(new).any(closed))
-        {
-            warned.push("isn't open to every script there");
+        if !gone.is_empty() {
+            says.insert(0, format!("no longer says its {}", gone.join(", ")));
         }
-        warned
+        match (self.is_deprecated(), new.is_deprecated()) {
+            (true, false) => says.push("isn't deprecated there any more".into()),
+            (false, true) => says.push("is deprecated there".into()),
+            _ => {}
+        }
+        // The tag that says so is in the line above, unless a message still does.
+        let is_said = |tag: &str| tag == DEPRECATED && !new.message;
+        let mut lost = self.tags.iter().filter(|tag| !new.tags.contains(tag));
+        if lost.any(|tag| !is_said(tag)) {
+            says.push("no longer has all its tags".into());
+        }
+        says
+    }
+
+    /// Whether `new` says it is deprecated and this doesn't, when only one of the two has the engine
+    /// data. Tags are part of that, so only a message in `new` counts.
+    pub fn newly_deprecated_in(&self, new: &Self) -> bool {
+        new.message && !self.is_deprecated()
     }
 }
 
@@ -379,7 +392,6 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
         facts: vec![
             ("type", of_type.iter().cloned().collect()),
             ("value", value.iter().cloned().collect()),
-            ("operands", operator.iter().flatten().cloned().collect()),
             (
                 "parameters' types",
                 types(&mut parameters.iter().map(|p| &p.of_type)),
@@ -398,7 +410,7 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
                 },
             ),
             (
-                "capabilities",
+                CAPABILITIES,
                 match &capabilities {
                     // It says that none is needed.
                     Some(list) if list.is_empty() => vec![NO_SECURITY.into()],
@@ -408,7 +420,7 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
             ("thread safety", thread_safety.iter().cloned().collect()),
         ],
         tags: tags.clone().unwrap_or_default(),
-        deprecated: tagged == Some(true) || message.is_some(),
+        message: message.is_some(),
     };
 
     // Whatever is left, also what a later reference adds.

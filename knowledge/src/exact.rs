@@ -15,7 +15,7 @@ use crate::lookup::{Reference, Stated, Status};
 /// Asked with `.` throughout: the lookup finds a method that way too.
 /// The Studio adapter's test `only_the_templates_are_sent_as_luau` forbids a few names in Rust files,
 /// such as the calls that reach the web. Those can't be here.
-pub(crate) const NAMES: [&str; 168] = [
+const NAMES: [&str; 168] = [
     // Members that a class inherits, on classes in different branches.
     "Part.Position",
     "Part.Anchored",
@@ -226,59 +226,64 @@ impl Exact {
         })
     }
 
-    /// How many names are found.
-    pub fn found(&self) -> usize {
-        self.names.iter().filter(|name| name.is_found()).count()
-    }
-
-    /// What `new` says worse than this copy, each with how. Not what `is_right` says is right to be
-    /// lost, by a name as it is here or as `betterstudio knowledge changes` writes it.
-    pub fn worse_in(&self, new: &Self, is_right: impl Fn(&str) -> bool) -> Vec<String> {
+    /// How this copy's lookups compare with those of `new`. A loss doesn't count when `is_right` says
+    /// that it is right, by a name as it is here or as `betterstudio knowledge changes` writes it.
+    pub fn compare(&self, new: &Self, is_right: impl Fn(&str) -> bool) -> Compared {
         let same_kind = self.has_engine_data == new.has_engine_data;
-        let mut worse = Vec::new();
+        let mut compared = Compared::default();
         for (name, (old, new)) in NAMES.iter().zip(self.names.iter().zip(&new.names)) {
+            // Not having the engine data does this, not the update. So there is nothing to compare.
+            if !same_kind && [old.status, new.status].contains(&Status::CantTell) {
+                continue;
+            }
+            compared.asked += 1;
+            if old.status != Status::Found {
+                continue;
+            }
+            compared.found += 1;
             let allowed = old.labels.iter().any(|label| is_right(label)) || is_right(name);
             if let Some(how) = old.worse_in(new, same_kind)
                 && !allowed
             {
-                worse.push(format!("{name}: {how}"));
+                compared.worse.push(format!("{name}: {how}"));
             }
         }
-        worse
+        compared
     }
 }
 
-impl Looked {
-    fn is_found(&self) -> bool {
-        self.status == Status::Found
-    }
+/// How the lookups of two copies compare.
+#[derive(Default)]
+pub(crate) struct Compared {
+    /// How many names both copies can tell about.
+    pub asked: usize,
+    /// How many of those the old copy finds.
+    pub found: usize,
+    /// Each that the new one says worse, with how.
+    pub worse: Vec<String>,
+}
 
+impl Looked {
     /// `same_kind`: whether both copies have the engine data, or neither.
     fn worse_in(&self, new: &Self, same_kind: bool) -> Option<String> {
-        if !self.is_found() {
-            return None;
+        if new.status != Status::Found {
+            return Some("not found there any more".into());
         }
-        if !new.is_found() {
-            // Removing the engine data does this, not the update.
-            let expected = !same_kind && new.status == Status::CantTell;
-            return (!expected).then(|| "not found there any more".into());
-        }
-        if !same_kind {
-            return None;
-        }
-        let mut gone: Vec<&str> = Vec::new();
+        let mut says: Vec<String> = Vec::new();
         for (old, new) in self.stated.iter().zip(&new.stated) {
-            gone.extend(old.gone_in(new));
+            let worse = if same_kind {
+                old.worse_in(new)
+            } else if old.newly_deprecated_in(new) {
+                vec!["is deprecated there".into()]
+            } else {
+                Vec::new()
+            };
+            for how in worse {
+                if !says.contains(&how) {
+                    says.push(how);
+                }
+            }
         }
-        gone.dedup();
-        let mut says = Vec::new();
-        if !gone.is_empty() {
-            says.push(format!("no longer says its {}", gone.join(", ")));
-        }
-        for (old, new) in self.stated.iter().zip(&new.stated) {
-            says.extend(old.warned_in(new).into_iter().map(String::from));
-        }
-        says.dedup();
         (!says.is_empty()).then(|| says.join(", and "))
     }
 }
