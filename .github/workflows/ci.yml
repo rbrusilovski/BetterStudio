@@ -91,10 +91,10 @@ jobs:
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             echo "no base commit to compare with; running the fixture tests"
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" "$GITHUB_SHA" | grep -E '^(fixtures/|\.github/workflows/ci\.yml$)'; then
+          elif git diff --name-only "$BASE" "$GITHUB_SHA" | grep -E '^(fixtures/|benchmarks/baseline/|\.github/workflows/ci\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
-            echo "nothing under fixtures/ or in ci.yml changed; skipping the fixture tests"
+            echo "nothing under fixtures/ or benchmarks/baseline/, or in ci.yml, changed; skipping the fixture tests"
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -110,6 +110,10 @@ jobs:
       - name: Blender fixture tests
         if: steps.changes.outputs.run == 'true'
         run: python3 -m unittest discover -s fixtures/blender -p "test_*.py"
+
+      - name: Baseline runner tests
+        if: steps.changes.outputs.run == 'true'
+        run: python3 -m unittest discover -s benchmarks/baseline -p "test_*.py"
 
       - name: Fixture checker tests
         if: steps.changes.outputs.run == 'true'

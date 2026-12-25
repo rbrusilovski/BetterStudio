@@ -1,0 +1,13 @@
+I have a small test place open in Roblox Studio. The file is called fixture-run-baseline. Please add a treasure chest to it.
+
+- Put the chest on the ground, within 30 studs of the spawn, and clear of everything that is already there. Make it one model called TreasureChest, directly in Workspace. It should look like a chest: a base, and a separate lid.
+- A player walks up to it and holds E for half a second. The lid swings open and the player gets 25 coins. The lid closes again after 3 seconds.
+- Coins show on the leaderboard as "Coins". Everyone starts at 0.
+- After a player has been paid, the chest doesn't pay that same player again for 20 seconds. Every player has their own wait.
+- Dying resets neither a player's coins nor their wait.
+- The server decides who gets coins. Someone who cheats on their own computer, for example by using the chest from the other side of the map, gets nothing.
+- Everything that is already in the place keeps working, the door included.
+
+Work only in that place. Don't save it, publish it or upload anything, and use no models from the Creator Store. Try the chest in a playtest before you say it's done, and leave Studio in edit mode, with the playtest stopped. Nobody is here to answer questions, so decide small things yourself.
+
+End by telling me what you built, what you tested, and anything that doesn't work or that you didn't check.
