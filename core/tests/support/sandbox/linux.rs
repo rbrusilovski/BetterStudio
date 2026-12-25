@@ -28,4 +28,6 @@ pub fn arguments_of(pid: u32) -> Vec<String> {
     ]
 }
 
-pub fn plant(_: &mut Planted) {}
+pub fn plant(planted: &mut Planted) {
+    planted.left_behind();
+}

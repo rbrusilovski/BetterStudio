@@ -76,21 +76,30 @@ A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,
 
 **Disk space has no guard, only a sum.** The copies for one run may take 4 GB together, counting the file and all it links to, but what is being written when that is reached comes on top. Allow about 8 GB of free space in the temporary folder for a run at its worst; an ordinary one needs a few times the size of its files. If the disk is full, the run fails (`no_private_copy`, or `program_failed` if it was Blender that couldn't write). Where the temporary folder is kept in memory, as on some Linuxes, the copies use memory that the limits above don't count.
 
-**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Until there is a sandbox around it (below), treat a `.blend` from a stranger with the care you would take before opening it yourself.
+**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants. In the sandbox (below) that reaches little, but its answer can be false. Without one it has the rights of the person whose computer it is: treat a `.blend` from a stranger with the care you would take before opening it yourself.
 
-**The sandbox around Blender (stage 2I) isn't switched on yet, on any system.** Every answer says so, and so does every error of a run that started Blender on a file. Asking Blender only its version doesn't count.
+**On Windows, Blender runs in a sandbox (stage 2I). On macOS it isn't switched on yet.** Every answer says whether there was one, and so does every error of a run that started Blender on a file. Asking Blender only its version doesn't count.
 
 | `sandbox`, in the answer or in an error's `details` | Means |
 |---|---|
-| `{ "on": true }` | Blender was in a sandbox, and a check from inside showed that it holds. No system has this yet |
+| `{ "on": true }` | Blender was in a sandbox, and a check from inside showed that it holds |
 | `{ "on": false, "reason": "not_on_this_system" }` | There was none. A warning says what that means |
 | `{ "on": false, "reason": "not_confirmed" }` | It was started in one, but something got through it, or nothing shows that it held. Only ever in an error |
 
-An answer made without the sandbox is never given again for a run with it. What is ready for macOS and Windows, and tested with stand-ins:
+An answer made without the sandbox is never given again for a run with it. For every system that has one:
 
 - **It can't be turned off.** Which sandbox a system has is decided in `src/blender/sandbox/`, with a file for each system. No input, project file, setting or environment variable has a say.
 - **It is checked in every run.** Before Blender opens the file, a script inside it tries to read a file, write one and connect to this computer, all planted for that (`src/blender/sandbox/check.py`). If any of it works, the run ends there (`sandbox_open`). The script prints what it found, because Blender can't take that back once it has opened the file. If its word doesn't come through, that is `sandbox_not_confirmed`, or the error of how the run ended: its time limit, a cancel, `program_killed`, `result_lost` or `tools_use_too_much_memory`. None of them clears the file: it may have broken Blender. If something was written outside though the script had found nothing, that is `sandbox_open` too, and the message says that the file may have done it.
 - **If it can't start, Blender doesn't run** (`capability_unavailable`, `sandbox_not_started`). The message says why and what to do.
+
+**On Windows** the sandbox is a less privileged AppContainer, which is part of Windows: no install, no administrator and no question to the person ([decision 0020](../docs/decisions/0020-blender-sandbox.md), rule 4; `src/blender/sandbox/windows.rs`).
+
+- *Closed to Blender:* files outside its run's folder, also on drives whose files carry no permissions, such as most USB sticks; the network, this computer's own ports included; BetterStudio's daemon; other programs, their windows, the screen, the clipboard and saved passwords. It can start no program. Two runs didn't reach each other: with eight at once, none found another's file, process, window or clipboard.
+- *Still open to a broken Blender:* reading most of `C:\Windows` and Program Files, so it can see which programs are installed and what they keep beside themselves; most of the computer's part of the registry and a few keys of the person's; and asking Windows' own services. Those we tried refused (the management service, the task scheduler and the download service), but there are many more.
+- *Before Blender runs*, BetterStudio asks Windows whether it really holds it this way, besides the check from inside. If not, that is `sandbox_not_started`.
+- *Blender has to be in Program Files.* Windows lets a program in the sandbox read little elsewhere, so another one is refused, with what to do. BetterStudio changes no permission on Blender's folder.
+- *Another program can be in the way.* All runs share one hidden place for windows (a window station), named after the sign-in. Browsers use it too. Whoever makes it first sets the rights. If that was another program and it keeps the place closed, Blender is refused until that program ends. If it left it more open, as browsers do, a broken Blender may use what is shared there, such as that place's clipboard, and BetterStudio doesn't check for that. It isn't the clipboard of the person's own desktop. The other way round, Chrome, Edge and Firefox worked as usual when they started during a run.
+- *It keeps nothing.* Each run has a profile of its own (a folder `betterstudio.blender.…` in `%LOCALAPPDATA%\Packages` and some registry keys). Blender may only read there, though its temporary folder is in it: what it could write, it could also keep from being deleted. All of it goes when the run ends. If something can't be deleted then, because another program has it open for example, nobody is told, and the next run tries again. That run also clears what a killed daemon left.
 
 **What Blender leaves in its folder is taken for a trap.** BetterStudio itself is in no sandbox, so it follows no link there, neither to read the result nor to delete the folder. It reads only an ordinary file with no second name, up to its limit, and never waits for a pipe. Even so, a broken Blender can give a false answer.
 
@@ -345,10 +354,10 @@ BETTERSTUDIO_TEST_BLENDER=/path/to/blender cargo test -p betterstudio-core --tes
 
 In PowerShell, set `$env:BETTERSTUDIO_TEST_BLENDER` first. Only the tests read that variable.
 
-`core/tests/blender_sandbox.rs` has a script in a real Blender misbehave on purpose, and looks at what it could reach. BetterStudio has no sandbox around Blender yet. These tests show that without one everything can be reached, and try the sandboxes that [decision 0020](../docs/decisions/0020-blender-sandbox.md) proposes. Run them the same way, with `--test blender_sandbox` and `--test-threads 1` at the end.
+`core/tests/blender_sandbox.rs` has a script in a real Blender misbehave on purpose, and looks at what it could reach. These tests show that without a sandbox everything can be reached, and what BetterStudio's own stops. On Windows they also try limits in it, eight runs at once, a killed daemon and what a broken Blender could leave. Run them the same way, with `--test blender_sandbox` and `--test-threads 1` at the end.
 
 - On Windows they replace what is on the clipboard, and show a small colored window in the corner of the screen.
-- `BETTERSTUDIO_TEST_OTHER_DRIVE=<folder>` also tries a folder on another drive, such as a USB stick. `BETTERSTUDIO_TEST_OUTSIDE=1` also asks github.com for a page. GitHub's run sets both.
+- `BETTERSTUDIO_TEST_OTHER_DRIVE=<folder>` also tries a folder on another drive, such as a USB stick. `BETTERSTUDIO_TEST_OUTSIDE=1` also asks github.com for a page. On Windows `BETTERSTUDIO_TEST_BLENDER_ELSEWHERE=<blender.exe>` names one outside Program Files, which has to be refused. GitHub's run sets all of them.
 - Everything they plant goes when they end. Stopped halfway, they can leave folders named `betterstudio tést …` in the home and temporary folders and a small program that waits up to 10 minutes. On macOS that can also be a job named `betterstudio.test.…`, two keychains in the run's folder and a settings file, and on Windows a scheduled job, a registry key, a saved password and an AppContainer profile, all with `betterstudio` in the name.
 
 GitHub's computers have no Blender. `.github/workflows/blender.yml` downloads 5.2.5 and 5.3.0, checks them, and runs both files on macOS and Windows, only when code that starts Blender or its sandbox changes.

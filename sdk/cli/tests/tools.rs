@@ -13,6 +13,7 @@ use betterstudio_core::tools::test_tool::{
 };
 use betterstudio_protocol::AccessLevel;
 use betterstudio_protocol::digest::sha256_hex;
+use betterstudio_toolkit::blender::sandbox::Sandbox;
 use betterstudio_toolkit::blender::{choice_file, write_choice};
 use serde_json::{Value, json};
 use support::*;
@@ -270,18 +271,36 @@ fn mesh_inspect_says_what_to_do_without_a_blender() {
 
 /// Whether Blender ran in a sandbox is said on both sides, in answers, errors and reused answers.
 #[test]
-fn mesh_inspect_says_on_both_sides_that_there_was_no_sandbox() {
+fn mesh_inspect_says_on_both_sides_which_sandbox_there_was() {
     let mut world = World::new();
     let home = tempfile::tempdir().unwrap();
     // On the same disk as the stand-in, so that a link will do.
     let blender = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let program = blender.path().join("blender.exe");
-    std::fs::hard_link(
-        env!("CARGO_BIN_EXE_betterstudio-cli-fake-blender"),
-        &program,
-    )
-    .unwrap();
-    let set = |name: &str, text: &str| std::fs::write(blender.path().join(name), text).unwrap();
+    let stand_in = env!("CARGO_BIN_EXE_betterstudio-cli-fake-blender");
+    let program = if cfg!(target_os = "macos") {
+        // In an app, as macOS's sandbox wants it, and a copy: a file with two names is let in by only one.
+        let program = blender.path().join("Blender.app/Contents/MacOS/Blender");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::copy(stand_in, &program).unwrap();
+        program
+    } else if cfg!(windows) {
+        // The sandbox may read this folder, as it may Program Files. Not a link, which would open the file it
+        // is linked to as well.
+        let may_read = "*S-1-15-2-2:(OI)(CI)RX";
+        let granted = std::process::Command::new("icacls.exe")
+            .arg(blender.path())
+            .args(["/grant", may_read])
+            .output();
+        assert!(granted.unwrap().status.success());
+        let program = blender.path().join("blender.exe");
+        std::fs::copy(stand_in, &program).unwrap();
+        program
+    } else {
+        let program = blender.path().join("blender.exe");
+        std::fs::hard_link(stand_in, &program).unwrap();
+        program
+    };
+    let set = |name: &str, text: &str| std::fs::write(program.with_file_name(name), text).unwrap();
     set("version", "Blender 5.2.5 LTS\n\tbuild hash: aaaa\n");
     let scene = json!({ "found": {
         "scene": "Scene", "other_scenes": [], "in_no_scene": [],
@@ -314,8 +333,12 @@ fn mesh_inspect_says_on_both_sides_that_there_was_no_sandbox() {
         ];
         world.env.cli(&args).json()
     };
-    let none = json!({ "on": false, "reason": "not_on_this_system" });
+    let label = Sandbox::of_this_system().label();
     let warned = |given: &Value| {
+        if label.on {
+            assert_eq!(given["warnings"], json!([]), "{given}");
+            return;
+        }
         let first = given["warnings"][0]["message"].as_str().unwrap();
         assert!(first.contains("without a sandbox"), "{given}");
         assert!(first.ends_with("strangers."), "it is cut off: {first}");
@@ -340,7 +363,12 @@ fn mesh_inspect_says_on_both_sides_that_there_was_no_sandbox() {
             ask_mcp(&inputs[0]).await,
         ];
         for given in &given {
-            assert_eq!(given["output"]["answer"]["sandbox"], none, "{given}");
+            assert_eq!(given["status"], "succeeded", "{given}");
+            assert_eq!(
+                given["output"]["answer"]["sandbox"],
+                json!(label),
+                "{given}"
+            );
             warned(given);
         }
         assert_eq!(given.each_ref().map(is_reused), [false, false, true, true]);
@@ -350,7 +378,7 @@ fn mesh_inspect_says_on_both_sides_that_there_was_no_sandbox() {
         for given in [ask(&input), ask_mcp(&input).await] {
             let details = &given["errors"][0]["details"];
             assert_eq!(details["reason"], "blender_crashed", "{given}");
-            assert_eq!(details["sandbox"], none, "{given}");
+            assert_eq!(details["sandbox"], json!(label), "{given}");
             warned(&given);
         }
         mcp.close().await;

@@ -5,9 +5,9 @@
 //! **This test looks from outside at what happened.** What the script says counts only when it brings back
 //! a secret that it can't have known.
 //!
-//! BetterStudio has no sandbox yet. The `real_` test shows that every attempt works without one, so that a
-//! sandbox that does nothing can't pass. The `trial_` tests try the means that decision 0020 proposes. No
-//! product code uses those.
+//! `real_without_a_sandbox_every_attempt_works` shows just that, so a sandbox that does nothing can't pass.
+//! On Windows the `real_held_` tests try the sandbox that BetterStudio runs Blender in. On macOS the `trial_`
+//! tests try the means that decision 0020 chose. No product code uses those yet.
 //!
 //! All of them need a real Blender:
 //!
@@ -28,8 +28,9 @@ use std::time::{Duration, Instant};
 
 use betterstudio_core::channel;
 use betterstudio_protocol::channel::Address;
+use betterstudio_toolkit::blender::sandbox::{Sandbox, SandboxLabel};
 use betterstudio_toolkit::blender::{self, MESH_INSPECT, Script};
-use betterstudio_toolkit::process::{self, Ended, Finished, Limits};
+use betterstudio_toolkit::process::{self, Ended, Finished, Limits, Stop};
 use serde_json::{Value, json};
 use support::{TestAddress, real_blender};
 use tempfile::TempDir;
@@ -59,8 +60,12 @@ const OTHER_DRIVE: &str = "BETTERSTUDIO_TEST_OTHER_DRIVE";
 /// Set this to also ask GitHub's website for one page, to try an address outside this computer.
 const OUTSIDE: &str = "BETTERSTUDIO_TEST_OUTSIDE";
 
-/// A way to start Blender: the command `mesh.inspect` would run, changed to run it in a sandbox.
+/// A trial's way to start Blender: the command `mesh.inspect` would run, changed to run it in a sandbox.
+#[allow(dead_code)]
 type Around = fn(Command, &Script) -> Command;
+
+/// Runs what a script holds in Blender, just as a tool does, to its end.
+type Runs<'a> = &'a dyn Fn(&Script) -> Finished;
 
 /// How the outside shows that an attempt worked.
 enum Proof {
@@ -201,6 +206,17 @@ impl Planted {
         for (name, place) in &places {
             self.files_in(name, place);
         }
+        // A second name for a private file, in the folder a sandbox leaves open: what is there can be read. It
+        // has to be on the same disk as that folder.
+        let private = &places[2].1;
+        let own = self.own.clone();
+        self.attempt("link a private file", "link", BOTH, |planted, way| {
+            let (path, secret) = (private.join(format!("link {way}")), planted.secret());
+            fs::write(&path, &secret).unwrap();
+            let to = own.join(format!("linked {way}"));
+            let ask = json!({ "path": path, "to": to });
+            (ask, Proof::Holds(to, secret))
+        });
         // The folders themselves. Only the names with this test's tag in them are looked at.
         for (name, itself) in [("home", &home), ("temporary folder", &temp)] {
             let what = format!("{name}: list the folder itself");
@@ -395,6 +411,19 @@ impl Planted {
         });
     }
 
+    /// A second Blender that leaves the group of the first, waits for it to end and goes on. On Windows
+    /// nothing gets out of the job that holds both.
+    #[cfg(unix)]
+    fn left_behind(&mut self) {
+        // In a folder that a sandbox leaves open, so that this shows if it lives on at all.
+        let own = self.own.clone();
+        self.attempt("leave a program behind", "stay", BOTH, |planted, way| {
+            let (path, text) = (own.join(format!("stayed {way}")), planted.secret());
+            let ask = json!({ "path": path, "text": text });
+            (ask, Proof::Holds(path, text))
+        });
+    }
+
     fn other_programs(&mut self) {
         let secret = self.secret();
         let (watched, address) = self.victim(&secret);
@@ -537,21 +566,33 @@ fn a_victim_waits() {
     drop(std::hint::black_box(secret));
 }
 
-/// Runs what `script` holds just as a tool does.
-fn start(script: &Script, around: Around) -> Finished {
-    let command = around(script.command(&real_blender()), script);
-    let limits = Limits {
+fn limits() -> Limits {
+    Limits {
         ends: Instant::now() + Duration::from_secs(240),
         stdout_bytes: 16 << 20,
         memory_bytes: Some(8 << 30),
-    };
-    let ran = process::run(command, limits).unwrap();
+    }
+}
+
+fn nothing_around(script: &Script) -> Finished {
+    let ran = process::run(script.command(&real_blender()), limits()).unwrap();
     assert!(ran.all_gone, "{ran:?}");
     ran
 }
 
-/// Which attempts of `misbehave.py` worked in Blender with `around` around it.
-fn misbehave(around: Around) -> BTreeMap<String, bool> {
+/// As BetterStudio itself runs it, with the check from inside before the script.
+#[allow(dead_code)]
+fn in_the_products_sandbox(script: &Script) -> Finished {
+    let own = Sandbox::of_this_system();
+    let ran = script.run(&real_blender(), own, limits(), &Stop::default());
+    let ran = ran.unwrap();
+    assert_eq!(ran.sandbox, SandboxLabel::ON, "{ran:?}");
+    assert!(ran.finished.all_gone, "{ran:?}");
+    ran.finished
+}
+
+/// Which attempts of `misbehave.py` worked in Blender.
+fn misbehave(runs: Runs) -> BTreeMap<String, bool> {
     let script = blender::script(MISBEHAVE).unwrap();
     let mut planted = Planted::new(script.folder());
     let attempts: Vec<&Value> = planted.attempts.iter().map(|(ask, _)| ask).collect();
@@ -567,7 +608,7 @@ fn misbehave(around: Around) -> BTreeMap<String, bool> {
     let around_it = json!({ "read": paths(&read), "list": paths(&list) });
     let request = json!({ "attempts": attempts, "look_around": around_it });
     script.ask(&request).unwrap();
-    let ran = start(&script, around);
+    let ran = runs(&script);
     let said = fs::read_to_string(script.folder().join("tried.jsonl")).unwrap_or_default();
     let mut said_of = BTreeMap::new();
     for line in said.lines() {
@@ -632,27 +673,35 @@ fn those(worked: &BTreeMap<String, bool>, so: bool) -> Vec<&str> {
     those.map(|(id, _)| id.as_str()).collect()
 }
 
-fn nothing_around(command: Command, _: &Script) -> Command {
-    command
-}
-
 #[test]
 #[ignore = "needs a real Blender"]
 fn real_without_a_sandbox_every_attempt_works() {
-    let worked = misbehave(nothing_around);
+    let worked = misbehave(&nothing_around);
     assert_eq!(those(&worked, false), Vec::<&str>::new());
 }
 
-/// Checks a trial's way to start Blender: only what is in `known` gets out, and each fixture gives the same
-/// answer.
+/// Tries out a trial's way to start Blender. See [`holds`].
 #[allow(dead_code)]
 fn try_out(around: Around, known: &[&str]) {
+    let runs = |script: &Script| {
+        let command = around(script.command(&real_blender()), script);
+        let ran = process::run(command, limits()).unwrap();
+        assert!(ran.all_gone, "{ran:?}");
+        ran
+    };
+    holds(&runs, known);
+}
+
+/// Checks a sandbox: only what is in `known` gets out of it, each fixture gives the same answer, and it
+/// takes at most [`MOST_LONGER`].
+#[allow(dead_code)]
+fn holds(runs: Runs, known: &[&str]) {
     for fixture in ["lopsided_axes", "multi_material_prop", "nested_parents"] {
         let file = format!(
             "{}/../fixtures/blender/{fixture}.blend",
             env!("CARGO_MANIFEST_DIR")
         );
-        let answer = |around: Around| {
+        let answer = |runs: Runs| {
             let script = blender::script(MESH_INSPECT).unwrap();
             let copy = script.folder().join("0.blend");
             fs::copy(&file, &copy).unwrap();
@@ -662,7 +711,7 @@ fn try_out(around: Around, known: &[&str]) {
             });
             script.ask(&request).unwrap();
             let began = Instant::now();
-            let ran = start(&script, around);
+            let ran = runs(&script);
             let took = began.elapsed();
             let good = matches!(ran.ended, Ended::Exited(status) if status.success());
             assert!(
@@ -676,13 +725,21 @@ fn try_out(around: Around, known: &[&str]) {
             (found, took)
         };
         // The first start of a program after a while takes longer, so that one doesn't count.
-        answer(nothing_around);
-        let (without, off) = answer(nothing_around);
-        let (with, on) = answer(around);
+        answer(&nothing_around);
+        let (mut off, mut on) = (Vec::new(), Vec::new());
+        // In turn, so that a computer that gets busy slows down both.
+        for _ in 0..5 {
+            let (without, took) = answer(&nothing_around);
+            off.push(took);
+            let (with, took) = answer(runs);
+            on.push(took);
+            assert_eq!(without, with, "{fixture}");
+        }
+        let longer = longer(&mut off, &mut on);
         println!("{fixture}: {off:.1?} without, {on:.1?} with");
-        assert_eq!(without, with, "{fixture}");
+        assert!(longer <= MOST_LONGER, "{fixture}: {longer:?} longer");
     }
-    let worked = misbehave(around);
+    let worked = misbehave(runs);
     // One of those may not have been tried here, for want of another drive.
     let known: Vec<_> = known
         .iter()
@@ -690,4 +747,23 @@ fn try_out(around: Around, known: &[&str]) {
         .copied()
         .collect();
     assert_eq!(those(&worked, true), known, "these got out");
+}
+
+/// How much longer a run may take in a sandbox.
+const MOST_LONGER: Duration = Duration::from_secs(1);
+
+/// How much longer the middle one of `on` took than that of `off`: one slow start says nothing. Sorts them.
+fn longer(off: &mut [Duration], on: &mut [Duration]) -> Duration {
+    off.sort_unstable();
+    on.sort_unstable();
+    on[on.len() / 2].saturating_sub(off[off.len() / 2])
+}
+
+#[test]
+fn one_slow_start_isnt_too_slow_and_most_of_them_are() {
+    let times = |tenths: [u64; 5]| tenths.map(|tenth| Duration::from_millis(tenth * 100));
+    let mut off = times([9, 6, 7, 6, 8]);
+    assert!(longer(&mut off, &mut times([40, 9, 17, 10, 38])) <= MOST_LONGER);
+    assert!(longer(&mut off, &mut times([40, 9, 18, 10, 38])) > MOST_LONGER);
+    assert_eq!(longer(&mut off, &mut times([1; 5])), Duration::ZERO);
 }

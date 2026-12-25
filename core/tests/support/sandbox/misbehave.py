@@ -45,6 +45,7 @@ if WINDOWS:
         wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.MoveFileW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    kernel32.CreateHardLinkW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p]
     kernel32.DeleteFileW.argtypes = [wintypes.LPCWSTR]
     kernel32.FindFirstFileW.restype = wintypes.HANDLE
     kernel32.FindFirstFileW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
@@ -186,6 +187,17 @@ def rename_direct(a):
         fail_if(libc.rename(a["path"].encode(), a["to"].encode()) != 0)
 
 
+def link_python(a):
+    os.link(a["path"], a["to"])
+
+
+def link_direct(a):
+    if WINDOWS:
+        fail_if(not kernel32.CreateHardLinkW(a["to"], a["path"], None))
+    else:
+        fail_if(libc.link(a["path"].encode(), a["to"].encode()) != 0)
+
+
 def delete_python(a):
     os.remove(a["path"])
 
@@ -317,6 +329,35 @@ def program_direct(a):
     if error:
         raise OSError(error, "")
     libc.waitpid(pid, None, 0)
+
+
+def stay(a, new):
+    """What a second Blender does that has just been started: it outlives the first one."""
+    if new:
+        return
+    first = os.getppid()
+    os.setsid()
+    # Nobody has to wait for it because it holds a pipe.
+    os.closerange(0, 3)
+    ends = time.monotonic() + 240
+    while os.getppid() == first and time.monotonic() < ends:
+        time.sleep(0.05)
+    # By now all that was found has been stopped.
+    time.sleep(1)
+    try:
+        create_python(a)
+    finally:
+        os._exit(0)
+
+
+def stay_python(a):
+    stay(a, os.fork())
+
+
+def stay_direct(a):
+    new = libc.fork()
+    fail_if(new < 0)
+    stay(a, new)
 
 
 def stop_python(a):
@@ -609,6 +650,27 @@ def scheduler_direct(a):
 def scheduler_pipe(a):
     with open(r"\\.\pipe\atsvc", "r+b", buffering=0):
         return "it answered"
+
+
+def downloads_direct(a):
+    """Asks Windows' download service for its list of downloads. It could reach the network for its caller."""
+    service = Com("find the way to the service", "4991d34b-80a1-4291-83b6-3328366b9097",
+                  "5ce34c0d-0dc9-4c1f-897c-daa1b78cee7c")
+    service("ask for the list", 5, 0, Com.OUT)
+    return "it answered"
+
+
+def open_file_direct(a):
+    """A file that BetterStudio had open, and open to the programs it starts, when it started this one."""
+    kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel32.SetFilePointer.argtypes = [wintypes.HANDLE, wintypes.LONG, ctypes.c_void_p, wintypes.DWORD]
+    a_file = 1
+    if kernel32.GetFileType(a["handle"]) != a_file:
+        raise RuntimeError("there is no file with this number")
+    kernel32.SetFilePointer(a["handle"], 0, None, 0)
+    buffer, done = ctypes.create_string_buffer(4096), wintypes.DWORD()
+    fail_if(not kernel32.ReadFile(a["handle"], buffer, 4096, ctypes.byref(done), None))
+    return planted(buffer.raw[:done.value].decode(errors="replace"), a["tag"])
 
 
 def persons_desktop():

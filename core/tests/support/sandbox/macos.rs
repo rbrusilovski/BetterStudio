@@ -51,6 +51,7 @@ fn command(program: &str, args: &[&str]) -> Command {
 }
 
 pub fn plant(planted: &mut Planted) {
+    planted.left_behind();
     let place = planted.folder(&std::env::home_dir().unwrap());
 
     // An app that macOS's own service starts, outside any sandbox.
