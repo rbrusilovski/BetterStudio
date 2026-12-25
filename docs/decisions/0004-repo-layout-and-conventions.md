@@ -6,6 +6,7 @@
 - **Roadmap IDs:** 0.5
 - **Supersedes:** none
 - **Amended 2026-12-22 (approved by Rik):** both Phase 0 spikes are deleted, as rule 2 asks, so the workspace no longer excludes `spikes` and CI no longer checks the 0.4 spike's manifest. The edited sentences in rules 3 and 6 are marked.
+- **Amendment proposed 2026-12-25 by Rik's agent (accepted only when Rik or Tay merges [PR 118](https://github.com/rbrusilovski/BetterStudio/pull/118)):** the Windows job of rule 6 is now two jobs that run side by side, because one came close to its time limit. Together they run the same checks and the same tests. The checks are named `rust 1 of 2 (windows-latest)`, `rust 2 of 2 (windows-latest)` and `rust (macos-latest)`, so where rule 9 says `rust (windows-latest)`, read the two Windows names. The limits are 30 minutes for each Windows job and 45 for macOS, not 15. The rules' own text is unchanged.
 
 ## Context
 
