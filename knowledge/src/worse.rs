@@ -44,6 +44,7 @@ type Asked = (String, Vec<String>);
 struct Practice {
     tuned: Vec<Asked>,
     fresh: Vec<Asked>,
+    guides: Vec<Asked>,
 }
 
 /// How many are right in each copy.
@@ -101,7 +102,7 @@ pub fn judge(
     right: &RightLosses,
 ) -> Result<Judged> {
     let practice: Practice = serde_json::from_str(QUESTIONS).expect("a test reads this file too");
-    let questions: Vec<Asked> = practice.tuned.into_iter().chain(practice.fresh).collect();
+    let questions = [practice.tuned, practice.fresh, practice.guides].concat();
     let findings = Findings::ours();
     // At the same time, because each takes a few seconds.
     let ask = |copy: &Path| Answers::of(copy, &questions, &findings);

@@ -309,7 +309,7 @@ fn an_update_that_makes_answers_worse_is_never_offered() {
         answers["reasons"],
         json!(["1 of 3 pages are gone, and at most 2% may be"])
     );
-    let right_page = json!({"before": 1, "after": 0, "of": 65});
+    let right_page = json!({"before": 1, "after": 0, "of": 94});
     assert_eq!(answers["right_page"], right_page);
     assert_eq!(answers["questions_lost"], json!([question]));
     assert_eq!(answers["pages_lost"], json!({"count": 1}));
@@ -322,7 +322,7 @@ fn an_update_that_makes_answers_worse_is_never_offered() {
     for said in [
         "It makes answers WORSE, so it can't be used:",
         "    - 1 of 3 pages are gone",
-        "Practice questions with the right page: 0 of 65, before 1",
+        "Practice questions with the right page: 0 of 94, before 1",
         &format!("      Lost: {question}"),
         "0 of 10 names, 1 of 3 pages",
     ] {

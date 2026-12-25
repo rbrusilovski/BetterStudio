@@ -712,7 +712,12 @@ fn practice_questions_find_their_page_or_nothing() {
     let (place, ..) = snapshot();
     let reader = Reader::default();
     let all: Value = serde_json::from_str(include_str!("practice-questions.json")).unwrap();
-    for (set, least_found, least_empty, most_found) in [("tuned", 34, 5, 6), ("fresh", 17, 5, 1)] {
+    let sets = [
+        ("tuned", 34, 5, 6),
+        ("fresh", 17, 5, 1),
+        ("guides", 27, 0, 0),
+    ];
+    for (set, least_found, least_empty, most_found) in sets {
         let (mut found, mut answerable) = (0, 0);
         // For what the sources don't answer: how often it says so, says `weak`, and gives pages.
         let (mut empty, mut weak, mut wrong) = (0, 0, 0);

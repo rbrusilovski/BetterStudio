@@ -61,6 +61,16 @@ fn delete(files: &mut Files, which: impl Fn(&str, usize) -> bool) {
     }
 }
 
+/// Takes the text of each page that `which` says, by its number among the pages. The files stay.
+fn empty(files: &mut Files, which: impl Fn(usize) -> bool) {
+    let pages = files.iter_mut().filter(|(path, _)| is_page(path));
+    for (at, (_, text)) in pages.enumerate() {
+        if which(at) {
+            *text = "---\ntitle: Empty\n---\n".into();
+        }
+    }
+}
+
 fn practice() -> Vec<(String, Vec<String>)> {
     let all = include_str!("practice-questions.json");
     let all: serde_json::Value = serde_json::from_str(all).unwrap();
@@ -74,7 +84,7 @@ fn practice() -> Vec<(String, Vec<String>)> {
 #[ignore = "downloads the real sources"]
 fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
     type Change = fn(&mut Files);
-    let cases: [(&str, Option<&str>, Change); 9] = [
+    let cases: [(&str, Option<&str>, Change); 11] = [
         ("enums gone", Some("names are gone"), |files| {
             delete(files, |path, at| {
                 path.starts_with(&format!("{ENGINE}enums/")) && at % 10 == 0
@@ -86,13 +96,17 @@ fn a_real_update_that_is_worse_is_refused_and_a_good_one_is_not() {
         (
             "pages without their text",
             Some("practice questions fewer"),
-            |files| {
-                for (path, text) in files.iter_mut() {
-                    if is_page(path) {
-                        *text = "---\ntitle: Empty\n---\n".into();
-                    }
-                }
-            },
+            |files| empty(files, |_| true),
+        ),
+        (
+            "every second page without its text",
+            Some("practice questions fewer"),
+            |files| empty(files, |at| at % 2 == 0),
+        ),
+        (
+            "the other half without their text",
+            Some("practice questions fewer"),
+            |files| empty(files, |at| at % 2 == 1),
         ),
         (
             "pages that answer what nobody can",

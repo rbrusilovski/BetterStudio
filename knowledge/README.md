@@ -272,7 +272,7 @@ If a `fetch` stops for any reason, the copy in use and the one from before stay 
 
 `fetch` and `changes` say it, and `use` refuses such an update. `use` compares again at that moment, whatever was shown before. This BetterStudio asks the copy in use and the update the same things, without a model or the internet ([`src/worse.rs`](src/worse.rs)). It takes a few seconds. The update is worse when any of these is true:
 
-- More than 2 of the 95 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
+- More than 2 of the 124 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
 - One of our findings or listed disagreements no longer comes up when somebody asks about it in its own words. A disagreement comes up only when no side of it is missing.
 - More than 2% of the names, or of the pages, are gone.
 
@@ -282,7 +282,7 @@ The refusal names each question, finding and disagreement that was lost, and ten
 - **The copy that passed counts as checked.** `current.json` has the content id that passed, beside the copy it belongs to, so it goes with that copy when you go back, and no other content can have it. A mark in the copy's own `manifest.json` does nothing. Whoever can write in the knowledge folder is trusted: they could also write that mark, or change the copy in use.
 - **Without a copy that answers there is nothing to compare,** so the first copy, or one that takes the place of a damaged one, is used without it. It counts as checked only when its content is what this BetterStudio expects.
 - **Going back is never refused for this.** When a newer update waits that is worse than the copy you go back to, it is deleted, and the copy you leave waits instead.
-- **It notices a big loss, not every one.** Many questions have a second page that counts as right, often in the reference. In a trial that emptied every guide but kept the files, 5 questions fewer were right, so it was refused. With every second guide emptied it was 2, and that passes. `changes` counts all of those pages as changed, so look at that number.
+- **It notices a big loss, not every one.** 29 of the questions are answered by one guide each and nothing else, because many of the others have a second page that counts as right. In trials that emptied guides but kept their files, on 2026-12-25, half of them empty lost 15 or 22 questions, a tenth lost 5, and both were refused. With one in 20 it depends on which: 2 or 3. One in 50 lost none. `changes` counts all of those pages as changed, so look at that number.
 - **It can't see a right fact that became a wrong one.** `changes` counts the names and pages that changed, and a person looks. Our findings come with BetterStudio and are asked for by their own titles, so they nearly always come up: mostly it is a disagreement that loses a side.
 - **A raised `REVISION` or `FORMAT`** can give the same thing another id or kind. Before raising one, try an update from a copy that the older BetterStudio made.
 
@@ -325,7 +325,7 @@ The fetch stops at the changed files and names the new hash to put in `files_sha
 cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
 ```
 
-These print counts, names of files and our own questions only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the builder's own [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.
+These print counts, names of files and our own questions only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.
 
 Updates have a check of their own with real downloads. It fetches each commit in turn into a new temporary folder, compares, uses it and goes back, asks 110 things each time, and deletes the folder:
 
@@ -335,7 +335,7 @@ BETTERSTUDIO_TRIAL_DOCS="<commit>@<date> pinned <commit>@<date>" cargo test -p b
 
 Only name commits that you found to be on the official branch, as in step 2 above.
 
-Another one changes the pinned docs in nine ways, five of them bad, and checks that only those are refused:
+Another one changes the pinned docs in eleven ways, seven of them bad, and checks that only those are refused:
 
 ```sh
 cargo test -p betterstudio-knowledge --test real_worse --release --locked -- --ignored --nocapture
