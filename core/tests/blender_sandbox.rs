@@ -6,8 +6,8 @@
 //! a secret that it can't have known.
 //!
 //! `real_without_a_sandbox_every_attempt_works` shows just that, so a sandbox that does nothing can't pass.
-//! On macOS `real_macos_` tests the sandbox that BetterStudio runs Blender in. On Windows the `trial_` tests
-//! try the means that decision 0020 chose. No product code uses those yet.
+//! `real_macos_` on macOS and `real_held_` on Windows test the sandbox that BetterStudio runs Blender in.
+//! Linux has none: there this only tries the test itself out.
 //!
 //! All of them need a real Blender:
 //!
@@ -63,10 +63,6 @@ const OTHER_DRIVE: &str = "BETTERSTUDIO_TEST_OTHER_DRIVE";
 
 /// Set this to also ask GitHub's website for one page, to try an address outside this computer.
 const OUTSIDE: &str = "BETTERSTUDIO_TEST_OUTSIDE";
-
-/// A trial's way to start Blender: the command `mesh.inspect` would run, changed to run it in a sandbox.
-#[allow(dead_code)]
-type Around = fn(Command, &Script) -> Command;
 
 /// Runs what a script holds in Blender, just as a tool does, to its end.
 type Runs<'a> = &'a dyn Fn(&Script) -> Finished;
@@ -838,18 +834,6 @@ fn real_a_blender_that_left_its_group_ends_with_a_killed_daemon() {
     daemon.wait().unwrap();
     let gone = wait_for(Duration::from_secs(10), || (!is_there(&pid)).then_some(()));
     assert!(gone.is_some(), "it is still there");
-}
-
-/// Tries out a trial's way to start Blender. See [`holds`].
-#[allow(dead_code)]
-fn try_out(around: Around, known: &[&str]) {
-    let runs = |script: &Script| {
-        let command = around(script.command(&real_blender()), script);
-        let ran = process::run(command, limits()).unwrap();
-        assert!(ran.all_gone, "{ran:?}");
-        ran
-    };
-    holds(&runs, known);
 }
 
 /// Checks a sandbox: only what is in `known` gets out of it, each fixture gives the same answer, and it

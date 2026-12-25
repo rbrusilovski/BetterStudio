@@ -25,6 +25,9 @@
 //! In a system's own sandbox there is no such word. It then tries what the check tries, and what it would
 //! leave beside itself goes to `noted/` in its folder, because it can't write anywhere else.
 //!
+//! In a system's own sandbox there is no such word. It then tries what the check tries, and what it would
+//! leave beside itself goes to `noted/` in its folder, because it can't write anywhere else.
+//!
 //! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was
 //! given in `given/`, what it was asked in `asked.json`, and the path of its folder in `folder`.
 

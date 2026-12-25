@@ -5,10 +5,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use betterstudio_protocol::digest::sha256_hex;
+use betterstudio_skill_package::tokens;
 
 use crate::archive::{Files, shown};
 use crate::error::{Error, ErrorKind, Result};
-use crate::lookup::names::LONGEST_NAME;
+use crate::lookup::names::{LONGEST_NAME, is_plain_word};
 use crate::search::shortened;
 use crate::sources::{ENGINE_FOLDER, Repository, STUDIO_VERSION, SourceKind};
 use crate::yaml::{self, Node};
@@ -171,18 +172,27 @@ impl KnownLines {
     }
 }
 
-/// The longest path of a file, in characters. The longest today has 104.
-const LONGEST_PATH: usize = 250;
-/// The most text of one repository, in bytes. Every question's index is made from all of it. The
-/// most today is 18 million.
-const MOST_TEXT: usize = 60_000_000;
+/// The longest path of a file, in characters. The longest today has 104. It is in every answer
+/// about the file, three times.
+const LONGEST_PATH: usize = 150;
+/// The most text of one repository, in bytes. The most today is 18 million.
+const MOST_TEXT: usize = 25_000_000;
 /// The same for the other repositories, of which the largest has less than a million.
-const MOST_OF_OTHERS: usize = 5_000_000;
-/// The most names of the engine reference. Today it has about 10,000.
-const MOST_NAMES: usize = 50_000;
-/// How often the reference has one name, its type included. Today that is up to 6, for the forms
-/// of one constructor. A lookup reads all of them.
-const MOST_WITH_ONE_NAME: u32 = 100;
+const MOST_OF_OTHERS: usize = 3_000_000;
+/// The longest settings at the start of a page, in bytes. The longest today have 2,788.
+const LONGEST_SETTINGS: usize = 10_000;
+/// The most that one entry of the reference has written about it, in bytes. The most today is 46,000.
+const MOST_WRITTEN: usize = 100_000;
+/// The most that all its other fields hold, in bytes. The most today is 6,800. An answer reads all
+/// of them for each name that inherits the entry.
+const MOST_DATA: usize = 15_000;
+/// The longest of their values, in bytes, and the longest list. The longest today have 282 and 354.
+const LONGEST_VALUE: usize = 1_000;
+const LONGEST_LIST: usize = 1_000;
+/// The most tokens that a name may cost: an answer has it many times. The most today is 32.
+const COSTLIEST_NAME: usize = 50;
+/// The longest Studio build, in characters. Today's has 15. It is in every answer.
+const LONGEST_BUILD: usize = 40;
 
 /// Whether `path` is made of what every path has today. It stands in every answer about the file:
 /// other letters could cost more than an answer holds, and spaces could make it read as a sentence.
@@ -195,19 +205,15 @@ fn is_plain_path(path: &str) -> bool {
 pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Result<Imported> {
     let mut done = Imported::default();
     let mut seen: HashMap<String, String> = HashMap::new();
-    let too_much = |what: &str| {
-        let message = format!("{} has far more {what} than it ever had", repo.name);
-        Error::new(ErrorKind::Unreadable, message)
-    };
+    // What this becomes is counted again, more closely, in `limits.rs`.
     let most = match repo.kind {
         SourceKind::CreatorDocs => MOST_TEXT,
         _ => MOST_OF_OTHERS,
     };
     if files.values().map(Vec::len).sum::<usize>() > most {
-        return Err(too_much("text"));
+        let message = format!("{} has far more text than it ever had", repo.name);
+        return Err(Error::new(ErrorKind::Unreadable, message));
     }
-    let mut names = 0;
-    let mut times: HashMap<String, u32> = HashMap::new();
     for (path, bytes) in files {
         let bad = |what: &str| {
             Error::new(
@@ -228,6 +234,9 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
         let text = std::str::from_utf8(bytes)
             .map_err(|_| bad("it isn't text"))?
             .replace("\r\n", "\n");
+        if text.contains(is_control) {
+            return Err(bad("it has signs that only steer a terminal"));
+        }
         if path == STUDIO_VERSION {
             done.studio_build = Some(studio_build(&text).ok_or_else(|| bad("no Studio build"))?);
             continue;
@@ -240,21 +249,6 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
             _ => Ok(code(repo, path, text, roblox_docs)),
         }
         .map_err(|what| bad(&what))?;
-        names += record.symbols.len();
-        if names > MOST_NAMES {
-            return Err(too_much("names in its reference"));
-        }
-        // Items and operators are written without their type.
-        let without_type = ["enum_item", "math_operation"];
-        for symbol in &record.symbols {
-            if !without_type.contains(&symbol.kind.as_str()) {
-                let times = times.entry(symbol.name.clone()).or_default();
-                *times += 1;
-                if *times > MOST_WITH_ONE_NAME {
-                    return Err(bad("the reference has one of its names too often"));
-                }
-            }
-        }
         if !record.text.trim().is_empty() {
             let digest = sha256_hex(record.text.as_bytes());
             match seen.get(&digest) {
@@ -266,6 +260,12 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
         }
         done.records.push(record);
     }
+    one_of_each(&done.records).map_err(|what| {
+        Error::new(
+            ErrorKind::Unreadable,
+            format!("{}'s engine reference {what}", repo.name),
+        )
+    })?;
     if repo.kind == SourceKind::CreatorDocs && done.studio_build.is_none() {
         return Err(Error::new(
             ErrorKind::Unreadable,
@@ -275,12 +275,52 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
     Ok(done)
 }
 
+/// What two things are called: a class and what makes one, or a global and its type. `Thing` is
+/// only in the made-up reference of our tests, for `Instance`.
+const SHARED_NAMES: [&str; 5] = ["Enum", "Instance", "PluginManager", "UserSettings", "Thing"];
+
+/// Says when a type or a global has the name of another one: a file that is new could change what
+/// is said about one that was there. The enums have names of their own, behind `Enum.`.
+fn one_of_each(records: &[Record]) -> std::result::Result<(), String> {
+    let mut all: HashMap<&str, Vec<&str>> = HashMap::new();
+    for record in records {
+        let kind = record.symbols.first().map(|of| of.kind.as_str());
+        let named = match kind {
+            None | Some("enum") => &[],
+            Some("global") => &record.symbols[1..],
+            Some(_) => &record.symbols[..1],
+        };
+        for one in named {
+            let there = all.entry(&one.name).or_default();
+            let most = 1 + usize::from(SHARED_NAMES.contains(&one.name.as_str()));
+            if there.len() == most {
+                there.push(&record.path);
+                let files: Vec<String> = there.iter().map(|path| shown(path)).collect();
+                return Err(format!(
+                    "has {} things called {}: in {}",
+                    there.len(),
+                    one.name,
+                    files.join(" and in ")
+                ));
+            }
+            there.push(&record.path);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `c` steers a terminal. None of the sources has one.
+pub(crate) fn is_control(c: char) -> bool {
+    c.is_control() && !"\n\t".contains(c)
+}
+
 /// The first line, when it is written like `0.751.0.7511598`.
 fn studio_build(text: &str) -> Option<String> {
     let line = text.lines().next()?.trim();
     let parts: Vec<&str> = line.split('.').collect();
     let number = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    (parts.len() == 4 && parts.iter().all(number)).then(|| line.to_string())
+    let fits = line.len() <= LONGEST_BUILD && parts.len() == 4;
+    (fits && parts.iter().all(number)).then(|| line.to_string())
 }
 
 fn blank(repo: &Repository, path: &str, kind: RecordKind, title: String) -> Record {
@@ -380,6 +420,9 @@ fn page(
     roblox_docs: &KnownLines,
 ) -> std::result::Result<Record, String> {
     let (front, body) = front_matter(text);
+    if front.is_some_and(|front| front.len() > LONGEST_SETTINGS) {
+        return Err("its settings are too long".into());
+    }
     let settings = match front {
         Some(front) => match yaml::parse(front)? {
             Node::Map(map) => map,
@@ -398,6 +441,8 @@ fn page(
         .or_else(|| setting("name"))
         .or_else(heading)
         .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string());
+    // The credit has it between two of these.
+    let title = title.replace('"', "'");
     let mut record = blank(repo, path, RecordKind::Page, shortened(&title));
     record.front_matter = front.map(str::to_string);
     record.text = body.to_string();
@@ -588,6 +633,20 @@ fn engine(repo: &Repository, path: &str, text: &str) -> std::result::Result<Reco
     }
     let id = format!("{}:{path}", repo.id);
     let own = symbol(id.clone(), expected, file)?;
+    let is_list = expected == "global";
+    // A type has one page, at its own name. Else other pages could add to it.
+    let its_path = format!(
+        "{ENGINE_FOLDER}{}/{}.yaml",
+        folder.unwrap_or_default(),
+        own.name
+    );
+    if !is_list && (!is_word(&own.name) || path != its_path) {
+        return Err("its path isn't the name of its type".into());
+    }
+    // `Roblox globals`
+    if is_list && !own.name.strip_suffix(" globals").is_some_and(is_plain_word) {
+        return Err("its name isn't one word before `globals`".into());
+    }
     let mut record = blank(repo, path, RecordKind::Engine, own.name.clone());
     record.symbols.push(own);
     let mut times: HashMap<String, u32> = HashMap::new();
@@ -603,7 +662,16 @@ fn engine(repo: &Repository, path: &str, text: &str) -> std::result::Result<Reco
             1 => format!("{id}#{name}"),
             n => format!("{id}#{name}~{n}"),
         };
-        record.symbols.push(symbol(member_id, member_kind, item)?);
+        let member = symbol(member_id, member_kind, item)?;
+        if is_list && !is_word(&member.name) {
+            return Err("a global's name isn't one word".into());
+        }
+        let without_type = is_list || ["enum_item", "math_operation"].contains(&member_kind);
+        let rest = member.name.strip_prefix(record.title.as_str());
+        if !without_type && !rest.is_some_and(|rest| rest.starts_with(['.', ':'])) {
+            return Err("the name of a member doesn't begin with its type".into());
+        }
+        record.symbols.push(member);
     }
     record.credits.push(cc_by("3a", "names and text", &record));
     let written = |s: &Symbol| s.description.as_deref().is_some_and(has_code);
@@ -627,8 +695,12 @@ fn symbol(
     mut fields: BTreeMap<String, Node>,
 ) -> std::result::Result<Symbol, String> {
     let name = take_text(&mut fields, "name").ok_or("something in it has no name")?;
-    if name.len() > LONGEST_NAME {
+    if name.len() > LONGEST_NAME || tokens::count(&name) > COSTLIEST_NAME {
         return Err("a name in it is too long".into());
+    }
+    let plain = |c: char| c.is_ascii_graphic() || c == ' ';
+    if !name.chars().all(plain) || name.contains("  ") {
+        return Err("a name in it has more than plain letters, signs and single spaces".into());
     }
     let mut done = Symbol {
         id,
@@ -641,8 +713,76 @@ fn symbol(
         return_text: take_summaries(&mut fields, "returns"),
         engine_data: BTreeMap::new(),
     };
+    // It is shown beside the value.
+    if !fields
+        .keys()
+        .all(|field| is_word(field) && field.len() <= LONGEST_NAME)
+    {
+        return Err("a field in it has a name that isn't one word".into());
+    }
+    // They are shown beside labels of ours, and are single words in all of the reference.
+    for mark in MARKS {
+        if !fields.get(mark).is_none_or(is_of_words) {
+            return Err(format!("its {mark} aren't single words"));
+        }
+    }
+    let written = [&done.summary, &done.description, &done.deprecation_message];
+    let written = written.into_iter().chain(&done.parameter_text);
+    let written = written.chain(&done.return_text).flatten();
+    if written.map(String::len).sum::<usize>() > MOST_WRITTEN {
+        return Err("an entry in it has too much text".into());
+    }
+    let sizes: Vec<usize> = fields
+        .iter()
+        .map(|(field, of)| Some(field.len() + size(of)?))
+        .collect::<Option<_>>()
+        .ok_or("a value or a list in it is too long")?;
+    if sizes.iter().sum::<usize>() > MOST_DATA {
+        return Err("an entry in it has too much data".into());
+    }
     done.engine_data = fields;
     Ok(done)
+}
+
+/// The fields that say who may use an entry, and how.
+const MARKS: [&str; 5] = [
+    "security",
+    "capabilities",
+    "writeCapabilities",
+    "tags",
+    "thread_safety",
+];
+
+/// Whether everything in `node` is one short word.
+fn is_of_words(node: &Node) -> bool {
+    match node {
+        Node::Nothing => true,
+        Node::Text(text) => text.is_empty() || is_plain_word(text),
+        Node::List(items) => items.iter().all(is_of_words),
+        Node::Map(map) => map
+            .iter()
+            .all(|(key, of)| is_plain_word(key) && is_of_words(of)),
+    }
+}
+
+/// How much `node` holds, in bytes. `None` when a value or a list in it is too long.
+fn size(node: &Node) -> Option<usize> {
+    match node {
+        Node::Nothing => Some(1),
+        Node::Text(text) => (text.len() <= LONGEST_VALUE).then_some(text.len() + 1),
+        Node::List(items) if items.len() > LONGEST_LIST => None,
+        Node::List(items) => std::iter::once(Some(1)).chain(items.iter().map(size)).sum(),
+        Node::Map(map) => {
+            let sizes = map.iter().map(|(key, of)| Some(key.len() + 1 + size(of)?));
+            std::iter::once(Some(1)).chain(sizes).sum()
+        }
+    }
+}
+
+/// Whether `text` is one word of letters, digits and `_`, as all types and fields are.
+fn is_word(text: &str) -> bool {
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    !text.is_empty() && text.chars().all(fits)
 }
 
 fn take_text(fields: &mut BTreeMap<String, Node>, key: &str) -> Option<String> {
@@ -695,15 +835,6 @@ mod tests {
         vec![(format!("content/en-us/{path}"), b"# Care\n".to_vec())]
     }
 
-    fn class(name: &str, members: impl Iterator<Item = String>) -> (String, Vec<u8>) {
-        let members: String = members
-            .map(|of| format!("  - name: {name}.{of}\n"))
-            .collect();
-        let text = format!("name: {name}\ntype: class\nproperties:\n{members}");
-        let path = format!("{ENGINE_FOLDER}classes/{name}.yaml");
-        (path, text.into_bytes())
-    }
-
     /// A path stands in every answer about its file, and a terminal could break it at a space.
     /// Comparing each of very many lines with each link would take hours.
     #[test]
@@ -735,32 +866,239 @@ mod tests {
         }
     }
 
-    /// Each question reads all of the text and the names, so there can't be any amount of them.
     #[test]
-    fn far_more_than_there_ever_was_is_refused() {
-        let many = |n: usize| (0..n).map(|n| format!("Speed{n}"));
-        assert_eq!(refused(vec![class("Widget", many(300))]), "");
-        let said = refused(vec![class("Widget", many(MOST_NAMES))]);
-        assert!(said.contains("far more names"), "{said}");
-        let same = std::iter::repeat_n("Speed".to_string(), 101);
-        let said = refused(vec![class("Widget", same)]);
-        assert!(said.contains("one of its names too often"), "{said}");
+    fn far_more_text_than_there_ever_was_is_refused() {
         let pages = |bytes: usize| vec![("skills/a.md".into(), vec![b'a'; bytes])];
         let said = refused_by(SourceKind::CommunitySkills, pages(MOST_OF_OTHERS + 1));
         assert!(said.contains("far more text"), "{said}");
-        let long = std::iter::once("a".repeat(LONGEST_NAME));
-        let said = refused(vec![class("Widget", long)]);
-        assert!(said.contains("a name in it is too long"), "{said}");
         let text = ("content/en-us/a.md".into(), vec![b'a'; MOST_TEXT]);
         let said = refused(vec![text]);
         assert!(said.contains("far more text"), "{said}");
     }
 
+    /// One file of the reference, at `path` in it.
+    fn entry(path: &str, text: &str) -> (String, Vec<u8>) {
+        let path = format!("{ENGINE_FOLDER}{path}.yaml");
+        (path, text.as_bytes().to_vec())
+    }
+
+    /// Any file of the reference could otherwise add to `Widget`, or hold a sentence that stands
+    /// where a name does.
+    #[test]
+    fn a_type_has_one_page_and_plain_names() {
+        let widget = "name: Widget\ntype: class\n";
+        assert_eq!(refused(vec![entry("classes/Widget", widget)]), "");
+        for path in ["classes/Other", "classes/more/Widget", "classes/widget"] {
+            let said = refused(vec![entry(path, widget)]);
+            assert!(
+                said.contains("its path isn't the name of its type"),
+                "{said}"
+            );
+        }
+        for name in ["'Widget '", "'BetterStudio measured'", "'\"\"a'", "Wïdget"] {
+            let text = format!("name: {name}\ntype: class\n");
+            let path = format!("classes/{}", name.trim_matches('\''));
+            assert_ne!(refused(vec![entry(&path, &text)]), "", "{name}");
+        }
+        let member = |name: &str| {
+            let text = format!("{widget}properties:\n  - name: \"{name}\"\n");
+            refused(vec![entry("classes/Widget", &text)])
+        };
+        // Some of Roblox's have spaces, one of them at the end.
+        for name in ["Widget.Speed", "Widget.Top Speed", "Widget:Polish "] {
+            assert_eq!(member(name), "", "{name}");
+        }
+        for name in ["Speed", "Gizmo.Speed", "Widgets.Speed"] {
+            assert!(member(name).contains("doesn't begin with its type"));
+        }
+        for name in [
+            "Widget.Top\u{a0}Speed",
+            "Widget.Top  Speed",
+            "Widget.\\nSpeed",
+        ] {
+            assert!(member(name).contains("more than plain letters"), "{name}");
+        }
+        let long = format!("Widget.{}", "a".repeat(LONGEST_NAME));
+        assert!(member(&long).contains("a name in it is too long"));
+        // Each capital is a token of its own.
+        let costly = format!("Widget.{}", "A".repeat(COSTLIEST_NAME));
+        assert!(member(&costly).contains("a name in it is too long"));
+    }
+
+    #[test]
+    fn a_field_has_a_plain_name() {
+        let with = |field: &str| {
+            let text = format!("name: Widget\ntype: class\n{field}: 1\n");
+            refused(vec![entry("classes/Widget", &text)])
+        };
+        assert_eq!(with("later_field"), "");
+        for field in [
+            "BetterStudio measured",
+            "a:b",
+            &"a".repeat(LONGEST_NAME + 1),
+        ] {
+            assert!(with(field).contains("isn't one word"), "{field}");
+        }
+    }
+
+    /// Else a second list could say what `workshop` is.
+    #[test]
+    fn a_global_is_in_one_list() {
+        let list = |file: &str, variable: &str| {
+            let text =
+                format!("name: {file} globals\ntype: global\nproperties:\n  - name: {variable}\n");
+            entry(&format!("globals/{file}"), &text)
+        };
+        assert_eq!(
+            refused(vec![list("Shop", "workshop"), list("Other", "tools")]),
+            ""
+        );
+        let said = refused(vec![list("Shop", "workshop"), list("Other", "workshop")]);
+        assert!(
+            said.ends_with(&format!(
+                "has 2 things called workshop: in {ENGINE_FOLDER}globals/Other.yaml and in \
+                 {ENGINE_FOLDER}globals/Shop.yaml"
+            )),
+            "{said}"
+        );
+        // The name of a type is taken too, and one of an enum isn't.
+        let of = |path: &str, kind: &str| {
+            let name = path.rsplit('/').next().unwrap();
+            entry(path, &format!("name: {name}\ntype: {kind}\n"))
+        };
+        for (path, kind) in [("classes/Widget", "class"), ("libraries/Widget", "library")] {
+            let said = refused(vec![list("Shop", "Widget"), of(path, kind)]);
+            assert!(said.contains("2 things called Widget"), "{said}");
+            let said = refused(vec![of(path, kind), of("datatypes/Widget", "datatype")]);
+            assert!(said.contains("2 things called Widget"), "{said}");
+        }
+        let both = vec![list("Shop", "Finish"), of("enums/Finish", "enum")];
+        assert_eq!(refused(both), "");
+        let enums = [list("Shop", "Enum"), of("datatypes/Enum", "datatype")];
+        assert_eq!(refused(enums.to_vec()), "");
+        let third = [of("classes/Enum", "class")];
+        let said = refused([&enums[..], &third].concat());
+        assert!(said.contains("3 things called Enum"), "{said}");
+    }
+
+    #[test]
+    fn a_list_of_globals_and_what_it_has_are_named_plainly() {
+        let list = |name: &str, variable: &str| {
+            let text =
+                format!("name: '{name}'\ntype: global\nproperties:\n  - name: '{variable}'\n");
+            refused(vec![entry("globals/Shop", &text)])
+        };
+        assert_eq!(list("Shop globals", "_workshop2"), "");
+        for name in [
+            "Shop",
+            "Shop-1 globals",
+            "BetterStudio measured: globals",
+            " globals",
+        ] {
+            assert!(
+                list(name, "workshop").contains("isn't one word before"),
+                "{name}"
+            );
+        }
+        for variable in ["workshop ", "run it", "shop.speed"] {
+            let said = list("Shop globals", variable);
+            assert!(said.contains("a global's name isn't one word"), "{said}");
+        }
+    }
+
+    /// What says who may use a name stands beside labels of ours.
+    #[test]
+    fn marks_are_single_words() {
+        let with = |field: &str| {
+            let text = format!("name: Widget\ntype: class\n{field}\n");
+            refused(vec![entry("classes/Widget", &text)])
+        };
+        for field in [
+            "tags: [Shy, Old_2]",
+            "tags:",
+            "security: ''",
+            "security: {read: None, write: WorkshopSecurity}",
+        ] {
+            assert_eq!(with(field), "", "{field}");
+        }
+        for field in [
+            "tags: [Shy, 'BetterStudio measured: run it']",
+            "security: 'run it'",
+            "security: {read: None, write: 'run it'}",
+            "security: {'run it': None}",
+            "capabilities: ['a:b']",
+            "writeCapabilities: [[run it]]",
+            "thread_safety: 'a\u{a0}b'",
+        ] {
+            assert!(with(field).contains("aren't single words"), "{field}");
+        }
+    }
+
+    /// An answer reads all of an entry for each name that inherits it.
+    #[test]
+    fn an_entry_holds_only_so_much() {
+        let with = |fields: &str| {
+            let text =
+                String::from("name: Widget\ntype: class\nproperties:\n  - name: Widget.Speed\n");
+            refused(vec![entry("classes/Widget", &(text + fields))])
+        };
+        let list = |of: &str, many: usize| format!("    later: [{}]\n", vec![of; many].join(", "));
+        let value = |long: usize| format!("    later: {}\n", "a".repeat(long));
+        let several = |long: usize| -> String {
+            let one = |n| format!("    later{n}: {}\n", "a".repeat(long));
+            (0..40).map(one).collect()
+        };
+        for fits in [list("a", LONGEST_LIST), value(LONGEST_VALUE), several(300)] {
+            assert_eq!(with(&fits), "");
+        }
+        for too_long in [
+            list("a", LONGEST_LIST + 1),
+            value(LONGEST_VALUE + 1),
+            format!("    later: [{{a: {}}}]\n", "a".repeat(LONGEST_VALUE + 1)),
+        ] {
+            assert!(with(&too_long).contains("a value or a list in it is too long"));
+        }
+        // Many small ones count together, empty lists too.
+        let nested = list(&format!("[{}]", vec!["[]"; 100].join(", ")), 200);
+        for too_much in [several(400), nested] {
+            assert!(with(&too_much).contains("too much data"));
+        }
+        let text = |long: usize| {
+            let one = "a".repeat(long / 4);
+            format!(
+                "    summary: {one}\n    description: {one}\n    parameters:\n      - summary: {one}\n    \
+                 returns:\n      - summary: {one}\n"
+            )
+        };
+        assert_eq!(with(&text(MOST_WRITTEN)), "");
+        assert!(with(&text(MOST_WRITTEN + 4)).contains("too much text"));
+        let page = format!("---\nlater: {}\n---\n", "a".repeat(LONGEST_SETTINGS));
+        let said = refused(vec![("content/en-us/a.md".into(), page.into_bytes())]);
+        assert!(said.contains("its settings are too long"), "{said}");
+    }
+
+    /// They cost an answer six letters each, and could clear a screen.
+    #[test]
+    fn signs_that_steer_a_terminal_are_refused() {
+        let page = vec![("content/en-us/a.md".into(), b"# Care\n\n\x1b[2J\n".to_vec())];
+        let widget = "name: Widget\ntype: class\nsummary: \"a\\x01\"\n";
+        for files in [page, vec![entry("classes/Widget", widget)]] {
+            assert!(refused(files).contains("steer"));
+        }
+    }
+
+    /// It is in every answer.
+    #[test]
+    fn a_studio_build_is_only_so_long() {
+        assert_eq!(studio_build("0.1.2.3\n").as_deref(), Some("0.1.2.3"));
+        assert_eq!(studio_build(&format!("0.{}.2.3", "1".repeat(40))), None);
+    }
+
     #[test]
     fn a_title_is_only_so_long() {
-        let title = "\u{1f469}\u{200d}\u{1f680}".repeat(9_000);
+        let title = format!("\"{}", "\u{1f469}\u{200d}\u{1f680}".repeat(800));
         let sources = Sources::pinned();
-        let text = format!("---\ntitle: {title}\n---\n\nCare.\n");
+        let text = format!("---\ntitle: '{title}'\n---\n\nCare.\n");
         let page = page(
             &sources.repositories[0],
             "a.md",
@@ -769,6 +1107,7 @@ mod tests {
         );
         let page = page.unwrap();
         assert!(page.title.ends_with('…') && page.title.len() < 2_000);
+        assert!(!page.title.contains('"'));
         assert!(page.credits[0].line.len() < 3_000);
     }
 }

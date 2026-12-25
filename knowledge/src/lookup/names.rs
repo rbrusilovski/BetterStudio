@@ -33,6 +33,9 @@ const PROVIDER: &str = "ServiceProvider";
 /// The class of the whole game. Its page doesn't list the services it gives out, and those of the
 /// other classes that do name theirs.
 const WHOLE_GAME: &str = "DataModel";
+/// The classes that give out settings. What their pages name isn't the game's. Of any other class
+/// this isn't believed, or a new page could take services away from the game.
+const SETTINGS: [&str; 2] = ["UserSettings", "GlobalSettings"];
 /// How the page of a service says that it is one of Studio's settings, which aren't the game's.
 const STUDIO_SETTINGS: &str = "Studio's settings";
 /// Objects of a class with this method have children, which code can also reach by their names.
@@ -178,6 +181,25 @@ fn is_plain(text: &str) -> bool {
     text.chars().all(fits)
 }
 
+/// The longest type or capability that a sentence of ours repeats.
+const LONGEST_WORD: usize = 40;
+
+/// Whether `text` from a source is a short, plain name, so that it can stand in a sentence of ours.
+/// Anything else could be a sentence that reads like one.
+pub(crate) fn is_plain_word(text: &str) -> bool {
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    (1..=LONGEST_WORD).contains(&text.len()) && text.chars().all(fits)
+}
+
+/// A variable's type, for a sentence of ours.
+fn in_words(of_type: &str) -> String {
+    if is_plain_word(of_type) {
+        format!("type `{of_type}`")
+    } else {
+        "a type that its page gives".into()
+    }
+}
+
 /// A call's arguments, such as in `Gizmo.new("Widget")`.
 fn has_arguments(text: &str) -> bool {
     text.split_once('(')
@@ -306,6 +328,9 @@ impl Names {
             }
             self.parents.entry(class).or_default().extend(found);
         }
+        // They stand in the name that an operator is shown by.
+        let plain = |(left, right): &(String, String)| is_plain_word(left) && is_plain_word(right);
+        self.operands.retain(|_, operands| plain(operands));
         Ok(())
     }
 
@@ -314,6 +339,11 @@ impl Names {
     fn read_given(&mut self, snapshot: &Snapshot) -> Result<()> {
         if self.services.is_empty() {
             return Ok(());
+        }
+        let mut called: HashMap<String, Vec<At>> = HashMap::new();
+        for service in &self.services {
+            let name = self.all[*service].name.clone();
+            called.entry(name).or_default().push(*service);
         }
         for at in 0..self.all.len() {
             let gives = self.provides(at);
@@ -344,9 +374,8 @@ impl Names {
                         .next()
                 })
                 .collect();
-            let of = self.services.iter().copied();
-            let of = of.filter(|service| named.contains(self.all[*service].name.as_str()));
-            let of: Vec<At> = of.collect();
+            let of = named.into_iter().filter_map(|name| called.get(name));
+            let of: Vec<At> = of.flatten().copied().collect();
             self.given.insert(at, of);
         }
         Ok(())
@@ -356,6 +385,7 @@ impl Names {
     pub fn provides(&self, class: At) -> bool {
         let named = |at: At, name: &str| self.all[at].kind == "class" && self.all[at].name == name;
         named(class, WHOLE_GAME)
+            || SETTINGS.iter().any(|name| named(class, name))
             || named(class, PROVIDER)
             || self
                 .ancestors(class)
@@ -364,13 +394,14 @@ impl Names {
     }
 
     /// Whether `service` counts as one of `giver`'s: its page names it, or it is the whole game's
-    /// and no other page, nor the service's own, says something else.
+    /// and neither its own page nor that of a class for settings says something else.
     pub fn gives(&self, giver: At, service: At) -> bool {
         let names = |at: &At| self.given.get(at).is_some_and(|of| of.contains(&service));
+        let for_settings = |at: &&At| SETTINGS.contains(&self.all[**at].name.as_str());
         names(&giver)
             || (self.all[giver].name == WHOLE_GAME
                 && !self.studio_settings.contains(&service)
-                && !self.given.keys().any(names))
+                && !self.given.keys().filter(for_settings).any(names))
     }
 
     pub fn get(&self, at: At) -> &Name {
@@ -464,17 +495,17 @@ impl Names {
 
     /// What `class` inherits from, nearest first.
     pub fn ancestors(&self, class: At) -> Vec<At> {
-        let mut found = Vec::new();
-        let mut next = self.parents_of(class).to_vec();
-        while !next.is_empty() {
-            // Seen before: the files would have to say that a class inherits from itself.
-            next.retain(|at| *at != class && !found.contains(at));
-            found.extend(next.iter().copied());
-            next = next
-                .iter()
-                .flat_map(|at| self.parents_of(*at))
-                .copied()
-                .collect();
+        // Each class once, whatever the files say: they could let two classes inherit from each
+        // other, or name one class again and again.
+        let mut seen = HashSet::from([class]);
+        let mut found: Vec<At> = Vec::new();
+        let mut of = Some(class);
+        let mut next = 0;
+        while let Some(class) = of {
+            let parents = self.parents_of(class).iter().copied();
+            found.extend(parents.filter(|at| seen.insert(*at)));
+            of = found.get(next).copied();
+            next += 1;
         }
         found
     }
@@ -490,6 +521,14 @@ impl Names {
             .filter(|at| self.all[*at].owner == *at)
             .filter(|at| kind.is_none_or(|kind| self.all[*at].kind == kind))
             .collect()
+    }
+
+    /// The types called `name` that a variable can hold a value of. An enum or a list of globals with
+    /// the name of a class doesn't come between.
+    fn types_of_values(&self, name: &str) -> Vec<At> {
+        let mut found = self.types(None, name);
+        found.retain(|at| ["class", "datatype"].contains(&self.all[*at].kind.as_str()));
+        found
     }
 
     /// What is called exactly `text`, its type included.
@@ -689,8 +728,8 @@ impl Names {
             && let Some(variable) = self.variable(owner)
             && let Some(of) = self.variables.get(&variable)
         {
-            let why = format!("`{owner}` is a global variable of type `{of}`.");
-            found.push((self.types(None, of), why));
+            let why = format!("`{owner}` is a global variable of {}.", in_words(of));
+            found.push((self.types_of_values(of), why));
         }
         if self
             .types(kind, owner)
@@ -732,8 +771,12 @@ impl Names {
         let kind = &self.all[on].kind;
         (of != owner).then(|| {
             format!(
-                "Here `{owner}` is the {kind}. The global variable `{owner}` is of another type, \
-                 `{of}`."
+                "Here `{owner}` is the {kind}. The global variable `{owner}` is of another type{}.",
+                if is_plain_word(of) {
+                    format!(", `{of}`")
+                } else {
+                    String::new()
+                }
             )
         })
     }
@@ -820,13 +863,14 @@ impl Names {
         let variable = variable.filter(|_| kind.is_none_or(|kind| kind == "global"));
         if let Some(variable) = variable {
             let of = self.variables.get(&variable);
-            let types = of.map_or(Vec::new(), |of| self.types(None, of));
+            let types = of.map_or(Vec::new(), |of| self.types_of_values(of));
             // Nobody can say what such a variable holds.
             if types.is_empty() {
                 let why = match of {
                     Some(of) => format!(
-                        "`{owner}` is a global variable of type `{of}`, and the reference has no \
-                         page about what that holds."
+                        "`{owner}` is a global variable of {}, and the reference has no page about \
+                         what that holds.",
+                        in_words(of)
                     ),
                     None => format!(
                         "`{owner}` is a global variable, and its type was removed from this \
@@ -839,7 +883,10 @@ impl Names {
                     ..Resolved::new(Status::CantTell)
                 };
             }
-            notes.extend(of.map(|of| format!("`{owner}` is a global variable of type `{of}`.")));
+            notes.extend(of.map(|of| {
+                let of = in_words(of);
+                format!("`{owner}` is a global variable of {of}.")
+            }));
             owners.extend(types);
         }
         if owners.is_empty() {
@@ -1115,7 +1162,7 @@ impl Names {
         });
         let mut near = near::closest(owner, types.map(|at| (self.all[at].name.as_str(), at)));
         // What has the member is the likelier one.
-        near.sort_by_key(|(_, at)| Reverse(!self.member(*at, sign, member).is_empty()));
+        near.sort_by_cached_key(|(_, at)| Reverse(!self.member(*at, sign, member).is_empty()));
         near.truncate(MOST_CLOSE);
         near.into_iter()
             .map(|(_, at)| match self.member(at, sign, member).first() {

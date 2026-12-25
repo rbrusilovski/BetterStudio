@@ -20,13 +20,14 @@ const MAX_FILE: u64 = 16 * 1024 * 1024;
 pub type Files = BTreeMap<String, Vec<u8>>;
 
 /// A file's path as a message shows it. Anyone's file can be in an archive, and a message stands in
-/// the terminal.
+/// the terminal. A space is shown as `\u{20}`: a terminal can break a long line anywhere, and so no words
+/// of a path can stand there like a line of ours.
 pub(crate) fn shown(path: &str) -> String {
     let mut start: String = path.chars().take(LONGEST_SHOWN).collect();
     if start.len() < path.len() {
         start.push('…');
     }
-    escape_invisible(&start)
+    escape_invisible(&start).replace(' ', r"\u{20}")
 }
 
 /// The most of a path that a message shows, in characters. The longest today has 104.

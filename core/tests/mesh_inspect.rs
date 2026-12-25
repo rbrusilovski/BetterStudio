@@ -2513,10 +2513,14 @@ fn real_the_systems_sandbox_changes_no_answer() {
             } else {
                 errors.pointer_mut("/0/details")
             };
-            // An error of a file that never got to Blender has none.
             let said = said.and_then(Value::as_object_mut);
-            if let Some(sandbox) = said.and_then(|said| said.remove("sandbox")) {
-                assert_eq!(sandbox, json!(label), "{name}");
+            match said.and_then(|said| said.remove("sandbox")) {
+                Some(sandbox) => assert_eq!(sandbox, json!(label), "{name}"),
+                // An error of a file that never got to Blender has none.
+                None => assert!(
+                    result.output.is_none(),
+                    "{name}: an answer without its label"
+                ),
             }
             json!([name, answer, errors, warnings])
         };

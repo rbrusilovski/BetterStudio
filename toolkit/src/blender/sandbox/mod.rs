@@ -29,6 +29,10 @@ mod system;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod system;
+#[cfg(windows)]
+pub use system::start_if_asked;
+#[cfg(all(windows, feature = "test-support"))]
+pub use system::start_with;
 /// Nobody runs BetterStudio on Linux, so it has none there.
 #[cfg(target_os = "linux")]
 mod system {

@@ -161,6 +161,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+ "unicode-general-category",
  "uuid",
  "yaml-rust2",
 ]
