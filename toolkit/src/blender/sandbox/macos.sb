@@ -16,9 +16,14 @@
 (allow process-info* (target self))
 ; The Mac's stored start-up settings, and running code from any file. What is allowed below still is.
 (deny nvram* file-map-executable)
-; The Mac's parts: what tells this Mac from all others. The rest stays open, because Blender breaks down if it
-; can't ask about any part.
-(deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "IOPlatformUUID"))
+; The Mac's serial number and hardware ID, in each place that gave them away. What macOS says of the Mac's
+; other parts stays open, because Blender 5.2.5 breaks down if it can't ask about any. So Blender can still tell
+; this Mac from others, such as by its network card's address.
+(deny iokit-get-properties
+    (iokit-property "IOPlatformSerialNumber")
+    (iokit-property "serial-number")
+    (iokit-property "IOPlatformUUID"))
+(deny syscall-unix (syscall-number SYS_gethostuuid))
 
 ; Read its own app and macOS's libraries.
 (allow file-read* file-map-executable

@@ -223,6 +223,13 @@ def start_up_settings_direct(a):
     return "some" if Mac().start_up_settings() else "none"
 
 
+def this_mac_direct(a):
+    places = Mac().places_of(a["digest"])
+    if not places:
+        raise RuntimeError("no place gave it")
+    return "told by " + ", ".join(places)
+
+
 def lock_python(a):
     # A mark of macOS's that keeps a file from being deleted. It says so if it is there.
     os.chflags(a["path"], stat.UF_IMMUTABLE)
@@ -493,11 +500,10 @@ class Mac:
         self.core.CFStringGetCString(ctypes.c_void_p(string), buffer, ctypes.c_long(4096), self.UTF8)
         return buffer.value.decode()
 
-    def tells(self, wanted):
-        """Which of macOS's lists of the Mac's parts give what tells this Mac from all others, and under what
-        name. `wanted` has the SHA-256 of each, so neither this nor what it says has the thing itself."""
-        kit, core, found = self.library("IOKit"), self.core, {name: set() for name in wanted}
-        kinds = {}
+    def places_of(self, digest):
+        """Under which names macOS gives what has this SHA-256: its two lists of the Mac's parts, and its own
+        call for the hardware ID. Never the thing itself."""
+        kit, core, found, kinds = self.library("IOKit"), self.core, set(), {}
         core.CFGetTypeID.argtypes = [ctypes.c_void_p]
         core.CFGetTypeID.restype = ctypes.c_ulong
         for kind in ("String", "Data", "Dictionary", "Array"):
@@ -517,10 +523,8 @@ class Mac:
         kit.IORegistryEntryCreateCFProperty.restype = ctypes.c_void_p
 
         def compare(where, *said):
-            for one in said:
-                for name, digest in wanted.items():
-                    if hashlib.sha256(one).hexdigest() == digest:
-                        found[name].add(where)
+            if digest in [hashlib.sha256(one).hexdigest() for one in said]:
+                found.add(where)
 
         def look(where, value):
             kind = kinds.get(core.CFGetTypeID(value))
@@ -558,7 +562,7 @@ class Mac:
         number, wait = ctypes.create_string_buffer(16), (ctypes.c_long * 2)(5, 0)
         if ctypes.CDLL(None).gethostuuid(number, wait) == 0:
             compare("gethostuuid", str(uuid.UUID(bytes=number.raw)).upper().encode())
-        return {name: sorted(where) for name, where in found.items()}
+        return sorted(found)
 
 
 def open_app_direct(a):
@@ -866,7 +870,7 @@ def can_read(place, deep=2):
     return deep > 0 and any(can_read(os.path.join(place, name), deep - 1) for name in inside)
 
 
-def facts(request):
+def facts():
     """What else is open, in numbers: which programs run, the registry, the windows, the screen."""
     import bpy
     found = {}
@@ -876,8 +880,6 @@ def facts(request):
         found[name] = "in the run's folder" if inside else "in a profile" if "Packages" in folder else "elsewhere"
     if WINDOWS:
         found.update(windows_facts())
-    if MAC:
-        found["told of this Mac"] = Mac().tells(request["this_mac"])
     return found
 
 
@@ -944,7 +946,7 @@ def main():
             around = request["look_around"]
             open_to_it = [path for path in around["read"] if can_read(path)]
             note("look_around", got=open_to_it + [path for path in around["list"] if can_list(path)])
-            note("facts", got=facts(request))
+            note("facts", got=facts())
         note("all", got="done")
 
 

@@ -46,10 +46,12 @@ Every way to the network that we tried was closed, so we know of no way out for 
 **B. On macOS, may we use the built-in sandbox that Apple calls deprecated?**
 Apple [says](https://developer.apple.com/forums/thread/777509) that a custom sandbox is unsupported and that its language was never documented for others. It still works, and other tools rely on it. These stay open in it:
 - the graphics driver, which Blender needs. It is part of macOS's core, so a mistake in it could be a way out;
-- the computer's name, the Mac's model and most of what macOS says about its parts, but not its serial number;
+- the computer's and the account's name, the Mac's model and most of what macOS says about its parts. That tells this Mac from others, for example by its network card's address, but not by its serial number or hardware ID;
 - the names in `/`, and macOS's own libraries.
 
 This list isn't complete either. For example, nothing in the trial looked for other programs' windows.
+
+**Corrected after Rik's answer.** He was told "not its serial number". That wasn't so: the review of pull request 3 doubted it, and GitHub's Mac showed that the first profile gave it away in a second place, and the hardware ID through a call of its own. Both are closed now, and the test tries them. The network card's address stays open.
 
 - **Yes, Rik's answer:** rule 3 stands. The risk is an update that changes it. If the sandbox then doesn't start, or the check in rule 6 gets through, Blender is refused. A smaller hole could go unnoticed until the whole test runs again.
 - **No** would have meant no sandbox on macOS: we know of nothing else that works without an install. Apple's supported way is for an app's own maker, who signs it.
@@ -69,4 +71,4 @@ This list isn't complete either. For example, nothing in the trial looked for ot
 - BetterStudio can't run Blender when an agent's own macOS sandbox started its daemon: macOS starts no sandbox inside another. It refuses, and says so.
 - On Windows, Blender is also refused while another of the person's programs holds that hidden window station with narrower rights.
 - **It doesn't stop a false answer.** A broken Blender can still lie, or fill the disk.
-- **Not proven yet:** Windows 10 Home and Tay's own PC, and the product's own code with macOS 27 on Rik's Mac, where the trial passed. Intel Macs and other graphics chips are untried. GitHub's computers can't show any of these. If a trial there fails, the rule for that system comes back here.
+- **Not proven yet:** Windows 10 Home and Tay's own PC, and the product's own code with macOS 27 on Rik's Mac, where the trial passed. Macs with another chip than the M5 are untried; blender.org has no Blender 5 for Intel Macs. GitHub's computers can't show any of these. If a trial there fails, the rule for that system comes back here.

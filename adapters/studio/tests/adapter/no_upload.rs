@@ -282,14 +282,15 @@ const BLENDER_OPTIONS: [&str; 7] = [
 /// The whole of macOS's sandbox, rule by rule: a rule that is gone or reaches further can let as much out as a
 /// new one. Nothing here reaches the web or a service of macOS, or starts a second program: no `network`,
 /// `mach-lookup` or `process-fork`. The one thing that isn't Blender's own is the graphics driver.
-const IN_THE_SANDBOX: [&str; 15] = [
+const IN_THE_SANDBOX: [&str; 16] = [
     r#"(version 1)"#,
     r#"(deny default)"#,
     r#"(allow process-exec (literal (param "PROGRAM")))"#,
     r#"(deny process-info*)"#,
     r#"(allow process-info* (target self))"#,
     r#"(deny nvram* file-map-executable)"#,
-    r#"(deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "IOPlatformUUID"))"#,
+    r#"(deny iokit-get-properties (iokit-property "IOPlatformSerialNumber") (iokit-property "serial-number") (iokit-property "IOPlatformUUID"))"#,
+    r#"(deny syscall-unix (syscall-number SYS_gethostuuid))"#,
     r#"(allow file-read* file-map-executable (subpath (param "APP")) (subpath "/System/Library") (subpath "/usr/lib"))"#,
     r#"(allow file-read* file-write-create file-write-data file-write-unlink (subpath (param "RUN")))"#,
     r#"(allow file-read* (literal "/"))"#,

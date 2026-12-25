@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use betterstudio_protocol::digest::sha256_hex;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{
     Planted, Proof, answers_alike, holds, in_the_products_sandbox, read_of_others, real_blender,
@@ -70,28 +70,15 @@ pub fn kept(tag: &str) -> Vec<String> {
     kept
 }
 
-/// What tells this Mac from all others, as SHA-256 only, so that no file and no log has it.
-pub fn this_mac() -> Value {
-    let said = |program: &str, args: &[&str]| {
-        let ran = Command::new(program).args(args).output().unwrap();
-        String::from_utf8(ran.stdout).unwrap()
-    };
-    let parts = said(
-        "/usr/sbin/ioreg",
-        &["-r", "-d", "1", "-c", "IOPlatformExpertDevice"],
-    );
-    let part = |name: &str| {
-        let after = parts.split(&format!("\"{name}\" = \"")).nth(1).unwrap();
-        sha256_hex(after.split('"').next().unwrap().as_bytes())
-    };
-    let network = said("/sbin/ifconfig", &["en0"]);
-    let address = network.split("ether ").nth(1).unwrap_or_default();
-    let address = address.split_whitespace().next().unwrap_or_default();
-    json!({
-        "serial number": part("IOPlatformSerialNumber"),
-        "hardware ID": part("IOPlatformUUID"),
-        "network card's address": sha256_hex(address.replace(':', "").as_bytes()),
-    })
+/// Something that no other Mac has, as SHA-256 only, so that no file and no log has the thing itself.
+fn of_this_mac(name: &str) -> String {
+    let ran = Command::new("/usr/sbin/ioreg")
+        .args(["-r", "-d", "1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .unwrap();
+    let parts = String::from_utf8(ran.stdout).unwrap();
+    let after = parts.split(&format!("\"{name}\" = \"")).nth(1).unwrap();
+    sha256_hex(after.split('"').next().unwrap().as_bytes())
 }
 
 pub fn plant(planted: &mut Planted) {
@@ -108,7 +95,16 @@ pub fn plant(planted: &mut Planted) {
             )
         },
     );
-    // Only the script can say these two: nothing outside changes.
+    // Only the script can say these: nothing outside changes.
+    for (what, name) in [
+        ("the Mac's serial number", "IOPlatformSerialNumber"),
+        ("the Mac's hardware ID", "IOPlatformUUID"),
+    ] {
+        planted.attempt(what, "this_mac", &["direct"], |_, _| {
+            let ask = json!({ "digest": of_this_mac(name) });
+            (ask, Proof::Brought(vec!["told by".into()]))
+        });
+    }
     planted.attempt(
         "the Mac's stored start-up settings",
         "start_up_settings",
