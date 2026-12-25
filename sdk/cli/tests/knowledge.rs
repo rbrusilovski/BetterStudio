@@ -731,6 +731,14 @@ fn search_by_meaning_says_whether_it_is_on_and_how_to_turn_it_on() {
             .contains("Search by meaning is on.")
     );
     assert!(search(&hashes).contains(alike));
+    // Somebody stopped the preparing. The next try first says that the data is gone.
+    std::fs::remove_file(meaning::folder(&setup.place()).join("prepared")).unwrap();
+    let mut again = setup.command(&["remove-engine-data"]);
+    let said = again.env(MODEL_ENV, &hashes).output().unwrap().stderr;
+    let said = String::from_utf8(said).unwrap();
+    let gone = said.find("It had already been removed.");
+    let preparing = said.find("preparing the search by meaning");
+    assert!(gone.is_some() && gone < preparing, "{said}");
     let model = meaning::folder(&setup.place()).join("tokenizer.json");
     std::fs::write(model, "{}").unwrap();
     let (exit, text) = run(&hashes, &["status"]);

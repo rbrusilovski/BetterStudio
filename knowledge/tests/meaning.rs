@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use betterstudio_knowledge::download::Download;
 use betterstudio_knowledge::error::{Error, ErrorKind, Result};
 use betterstudio_knowledge::fetch::{self, remove_engine_data};
-use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader};
+use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader, Status};
 use betterstudio_knowledge::meaning::{self, Model, ModelFile, Standing};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::search::{Findings, Fits, Question, SearchAnswer};
@@ -395,6 +395,27 @@ fn nothing_stands_beside_a_name_that_is_not_there() {
     let answer = setup.ask("Does Widget:Polish() need grease for creaking?");
     assert_eq!(answer.passages[0].look_up.as_deref(), Some("Widget:Polish"));
     assert!(is_marked(&answer, "Widget care"));
+}
+
+#[test]
+fn nothing_stands_beside_a_real_name_that_the_words_find_nothing_about() {
+    let text = "name: Span\ntype: datatype\nmath_operations:\n  - operation: '*'\n    name: '*'\n    \
+                type_a: Span\n    type_b: Span\n    return_type: Span\n";
+    let span = "content/en-us/reference/engine/datatypes/Span.yaml".to_string();
+    let guide = page("Widget care", OILING);
+    let setup = with_pages(&[
+        ("docs", span, text.into()),
+        ("docs", "content/en-us/oiling.md".into(), guide),
+    ])
+    .on();
+    // An operator is in the reference, and no passage is about it.
+    let question = "creaking grease `*`";
+    let answer = setup.ask(question);
+    assert_eq!(answer.names[0].status, Status::Found);
+    assert_eq!(answer.status, Fits::NothingFound);
+    assert_eq!(answer, setup.ask_by_words(question));
+    // Without the name there is something alike.
+    assert!(is_marked(&setup.ask(ASKED), "Widget care"));
 }
 
 #[test]

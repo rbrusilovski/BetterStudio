@@ -705,9 +705,11 @@ impl Reference {
         findings: &Findings,
     ) -> Result<Option<Joined>> {
         // Nothing may stand beside a name that isn't there, as if that were what it does. And a real
-        // one that nothing else is said of is answered already.
+        // one that nothing else is said of is answered already: an operator has no passage.
         let is_there = |name: &NamedApi| matches!(name.status, Status::Found | Status::Several);
-        if !asked.names.iter().all(is_there) {
+        if !asked.names.iter().all(is_there)
+            || (!asked.names.is_empty() && asked.passages.is_empty())
+        {
             return Ok(None);
         }
         let (by_words, disagreements) = self.put_together(index, asked, 0, None, findings)?;

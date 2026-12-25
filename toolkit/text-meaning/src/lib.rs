@@ -152,6 +152,13 @@ mod tests {
         assert_eq!(told.lock().unwrap().last(), Some(&30));
         assert!(model.of_all(&texts, 5, &|_| {}) == one);
         assert!(model.of_all(&[], 5, &|_| {}).is_empty());
+        // And the same as when this was written, because how many are read at once counts too. If
+        // this changes, what users have prepared is wrong: read the crate's README first.
+        let all = one.iter().flatten().fold(0u64, |all, value| {
+            all.wrapping_mul(0x100_0000_01b3)
+                .wrapping_add(value.to_bits().into())
+        });
+        assert_eq!(all, 17_257_803_259_582_009_326);
     }
 
     #[test]

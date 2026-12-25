@@ -224,14 +224,13 @@ pub fn remove_engine_data(out: Output) -> u8 {
             ),
             Removed::AlreadyGone(manifest) => (Some(manifest), "It had already been removed."),
             Removed::Done(manifest) => {
-                let note = "Removed all engine data from the snapshot.";
-                if meaning::has_model(&place) {
-                    // The rest takes minutes, and somebody may stop it.
-                    out.note(note);
-                }
-                (Some(manifest), note)
+                (Some(manifest), "Removed all engine data from the snapshot.")
             }
         };
+        if manifest.is_some() && meaning::has_model(&place) {
+            // The rest can take minutes, and somebody may stop it.
+            out.note(note);
+        }
         let mut notes = vec![note.to_string(), "Later fetches leave it out too.".into()];
         notes.extend(added_by_a_person(&place)?);
         if manifest.is_some() {
