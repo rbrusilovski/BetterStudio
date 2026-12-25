@@ -11,6 +11,7 @@ mod support;
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
+use betterstudio_core::dispatch::last_handler;
 use betterstudio_protocol::{
     AccessLevel, Acknowledgement, ChangeKind, ChangeState, ErrorCode, EvidenceResult,
     OperationResult, Status,
@@ -18,8 +19,18 @@ use betterstudio_protocol::{
 use betterstudio_toolkit::process::Stop;
 use mock_studio::{MockStudio, Then};
 use serde_json::{Value, json};
-use support::harness::{Harness, Options, ROUND_TRIP, STUDIO, stored};
+use support::harness::{FRONT_DOOR_MARGIN, Harness, Options, ROUND_TRIP, STUDIO, stored};
 use support::{Daemon, FakeLog, TestAddress, connect, project_dir};
+
+/// How long after a cancel something was done.
+#[derive(Debug)]
+struct Took {
+    /// The operation's own work. After it the dispatcher only uses the evidence store, whose forced
+    /// writes take as long as the disk does (decision 0012 rule 8).
+    handler: Duration,
+    /// The whole answer, those writes included.
+    answer: Duration,
+}
 
 struct Setup {
     studio: MockStudio,
@@ -66,7 +77,7 @@ impl Setup {
         operation: &str,
         name: &str,
         when: impl Fn() -> bool + Sync,
-    ) -> (OperationResult, Duration) {
+    ) -> (OperationResult, Took) {
         let stop = Stop::default();
         let request = json!({
             "envelope_version": 1,
@@ -78,7 +89,12 @@ impl Setup {
         std::thread::scope(|scope| {
             let run = scope.spawn(|| {
                 let bytes = request.to_string();
-                (self.h.dispatcher).handle_until(&self.h.session, bytes.as_bytes(), &stop)
+                let result =
+                    (self.h.dispatcher).handle_until(&self.h.session, bytes.as_bytes(), &stop);
+                let answered = Instant::now();
+                let (ran, started, took) = last_handler().expect("its handler ran");
+                assert_eq!(ran, operation);
+                (result, started + took, answered)
             });
             while !when() {
                 assert!(!run.is_finished(), "it ended before it could be cancelled");
@@ -86,7 +102,12 @@ impl Setup {
             }
             let asked = Instant::now();
             stop.ask("cancel_requested");
-            (run.join().unwrap(), asked.elapsed())
+            let (result, handled, answered) = run.join().unwrap();
+            let took = Took {
+                handler: handled.saturating_duration_since(asked),
+                answer: answered.saturating_duration_since(asked),
+            };
+            (result, took)
         })
     }
 
@@ -337,13 +358,15 @@ fn an_import_that_runs_out_of_time_adds_nothing() {
     s.h.finish();
 }
 
-/// Decision 0017: `cancelled`, within 5 s, while it waits for the edit turn and while it prepares.
+/// Decision 0017: `cancelled`, soon, while it waits for the edit turn and while it prepares. That the
+/// answer comes within 5 s even from a disk that is slow is the channel's work (its `tests/cancel.rs`).
 #[test]
 fn a_cancelled_import_says_so_soon_and_adds_nothing() {
     let s = Setup::new();
     let turns = s.h.dispatcher.state().edit_turns();
-    let is_cancelled = |(result, took): (OperationResult, Duration)| {
-        assert!(took < Duration::from_secs(4), "{took:?}");
+    let is_cancelled = |(result, took): (OperationResult, Took)| {
+        assert!(took.handler < Duration::from_secs(4), "{took:?}");
+        assert!(took.answer < FRONT_DOOR_MARGIN, "{took:?}");
         assert_eq!(result.status, Status::Failed, "{result:#?}");
         assert_eq!(result.envelope_version, 2);
         assert_eq!(reason(&result), (ErrorCode::Cancelled, "cancel_requested"));
@@ -357,7 +380,13 @@ fn a_cancelled_import_says_so_soon_and_adds_nothing() {
     for operation in ["asset.import", "asset.check"] {
         let (result, took) = s.cancel(operation, "Crate", waits);
         assert_eq!(result.errors[0].code, ErrorCode::Cancelled, "{result:#?}");
-        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert!(took.handler < Duration::from_secs(1), "{took:?}");
+        // A check has no running note to take back, so the disk has no part in its answer.
+        let most = match operation {
+            "asset.import" => FRONT_DOOR_MARGIN,
+            _ => Duration::from_secs(1),
+        };
+        assert!(took.answer < most, "{took:?}");
         if operation == "asset.import" {
             let said = &result.errors[0].message;
             assert!(

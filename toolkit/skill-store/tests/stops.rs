@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::Barrier;
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::OperationError;
 use betterstudio_skill_package::{Origin, Pin};
@@ -197,21 +198,50 @@ fn a_change_that_is_killed_anywhere_leaves_the_old_skills_or_the_new() {
     }
 }
 
-/// Eight at once in one project: each is done, and none is lost.
+/// Installs `name` while others do the same. On a slow disk they can take longer than the 10 s that
+/// one waits for its turn. It is then told that it did nothing, and does as it is told: it tries
+/// again, at most once for each of the `others`.
+fn install_among(world: &World, name: &str, others: usize) -> What {
+    for _ in 0..=others {
+        let started = Instant::now();
+        match world.install(name) {
+            Ok(done) => return done.what,
+            Err(err) => {
+                assert!(reason(&err) == "busy" && err.retriable, "{err:?}");
+                let waited = started.elapsed();
+                assert!(waited >= Duration::from_secs(10), "only {waited:?}");
+            }
+        }
+    }
+    panic!("{name} never got its turn");
+}
+
+/// Eight skills at once in one project, each twice: each is done, and none is lost. One of the two
+/// installs it and the other finds it there, so an install that said it did nothing did nothing.
 #[test]
 fn installs_at_the_same_time_all_count() {
     let names: Vec<String> = (0..8).map(|nth| format!("skill-{nth}")).collect();
     let makes: Vec<_> = names.iter().map(|name| make(name, "1.0.0")).collect();
     let world = world(&makes.iter().collect::<Vec<_>>());
     let start = Barrier::new(16);
-    std::thread::scope(|scope| {
-        for name in names.iter().chain(&names) {
-            scope.spawn(|| {
+    let done: Vec<What> = std::thread::scope(|scope| {
+        let install = |name: &String| {
+            let (world, start, name) = (&world, &start, name.clone());
+            scope.spawn(move || {
                 start.wait();
-                world.install(name).unwrap();
-            });
-        }
+                install_among(world, &name, 15)
+            })
+        };
+        let running: Vec<_> = names.iter().chain(&names).map(install).collect();
+        running.into_iter().map(|one| one.join().unwrap()).collect()
     });
+    for (nth, name) in names.iter().enumerate() {
+        let two = [done[nth], done[nth + 8]];
+        assert!(
+            two.contains(&What::Installed) && two.contains(&What::Nothing),
+            "{name}: {two:?}"
+        );
+    }
     assert_eq!(world.lock().skills.len(), 8);
     for name in &names {
         world.open(name).unwrap();
