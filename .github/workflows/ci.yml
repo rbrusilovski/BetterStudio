@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   rust:
-    name: rust (${{ matrix.os }})
+    name: rust ${{ matrix.part }} of 2 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # GitHub's default is 360 minutes; a hung macOS job that long would use up most of the
     # owner's monthly Actions allowance (decision 0004, Consequences).
@@ -29,6 +29,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
+        # Two halves of the tests, side by side: in one job they came within 3 minutes of the limit.
+        # The Test step says which crates are in which. The lint checks run in part 1 only.
+        part: [1, 2]
     defaults:
       run:
         shell: bash
@@ -47,26 +50,43 @@ jobs:
       # A third-party action runs with the private source checked out, so it's pinned to a
       # full commit (tag v2.9.3) that a moved tag can't change. It's LGPL-3.0 and runs only here.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The parts build different things, so each keeps its own cache.
+          key: part-${{ matrix.part }}
 
       - name: Format
+        if: matrix.part == 1
         run: cargo fmt --all --check
 
       - name: Lint
+        if: matrix.part == 1
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # Without --all-targets no dev-dependency turns on a test-support feature, so this checks
       # the build that ships: no fake servers and no test hooks.
       - name: Lint the shipped build (test-support features off)
+        if: matrix.part == 1
         run: cargo clippy --workspace --locked -- -D warnings
 
+      # Part 2 is the whole workspace except part 1's crates, so a new crate is tested without
+      # being named here, and part 1 fails if a crate it names is gone.
       - name: Test
-        run: cargo test --workspace --locked
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          part_1=(betterstudio-cli betterstudio-skill-store)
+          if [ "$PART" = 1 ]; then
+            cargo test --locked "${part_1[@]/#/--package=}"
+          else
+            cargo test --workspace --locked "${part_1[@]/#/--exclude=}"
+          fi
 
       # Cargo can turn on serde_json's preserve_order for one build and not another; schema
       # files must come out the same either way (decision 0004 rule 4). The key-order test can
       # only fail with the feature on, so the sdk's tests run again with it. Running all of
       # them, rather than one by name, means a renamed test can't drop out of this step.
       - name: SDK tests with serde_json's preserve_order on
+        if: matrix.part == 2
         run: cargo test -p betterstudio-sdk --locked --features test-preserve-order
 
   # The fixture tests (fixtures/roblox, fixtures/blender and the Roblox fixture checker) need no
