@@ -413,8 +413,8 @@ impl ToolRun<'_> {
         details["reason"] = json!("sandbox_not_confirmed");
         let what = if never_opened_the_file {
             "Blender ended by itself in its sandbox before it opened any file, so there is no answer. The \
-             sandbox may keep something from Blender that it needs on this computer. Try once more. If it \
-             stays like this, tell the person: BetterStudio may need a fix for this Blender or this system"
+             sandbox may keep something from Blender that it needs on this computer. Tell the person. If it \
+             stays like this, BetterStudio may need a fix for this Blender or this system"
         } else {
             "nothing shows that the sandbox around Blender held, so nothing of this run is used. The sandbox \
              may keep something from Blender that it needs, or the file may have broken Blender. If the file \

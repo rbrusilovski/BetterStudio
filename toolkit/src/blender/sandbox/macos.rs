@@ -18,7 +18,7 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 const PROFILE: &str = include_str!("macos.sb");
 
-const TRY_AGAIN: &str = "Try again. If it stays like this, tell the person: BetterStudio may need a fix, \
+const TELL: &str = "Tell the person. If it stays like this, BetterStudio may need a fix, \
                          perhaps because macOS or Blender was updated";
 
 /// What holds Blender on macOS.
@@ -49,7 +49,7 @@ impl Holder for SandboxExec {
 fn not_started(why: String) -> NotStarted {
     NotStarted::Sandbox {
         why,
-        fix: TRY_AGAIN.into(),
+        fix: TELL.into(),
     }
 }
 

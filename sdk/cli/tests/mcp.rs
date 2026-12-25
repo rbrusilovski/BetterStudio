@@ -6,6 +6,7 @@
 mod support;
 
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -518,8 +519,14 @@ fn hold_start_lock(env: &Env) -> std::fs::File {
 /// instructions, and Copilot CLI none by default. What an agent must not get wrong comes first.
 #[test]
 fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
-    for read_only in [false, true] {
-        let text = betterstudio_cli::mcp::instructions(read_only);
+    let named = "Their skills. Call `skills` with skills.use {id} before any other tool.";
+    for (read_only, skills) in [
+        (false, None),
+        (true, None),
+        (false, Some(named)),
+        (true, Some(named)),
+    ] {
+        let text = betterstudio_cli::mcp::instructions(read_only, skills);
         let first: String = text.chars().take(512).collect();
         for rule in [
             "Read first",
@@ -536,7 +543,13 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
         // has to say when to look further.
         for (tool, when) in [
             ("`knowledge`", "anything about Roblox you aren't sure of"),
-            ("`skills`", "tested instructions before a job"),
+            (
+                "`skills`",
+                match skills {
+                    Some(_) => "before any other tool",
+                    None => "instructions before a job",
+                },
+            ),
             (
                 "`tools`",
                 "pictures of the place and to check rigs, .blend and .glb models",
@@ -571,18 +584,7 @@ fn mcp_session_start_costs_an_agent_little() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
-    let (instructions, tools) = runtime().block_on(async {
-        let mcp = env.mcp(project.path(), &[]).await;
-        let start = (mcp.server_info().instructions.unwrap(), mcp.tools().await);
-        mcp.close().await;
-        start
-    });
-    let count = betterstudio_skill_package::tokens::count;
-    let mut costs = vec![("instructions".to_string(), count(&instructions))];
-    for tool in &tools {
-        let sent = serde_json::to_string(tool).unwrap();
-        costs.push((tool.name.to_string(), count(&sent)));
-    }
+    let (_, costs) = start_of_a_session(&env, project.path(), &[]);
     let (skills, others): (Vec<_>, Vec<_>) = costs
         .into_iter()
         .partition(|(name, _)| name.starts_with("skills"));
@@ -590,6 +592,187 @@ fn mcp_session_start_costs_an_agent_little() {
         let all: usize = costs.iter().map(|(_, tokens)| tokens).sum();
         assert!(all <= limit, "{all} tokens: {costs:?}");
     }
+    daemon.stop();
+}
+
+/// The instructions, and what they and each tool cost an agent, by our own count.
+fn start_of_a_session(env: &Env, project: &Path, extra: &[&str]) -> (String, Vec<(String, usize)>) {
+    let (instructions, tools) = runtime().block_on(async {
+        let mcp = env.mcp(project, extra).await;
+        let start = (mcp.server_info().instructions.unwrap(), mcp.tools().await);
+        mcp.close().await;
+        start
+    });
+    let count = betterstudio_skill_package::tokens::count;
+    let tools = tools.iter().map(|tool| {
+        let sent = serde_json::to_string(tool).unwrap();
+        (tool.name.to_string(), count(&sent))
+    });
+    let costs = [("instructions".to_string(), count(&instructions))];
+    let costs = costs.into_iter().chain(tools).collect();
+    (instructions, costs)
+}
+
+/// The most that the whole start may cost, with as many skills as the instructions name (decision
+/// 0019 rule 11).
+const WHOLE_START_LIMIT: usize = 5000;
+
+/// Decision 0019 rule 11: an agent hears which skills there are before it picks a tool. What is said
+/// of which skill is tested where it is written (`src/mcp/skills.rs`).
+#[test]
+fn mcp_session_instructions_name_the_projects_skills() {
+    let mut env = Env::new();
+    let dir = skills_of_our_own(&mut env);
+    let small = dir.path().join("skills/small-fixture");
+    let toml = std::fs::read_to_string(small.join("skill.toml")).unwrap();
+    let ids = ["door-kit", "lamp-kit", "mesh-kit", "path-kit", "shop-kit"];
+    for id in ids {
+        let folder = dir.path().join("skills").join(id);
+        copy_folder(&small, &folder);
+        // About as long as such a line may be.
+        let when =
+            format!("A {id} is wanted, or one that is there must be checked or repaired first.");
+        let toml = (toml.replace("small-fixture", id))
+            .replace("\"candidate\"", "\"stable\"")
+            .replace("Only in BetterStudio's own tests.", &when);
+        std::fs::write(folder.join("skill.toml"), toml).unwrap();
+    }
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let folder = arg(project.path());
+    let (without, _) = start_of_a_session(&env, project.path(), &[]);
+    assert!(
+        without.contains("in `skills` for instructions"),
+        "{without}"
+    );
+    for id in ids {
+        let run = env.cli(&["skills", "install", id, "--project", &folder]);
+        assert_eq!(run.code, 0, "{run:?}");
+    }
+    let (with, costs) = start_of_a_session(&env, project.path(), &[]);
+    let (_, skills) = with.split_once("\n\n").unwrap();
+    assert!(
+        skills.starts_with("When a job fits a skill below, call `skills`"),
+        "{with}"
+    );
+    for id in ids {
+        assert!(
+            skills.contains(&format!("\n- `{id}`: \"A {id} is wanted, ")),
+            "{with}"
+        );
+    }
+    assert!(with.chars().count() <= CLAUDE_CODE_TEXT_LIMIT);
+    let (read_only, more_costs) = start_of_a_session(&env, project.path(), &["--read-only"]);
+    let list = with.split("\n\n").nth(1).unwrap();
+    assert_eq!(read_only.split("\n\n").nth(1), Some(list));
+    let unused = betterstudio_cli::mcp::skills::LIST_TOKENS
+        - betterstudio_skill_package::tokens::count(list);
+    for costs in [costs, more_costs] {
+        let all: usize = costs.iter().map(|(_, tokens)| tokens).sum();
+        // As if the list took all that it may.
+        assert!(
+            all + unused <= WHOLE_START_LIMIT,
+            "{all} + {unused}: {costs:?}"
+        );
+    }
+
+    runtime().block_on(async {
+        // A client that starts without `initialize`, as Claude Code 2.1.358 does, hears the same.
+        let agent = Agent {
+            skips_initialize: true,
+            ..Agent::claude_code()
+        };
+        let mcp = env.mcp_as(&agent, project.path(), &[]).await;
+        let instructions = mcp.server_info().instructions.clone();
+        assert_eq!(instructions.as_ref(), Some(&with));
+        mcp.close().await;
+    });
+
+    // What the line says to do gives the page.
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let call = json!({ "operation": "skills.use", "input": { "id": "mesh-kit" } });
+        let page = mcp.call("skills", call).await;
+        assert_eq!(page.is_error, Some(false), "{page:?}");
+        assert!(text(&page).contains("mesh-kit"), "{page:?}");
+        mcp.close().await;
+    });
+
+    // Skills that can't be read don't keep an agent from the rest.
+    std::fs::write(project.path().join("betterstudio.lock.json"), "<<<<<<<").unwrap();
+    assert_eq!(start_of_a_session(&env, project.path(), &[]).0, without);
+    daemon.stop();
+}
+
+/// Someone else's skill is named only where its person said yes, which is noted in their home folder.
+#[test]
+fn mcp_session_instructions_name_a_folder_skill_only_after_a_yes() {
+    use betterstudio_skill_store::{Approvals, Shelf, Store};
+
+    let mut env = Env::new();
+    let dir = skills_of_our_own(&mut env);
+    let theirs = dir.path().join("theirs");
+    copy_folder(&dir.path().join("skills/small-fixture"), &theirs);
+    let toml = std::fs::read_to_string(theirs.join("skill.toml")).unwrap();
+    let toml = (toml.replace("small-fixture", "theirs")).replace("Only in", "Zqx in");
+    std::fs::write(theirs.join("skill.toml"), toml).unwrap();
+    let project = connected_project();
+    let computer = betterstudio_core::ops::skills::computer(&betterstudio_core::daemon::registry());
+    let home = dir.path().join("home/.betterstudio");
+    let approvals = Ok(Approvals::in_folder(home.clone()));
+    let shelf = Shelf::with([]);
+    let package = betterstudio_skill_package::Package::read_folder(&theirs).unwrap();
+    let store = Store::new(project.path(), &shelf, approvals, &computer);
+    store.install_approved(package, false).unwrap();
+
+    let daemon = Foreground::start(&env);
+    let (yes, _) = start_of_a_session(&env, project.path(), &[]);
+    let line = "\n- `theirs`: \"Zqx in BetterStudio's own tests.\"\n";
+    assert!(yes.contains(line), "{yes}");
+    // As on another computer.
+    std::fs::remove_file(home.join("approved-skills.json")).unwrap();
+    let (no, _) = start_of_a_session(&env, project.path(), &[]);
+    assert!(!no.contains("Zqx") && !no.contains("theirs"), "{no}");
+    assert!(
+        no.contains("Skills of this project: 1, none usable here now."),
+        "{no}"
+    );
+    daemon.stop();
+}
+
+/// The files of a project can be somewhere that doesn't answer. The client gets its answer without
+/// the skills before it gives up. A pipe that nobody writes to stands for such a file.
+#[cfg(unix)]
+#[test]
+fn mcp_session_instructions_dont_wait_for_a_file_that_never_answers() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let file = project.path().join(".betterstudio/project.json");
+    let content = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    // The daemon reads this file too, so it is there again before anything else is asked.
+    let answers_again = || {
+        let pipe = file.with_extension("pipe");
+        std::fs::rename(&file, &pipe).unwrap();
+        std::fs::write(&file, &content).unwrap();
+        // Lets go of whoever waits for the pipe.
+        let mut options = std::fs::OpenOptions::new();
+        drop(options.read(true).write(true).open(&pipe).unwrap());
+    };
+    runtime().block_on(async {
+        let begun = Instant::now();
+        // Gives up after `TIMEOUT`, sooner than most clients do.
+        let mcp = env.mcp(project.path(), &[]).await;
+        let took = begun.elapsed();
+        answers_again();
+        let text = mcp.server_info().instructions.unwrap();
+        assert!(text.contains("in `skills` for instructions"), "{text}");
+        assert!(took >= Duration::from_secs(1), "it didn't wait: {took:?}");
+        mcp.close().await;
+    });
     daemon.stop();
 }
 

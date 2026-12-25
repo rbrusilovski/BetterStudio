@@ -51,7 +51,7 @@ Apple [says](https://developer.apple.com/forums/thread/777509) that a custom san
 
 This list isn't complete either. For example, nothing in the trial looked for other programs' windows.
 
-**Corrected after Rik's answer.** He was told "not its serial number". That wasn't so: the review of pull request 3 doubted it, and GitHub's Mac showed that the first profile gave it away in a second place, and the hardware ID through a call of its own. Both are closed now, and the test tries them. The network card's address stays open.
+**Corrected after Rik's answer.** He was told "not its serial number". That wasn't so: the review of pull request 3 doubted it, and GitHub's Mac showed that the first profile gave it away in a second place, and the hardware ID through a call of its own. Both are closed now, and the test tries them. Two things that he wasn't told stay open: the network card's address, which tells this Mac from others, and **the account's name**, which is often the person's own. BetterStudio gives Blender that name itself, with the path of the home folder.
 
 - **Yes, Rik's answer:** rule 3 stands. The risk is an update that changes it. If the sandbox then doesn't start, or the check in rule 6 gets through, Blender is refused. A smaller hole could go unnoticed until the whole test runs again.
 - **No** would have meant no sandbox on macOS: we know of nothing else that works without an install. Apple's supported way is for an app's own maker, who signs it.

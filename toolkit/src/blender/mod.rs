@@ -183,8 +183,8 @@ pub fn parse_version(said: &[u8]) -> Option<Version> {
 
 /// One run of a script in Blender: a private folder that holds the script, what it is asked, the
 /// files it is to read and what it found. The folder goes when this is dropped, with anything Blender left in it.
-/// It stays if a Blender that a file has taken over, and that was in no sandbox, made it one that can't be
-/// deleted.
+/// It stays if a Blender that a file has taken over made it one that can't be deleted. In macOS's sandbox it
+/// can't do that; on Windows it can.
 #[derive(Debug)]
 pub struct Script {
     folder: TempDir,
@@ -279,7 +279,7 @@ impl Script {
         };
         let planted = Planted::new(folder).map_err(|err| NotStarted::Sandbox {
             why: format!("the check that it holds couldn't be prepared: {err}"),
-            fix: "Try again; if it stays like this, tell the person".into(),
+            fix: "Tell the person. If it stays like this, BetterStudio may need a fix for this computer".into(),
         })?;
         let command = self.starts(program, &[sandbox::CHECK_SCRIPT, SCRIPT]);
         let finished = holder.run(command, folder, limits, stop)?;

@@ -500,7 +500,7 @@ fn the_list_in_agents_md_is_written_once_and_kept_up_to_date() {
     assert_eq!(text(), ours);
     let run = world.cli(&["skills", "index", "--write"]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.stdout.contains("up to about 2,000 tokens"), "{run:?}");
+    assert!(run.stdout.contains("up to about 2,400 tokens"), "{run:?}");
     let listed = text();
     assert!(listed.starts_with(ours) && listed.contains(line));
     let run = world.cli(&["skills", "index", "--write", "--json"]);

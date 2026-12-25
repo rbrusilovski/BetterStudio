@@ -20,10 +20,8 @@
 //!
 //! In a sandbox (`check.json` is there) it does first what `check.py` does in Blender. `STAND_IN_SANDBOX` says
 //! how the stand-in for a sandbox treats it: `holds` refuses everything, `dies` ends it before it can check
-//! and `dies talking` does so after it has printed a line, as a real Blender does with a warning, `hangs` never lets it, and `does nothing` leaves it be.
-//!
-//! In a system's own sandbox there is no such word. It then tries what the check tries, and what it would
-//! leave beside itself goes to `noted/` in its folder, because it can't write anywhere else.
+//! and `dies talking` does so after it has printed a line, as a real Blender does with a warning, `hangs`
+//! never lets it, and `does nothing` leaves it be.
 //!
 //! In a system's own sandbox there is no such word. It then tries what the check tries, and what it would
 //! leave beside itself goes to `noted/` in its folder, because it can't write anywhere else.
