@@ -649,6 +649,68 @@ fn two_searches_are_compared_side_by_side() {
     );
 }
 
+/// The repeat asks both sides a question before it goes on to the next one.
+#[test]
+fn the_repeat_of_two_searches_is_mixed_in_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = dir.path().join("set.json");
+    std::fs::write(&set, full_set(false)).unwrap();
+    let out = dir.path().join("out");
+    let folder = RunFolder::start(&out, &set, None, settings(), 1, two()).unwrap();
+    let model = StandIn {
+        wrong_with: [1, 2, 3].into(),
+        ..StandIn::default()
+    };
+    folder.ask(&model, LIMITS).unwrap();
+    folder.mark_all(&model, LIMITS).unwrap();
+    model.asked.lock().unwrap().clear();
+    let one_by_one = Limits { jobs: 1, ..LIMITS };
+    folder.ask_repeat(&model, one_by_one).unwrap();
+    let asked = model.asked.lock().unwrap();
+    let asked: Vec<_> = asked.iter().map(|(r, _)| r.prompt.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["ask 1?", "ask 1?", "ask 2?", "ask 2?", "ask 3?", "ask 3?"]
+    );
+}
+
+/// A side's failed calls show also when the question they asked has no answer yet.
+#[test]
+fn failed_calls_show_for_unfinished_questions() {
+    struct Fails(StandIn);
+    impl Model for Fails {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(
+            &self,
+            settings: &Settings,
+            request: &Request,
+            lookup: Option<&Lookup>,
+        ) -> Result<Reply, Failed> {
+            if request.prompt == "ask 7?" && lookup.is_some() {
+                return Err(Failed {
+                    message: "no".to_owned(),
+                    cost_usd: None,
+                });
+            }
+            self.0.call(settings, request, lookup)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    folder.ask(&Fails(StandIn::default()), LIMITS).unwrap();
+    let report = score::report(&folder).unwrap();
+    let shown: Vec<_> = report
+        .runs
+        .iter()
+        .map(|r| (r.failed_calls, r.unknown_costs))
+        .collect();
+    assert_eq!(shown, [(1, 1), (0, 0)]);
+    assert!(report.runs[0].unfinished.contains(&"q007".to_owned()));
+}
+
 /// A call that asked and never said what it cost shows on its own side, also when it was stopped.
 /// The marker's calls never do.
 #[test]
@@ -757,6 +819,9 @@ fn two_searches_that_cant_be_compared_are_refused() {
     };
     assert!(same(&address("one"), &address("ONE")));
     assert!(!same(&address("one"), &address("two")));
+    // The same program and copy behind two addresses is still one search.
+    let address_only = other(&|l| l.config = with_daemon("look", &address("two")).config);
+    assert!(address_only.unwrap().contains("differ only in"));
     #[cfg(unix)]
     {
         assert!(same("/nowhere/one", "/nowhere//./one"));

@@ -114,6 +114,13 @@ impl Sides {
                     .to_owned(),
             );
         }
+        if first.apart_from_daemon().0 == second.apart_from_daemon().0 {
+            return Err(
+                "the two configurations differ only in their BETTERSTUDIO_DAEMON_ADDR, so both \
+                 sides would get the same search; each needs its own build or copy of the sources"
+                    .to_owned(),
+            );
+        }
         Ok(Self::Two(first, second))
     }
 

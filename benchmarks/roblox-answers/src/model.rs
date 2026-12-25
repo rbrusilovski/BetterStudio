@@ -110,6 +110,9 @@ pub struct Request {
     pub schema: Value,
 }
 
+/// The variable that holds the address of the BetterStudio daemon to ask.
+const DAEMON_ADDR: &str = "BETTERSTUDIO_DAEMON_ADDR";
+
 /// The lookup, as Claude Code reaches it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -158,19 +161,15 @@ impl Lookup {
     /// `betterstudio mcp` uses any daemon that already answers, whichever build started it. So a
     /// lookup that is compared with another needs an address in its own configuration.
     pub(crate) fn daemon(&self) -> Result<PathBuf, String> {
-        const NAME: &str = "BETTERSTUDIO_DAEMON_ADDR";
-        let config = self.config_json();
-        let servers = config["mcpServers"].as_object();
-        let server = servers.and_then(|s| s.values().next());
-        let address = server.and_then(|s| s["env"][NAME].as_str());
-        let address = address.unwrap_or_default();
+        let (_, address) = self.apart_from_daemon();
+        let address = address.as_str().unwrap_or_default();
         let path = Path::new(address);
         // Claude Code fills in `$` itself, so what such an address comes to can't be known here.
         let plain = !address.contains('$') && !path.components().any(|c| c == Component::ParentDir);
         if !path.is_absolute() || !plain {
             return Err(format!(
                 "{}: two searches need a daemon each, or both sides could get the same search. In \
-                 the `env` of each configuration, set {NAME} to a full path of its own, without \
+                 the `env` of each configuration, set {DAEMON_ADDR} to a full path of its own, without \
                  `..` or `$`",
                 self.name
             ));
@@ -187,6 +186,16 @@ impl Lookup {
     /// The configuration as JSON, so that spaces and the order of keys don't count.
     pub(crate) fn config_json(&self) -> Value {
         serde_json::from_str(&self.config).unwrap_or_default()
+    }
+
+    /// The configuration without its daemon's address, and that address.
+    pub(crate) fn apart_from_daemon(&self) -> (Value, Value) {
+        let mut config = self.config_json();
+        let servers = config["mcpServers"].as_object_mut();
+        let address = servers
+            .and_then(|servers| servers.values_mut().next())
+            .and_then(|server| server.get_mut("env")?.as_object_mut()?.remove(DAEMON_ADDR));
+        (config, address.unwrap_or_default())
     }
 
     fn server_start(&self) -> &str {
