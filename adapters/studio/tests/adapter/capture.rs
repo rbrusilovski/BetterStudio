@@ -241,6 +241,12 @@ async fn in_a_playtest_a_missing_mark_never_vouches_for_a_menu() {
         ("menu,capture=fall_lost", Some("menu_covers_view")),
         ("real,capture=cover_unknown", Some("menu_covers_view")),
         (
+            "real,capture=cover_unknown,capture=thin_view",
+            Some("menu_covers_view"),
+        ),
+        ("menu,capture=no_mark", Some("menu_covers_view")),
+        ("hidden,capture=no_mark", Some("blank_picture")),
+        (
             "real,capture=rise_lost,capture=menu_opens",
             Some("menu_covers_view"),
         ),
@@ -263,9 +269,32 @@ async fn in_a_playtest_a_missing_mark_never_vouches_for_a_menu() {
             let said = &err.details.as_ref().unwrap()["playtest"];
             assert_eq!(said["mark_counted"], shot.counted, "{scenario}");
             assert_eq!(said["interface_covers"], serde_json::json!(shot.covered));
-            // What to look at, wherever the lost count is why.
-            let hint = err.message.contains("Roblox's own buttons");
-            assert_eq!(hint, !shot.counted, "{scenario}: {}", err.message);
+            // What to do, each only where it can help.
+            let menu = why == Some("menu_covers_view");
+            let windows = menu && !MARK_SETTLES;
+            let no_mark = !windows && shot.mark.is_err();
+            let not_counted = !windows && shot.mark.is_ok() && !shot.counted;
+            for (advice, expected) in [
+                ("close it and try again", menu),
+                (
+                    "closing a menu may not help",
+                    menu && shot.covered.is_none(),
+                ),
+                ("On Windows nothing else helps yet", windows),
+                ("press Cmd+Shift+G", not_counted),
+                ("don't press it", not_counted),
+                ("mark can't settle it", no_mark),
+                (
+                    "ask the person to look in Studio",
+                    windows || no_mark || not_counted,
+                ),
+            ] {
+                let said = err.message.contains(advice);
+                assert_eq!(said, expected, "{scenario}: {advice}: {}", err.message);
+            }
+            if no_mark && let Err(why) = shot.mark {
+                assert!(err.message.contains(why), "{scenario}: {}", err.message);
+            }
         }
         if let Ok(seen) = found {
             assert!(seen.by_mark.is_err());

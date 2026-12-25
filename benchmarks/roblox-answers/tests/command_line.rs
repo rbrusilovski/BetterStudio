@@ -78,12 +78,15 @@ fn a_practice_run_from_start_to_end() {
     ];
     let asked = place.run(&ask);
     assert!(asked.status.success(), "{}", text(&asked));
-    assert!(text(&asked).contains("28 of 28 answers"));
+    assert!(text(&asked).contains("30 of 30 answers"));
     let marked = place.run(&["mark", &out, "--max-usd", "9"]);
     assert!(marked.status.success(), "{}", text(&marked));
     let report = place.run(&["report", &out]);
     let report = text(&report);
-    assert!(report.contains("Used the lookup in 14 of 14"), "{report}");
+    assert!(
+        report.contains("Used the lookup                        15/15        0/15"),
+        "{report}"
+    );
     assert!(
         report.contains("NOT JUDGED: this is a practice set"),
         "{report}"
@@ -106,6 +109,84 @@ fn a_practice_run_from_start_to_end() {
     ] {
         assert!(given.lines().any(|l| l == held), "{held}");
     }
+}
+
+/// Two searches, then the repeat, all in one folder.
+#[test]
+fn two_searches_from_start_to_end() {
+    let place = Place::new("");
+    let (set, pages) = (practice("questions.json"), practice("pages.txt"));
+    let (out, first) = (place.path("run"), place.path("lookup.json"));
+    let second = place.path("meaning.json");
+    let config = |command: &str| {
+        let env = serde_json::json!({"BETTERSTUDIO_DAEMON_ADDR": place.path(command)});
+        let server = serde_json::json!({"command": command, "env": env});
+        serde_json::json!({"mcpServers": {"look": server}}).to_string()
+    };
+    std::fs::write(&second, config("other")).unwrap();
+    let ask = |more: &[&str]| {
+        let ask = [
+            "ask",
+            &set,
+            "--out",
+            &out,
+            "--pages",
+            &pages,
+            "--max-usd",
+            "20",
+        ];
+        let lookup = ["--lookup", &first, "--lookup-tool", "mcp__look__knowledge"];
+        place.run(&[&ask[..], &lookup, more].concat())
+    };
+    let refused = ask(&["--second-lookup", &second, "--lookup-only"]);
+    assert_eq!(refused.status.code(), Some(2));
+    let refused = text(&ask(&["--second-lookup", &first]));
+    assert!(refused.contains("nothing to compare"), "{refused}");
+
+    let two = ["--second-lookup", second.as_str()];
+    // The first has no daemon of its own yet. Nothing was made or asked.
+    let refused = text(&ask(&two));
+    assert!(
+        refused.contains("lookup: two searches need a daemon each"),
+        "{refused}"
+    );
+    assert!(!Path::new(&out).exists() && !Path::new(&place.path("calls")).exists());
+    std::fs::write(&first, config("look")).unwrap();
+    let asked = text(&ask(&two));
+    assert!(asked.contains("60 of 60 answers"), "{asked}");
+    let repeat = ["repeat", &out, "--max-usd", "20"];
+    let early = place.run(&repeat);
+    assert!(!early.status.success() && text(&early).contains("full runs come first"));
+    let marked = place.run(&["mark", &out, "--max-usd", "20"]);
+    assert!(marked.status.success(), "{}", text(&marked));
+    let repeated = place.run(&repeat);
+    assert!(repeated.status.success(), "{}", text(&repeated));
+    assert!(text(&repeated).contains("repeated answers are there"));
+    let report = text(&place.run(&["report", &out]));
+    for says in [
+        "first: lookup, ",
+        "second: meaning, ",
+        "never changes the score",
+    ] {
+        assert!(report.contains(says), "{says}: {report}");
+    }
+    assert!(!report.contains("Not asked or marked yet"), "{report}");
+
+    // The folder keeps to what it began with, and one side can be asked alone in another.
+    assert!(text(&ask(&[])).contains("new folder"));
+    let out = place.path("alone");
+    let alone = [
+        "ask",
+        &set,
+        "--out",
+        &out,
+        "--max-usd",
+        "20",
+        "--lookup-only",
+    ];
+    let lookup = ["--lookup", &first, "--lookup-tool", "mcp__look__knowledge"];
+    let alone = text(&place.run(&[&alone[..], &lookup].concat()));
+    assert!(alone.contains("30 of 30 answers"), "{alone}");
 }
 
 #[test]
@@ -333,12 +414,12 @@ fn a_call_that_ends_early_counts_its_whole_limit() {
 fn the_marker_trial_shows_its_cost_and_disagreements() {
     let place = Place::new("");
     let (set, known) = (practice("questions.json"), practice("known-answers.json"));
-    let tried = place.run(&["try-marker", &set, &known, "--max-usd", "3"]);
+    let tried = place.run(&["try-marker", &set, &known, "--max-usd", "4"]);
     // The stand-in marker says yes to nearly everything, so it can't be right about all of them.
     assert!(!tried.status.success());
     let tried = text(&tried);
     assert!(
-        tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.20"),
+        tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.28"),
         "{tried}"
     );
 }
@@ -391,7 +472,7 @@ fn a_run_shows_its_progress_and_what_stopping_costs() {
     let asked = text(&place.run(&ask));
     assert!(asked.contains("counts as the most it can cost"), "{asked}");
     assert!(
-        asked.contains("14 of 42 done, $0.14 counted") && asked.contains("42 of 42 done, $0.42"),
+        asked.contains("15 of 30 done, $0.15 counted") && asked.contains("30 of 30 done, $0.30"),
         "{asked}"
     );
     // Never a limit that would be refused.

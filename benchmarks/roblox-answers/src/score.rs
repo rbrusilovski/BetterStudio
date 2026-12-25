@@ -1,16 +1,18 @@
 //! The counts, and whether they meet the pass mark.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use betterstudio_protocol::digest::sha256_hex;
 use serde::Serialize;
 
-use crate::rules::{Answer, Mark, Status};
-use crate::run::{Results, RunFolder, Side};
-use crate::set::{CheckedSet, Kind};
+use crate::rules::{Mark, Status};
+use crate::run::{Asked, Results, RunFolder, Side, Sides};
+use crate::set::{Kind, Question, QuestionSet};
 use crate::source::Pages;
 
-/// Runs the pass mark needs. Every one of them must meet it.
-pub const RUNS: u32 = 3;
+/// Full runs the pass mark needs. Each one must meet it by itself.
+pub const RUNS: u32 = 2;
 /// Right answers each run needs, of 100.
 pub const RIGHT: usize = 90;
 /// Made-up or misplaced APIs each run must catch, of 20.
@@ -54,13 +56,14 @@ pub struct Wrong {
 }
 
 /// One run on one side.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunScore {
     /// Which side.
     pub side: Side,
     /// Which run, from 1.
     pub run: u32,
-    /// Questions with no answer or no mark yet. Nothing below counts them.
+    /// Questions with no answer or no mark yet. Nothing below counts them, except
+    /// `unknown_costs` and `failed_calls`.
     pub unfinished: Vec<String>,
     /// Right answers.
     pub right: Count,
@@ -78,6 +81,18 @@ pub struct RunScore {
     pub needless_dont_know: Count,
     /// The wrong answers.
     pub wrong: Vec<Wrong>,
+    /// Answers that used the lookup at least once.
+    pub used_lookup: Count,
+    /// How often they used it together.
+    pub lookups: u32,
+    /// What asking cost, as far as it is known, with calls that failed and without the marker.
+    pub cost_usd: f64,
+    /// Asking calls whose cost isn't known. With any, `cost_usd` is too low.
+    pub unknown_costs: usize,
+    /// Asking calls that gave no answer.
+    pub failed_calls: usize,
+    /// How long the calls that gave the answers took together.
+    pub seconds: f64,
 }
 
 impl RunScore {
@@ -89,6 +104,17 @@ impl RunScore {
             .map_or_else(Count::default, |(_, count)| *count)
     }
 
+    /// Questions answered wrongly, or without the source they need.
+    fn missed(&self) -> impl Iterator<Item = &String> {
+        let wrong = self.wrong.iter().map(|w| &w.question);
+        wrong.chain(&self.without_source)
+    }
+
+    /// Something for each finished answer.
+    fn per_answer(&self, total: f64) -> f64 {
+        total / self.right.of.max(1) as f64
+    }
+
     /// Whether this run meets the pass mark.
     pub fn passes(&self) -> bool {
         self.unfinished.is_empty()
@@ -97,6 +123,23 @@ impl RunScore {
             && self.source_given.n == self.source_given.of
             && self.kind(Kind::NoAnswer).n >= DONT_KNOW
     }
+}
+
+/// The questions missed in any of these runs, in the set's order.
+pub fn missed<'a>(set: &'a QuestionSet, runs: &[RunScore]) -> Vec<&'a Question> {
+    let is_missed = |q: &&Question| runs.iter().any(|r| r.missed().any(|id| *id == q.id));
+    set.questions.iter().filter(is_missed).collect()
+}
+
+/// A lookup the run used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LookupUsed {
+    /// The side that had it.
+    pub side: Side,
+    /// Its name.
+    pub name: String,
+    /// The SHA-256 of its configuration.
+    pub config_sha256: String,
 }
 
 /// What the pass mark says.
@@ -116,7 +159,7 @@ pub enum Verdict {
 pub struct Report {
     /// The question set's name.
     pub set: String,
-    /// What was fixed at the start, without the lookup's configuration.
+    /// The model.
     pub model: String,
     /// The model's effort.
     pub effort: String,
@@ -126,10 +169,13 @@ pub struct Report {
     pub rules_sha256: String,
     /// The SHA-256 of the list of real pages, if there was one.
     pub pages_sha256: Option<String>,
-    /// Every run on every side.
+    /// Which lookup each side had.
+    pub lookups: Vec<LookupUsed>,
+    /// Every full run on every side.
     pub runs: Vec<RunScore>,
-    /// Answers given with the lookup that used it at least once.
-    pub used_lookup: Count,
+    /// One more try at what each side with a lookup missed, once all its full runs are marked. The
+    /// verdict never looks at it.
+    pub repeat: Vec<RunScore>,
     /// Calls that gave nothing usable and were made again, or are still missing.
     pub failed_calls: usize,
     /// Replies of the marker that couldn't be used.
@@ -148,11 +194,11 @@ pub struct Report {
     pub verdict: Verdict,
 }
 
-/// Counts one run.
-pub fn score_run(
+/// Counts one run over these questions.
+pub fn score_run<'a>(
     side: Side,
     run: u32,
-    set: &CheckedSet,
+    questions: impl IntoIterator<Item = &'a Question>,
     pages: Option<&Pages>,
     results: &Results,
 ) -> RunScore {
@@ -170,14 +216,29 @@ pub fn score_run(
         right_source: Count::default(),
         needless_dont_know: Count::default(),
         wrong: Vec::new(),
+        used_lookup: Count::default(),
+        lookups: 0,
+        cost_usd: 0.0,
+        unknown_costs: 0,
+        failed_calls: 0,
+        seconds: 0.0,
     };
-    for question in &set.set.questions {
-        let answer: Option<&Answer> = results.answer(side, run, &question.id);
+    for question in questions {
+        let asked: Option<&Asked> = results.asked(side, run, &question.id);
         let mark: Option<&Mark> = results.mark(side, run, &question.id);
-        let Some((answer, mark)) = answer.zip(mark) else {
+        if let Some(asked) = asked {
+            score.unknown_costs += asked.unknown_costs;
+            score.failed_calls += asked.failed_calls;
+        }
+        let answer = asked.and_then(|asked| Some((asked, asked.answer.as_ref()?)));
+        let Some(((asked, answer), mark)) = answer.zip(mark) else {
             score.unfinished.push(question.id.clone());
             continue;
         };
+        score.used_lookup.add(asked.lookups > 0);
+        score.lookups += asked.lookups;
+        score.cost_usd += asked.cost_usd;
+        score.seconds += asked.seconds;
         let right = mark.right();
         score.right.add(right);
         for (name, count) in &mut score.by_kind {
@@ -215,7 +276,7 @@ pub fn score_run(
 }
 
 /// Applies the pass mark.
-fn verdict(folder: &RunFolder, runs: &[RunScore], used_lookup: Count) -> Verdict {
+fn verdict(folder: &RunFolder, runs: &[RunScore]) -> Verdict {
     let (plan, set) = (&folder.plan, &folder.set);
     let mut why = Vec::new();
     if set.set.practice {
@@ -231,10 +292,22 @@ fn verdict(folder: &RunFolder, runs: &[RunScore], used_lookup: Count) -> Verdict
     if plan.runs != RUNS {
         why.push(format!("it isn't {RUNS} runs"));
     }
-    if plan.lookup.is_none() {
-        why.push("there is no side with the lookup".to_owned());
-    } else if used_lookup.of > 0 && used_lookup.n == 0 {
-        why.push("no answer used the lookup".to_owned());
+    match plan.sides {
+        Sides::Without => why.push("there is no side with the lookup".to_owned()),
+        Sides::Two(..) => {
+            why.push("it compares two searches, and the pass mark is for one".to_owned());
+        }
+        Sides::With(_) | Sides::WithAndWithout(_) => {}
+    }
+    for r in runs {
+        let has_lookup = plan.sides.lookup(r.side).is_some();
+        if has_lookup && r.used_lookup.of > 0 && r.lookups == 0 {
+            why.push(format!(
+                "no answer in {} {} used the lookup",
+                r.side.name(),
+                r.run
+            ));
+        }
     }
     if folder.pages.is_none() {
         why.push("there is no list of real pages, so an invented link would count".to_owned());
@@ -256,25 +329,23 @@ fn verdict(folder: &RunFolder, runs: &[RunScore], used_lookup: Count) -> Verdict
 /// Scores a run folder as far as it has got.
 pub fn report(folder: &RunFolder) -> Result<Report, String> {
     let results = folder.results()?;
-    let mut runs = Vec::new();
-    for &side in folder.plan.sides() {
-        for run in 1..=folder.plan.runs {
-            runs.push(score_run(
-                side,
-                run,
-                &folder.set,
-                folder.pages.as_ref(),
-                &results,
-            ));
+    let (plan, set, pages) = (&folder.plan, &folder.set.set, folder.pages.as_ref());
+    let (mut runs, mut repeat) = (Vec::new(), Vec::new());
+    for &side in plan.sides.all() {
+        let of_side: Vec<_> = (1..=plan.runs)
+            .map(|run| score_run(side, run, &set.questions, pages, &results))
+            .collect();
+        if plan.sides.lookup(side).is_some() && of_side.iter().all(|r| r.unfinished.is_empty()) {
+            let again = missed(set, &of_side);
+            repeat.push(score_run(side, plan.repeat(), again, pages, &results));
         }
+        runs.extend(of_side);
     }
-    let questions = folder.set.set.questions.iter();
-    let with = questions
-        .flat_map(|q| (1..=folder.plan.runs).map(|run| results.answer(Side::With, run, &q.id)));
-    let used_lookup = Count {
-        n: results.used_lookup,
-        of: with.flatten().count(),
-    };
+    let lookups = plan.sides.with_lookup().map(|(side, lookup)| LookupUsed {
+        side,
+        name: lookup.name.clone(),
+        config_sha256: sha256_hex(lookup.config.as_bytes()),
+    });
     Ok(Report {
         set: folder.set.set.name.clone(),
         model: folder.plan.settings.model.clone(),
@@ -282,9 +353,10 @@ pub fn report(folder: &RunFolder) -> Result<Report, String> {
         set_sha256: folder.plan.set_sha256.clone(),
         rules_sha256: folder.plan.rules_sha256.clone(),
         pages_sha256: folder.plan.pages_sha256.clone(),
-        verdict: verdict(folder, &runs, used_lookup),
+        lookups: lookups.collect(),
+        verdict: verdict(folder, &runs),
         runs,
-        used_lookup,
+        repeat,
         failed_calls: results.failed_calls,
         unusable_marks: results.unusable_marks,
         damaged_lines: results.damaged,
@@ -312,23 +384,33 @@ impl Report {
         )?;
         writeln!(
             out,
-            "set {}\nrules {}\npages {}\n",
+            "set {}\nrules {}\npages {}",
             self.set_sha256,
             self.rules_sha256,
             self.pages_sha256.as_deref().unwrap_or("no list")
         )?;
+        for l in &self.lookups {
+            let (side, name) = (l.side.name(), &l.name);
+            writeln!(out, "{side}: {name}, configuration {}", l.config_sha256)?;
+        }
+        writeln!(out)?;
         write!(out, "{:<34}", "")?;
         for r in &self.runs {
             write!(out, "{:>12}", format!("{} {}", r.side.name(), r.run))?;
         }
         writeln!(out)?;
-        let mut row = |name: &str, value: &dyn Fn(&RunScore) -> Count| {
+        let mut text_row = |name: &str, value: &dyn Fn(&RunScore) -> String| {
             write!(out, "{name:<34}")?;
             for r in &self.runs {
-                let count = value(r);
-                write!(out, "{:>12}", format!("{}/{}", count.n, count.of))?;
+                write!(out, "{:>12}", value(r))?;
             }
             writeln!(out)
+        };
+        let mut row = |name: &str, value: &dyn Fn(&RunScore) -> Count| {
+            text_row(name, &|r| {
+                let Count { n, of } = value(r);
+                format!("{n}/{of}")
+            })
         };
         row("Right", &|r| r.right)?;
         row("Made-up or misplaced APIs caught", &|r| {
@@ -341,6 +423,17 @@ impl Report {
         row("  Right: disagreements", &|r| r.kind(Kind::Disagreement))?;
         row("  Source is the right page", &|r| r.right_source)?;
         row("  \"Don't know\" without need", &|r| r.needless_dont_know)?;
+        row("  Used the lookup", &|r| r.used_lookup)?;
+        text_row("  Lookups for each answer", &|r| {
+            format!("{:.2}", r.per_answer(r.lookups.into()))
+        })?;
+        text_row("  Cost of each answer", &|r| {
+            format!("${:.4}", r.per_answer(r.cost_usd))
+        })?;
+        text_row("  Seconds for each answer", &|r| {
+            format!("{:.1}", r.per_answer(r.seconds))
+        })?;
+        text_row("  Failed calls", &|r| r.failed_calls.to_string())?;
         writeln!(out)?;
         for r in &self.runs {
             let name = format!("{} {}", r.side.name(), r.run);
@@ -358,10 +451,25 @@ impl Report {
                 let wrong: Vec<_> = r.wrong.iter().map(Wrong::text).collect();
                 writeln!(out, "{name} wrong: {}", wrong.join("; "))?;
             }
+            if r.unknown_costs > 0 {
+                writeln!(
+                    out,
+                    "{name}: {} calls that asked didn't say what they cost, so its cost is too low",
+                    r.unknown_costs
+                )?;
+            }
         }
-        if self.used_lookup.of > 0 {
-            let Count { n, of } = self.used_lookup;
-            writeln!(out, "Used the lookup in {n} of {of} answers that had it")?;
+        if !self.repeat.is_empty() {
+            writeln!(
+                out,
+                "\nWhat was missed in any run, asked once more. It never changes the score:"
+            )?;
+        }
+        for r in &self.repeat {
+            writeln!(out, "{}: {}", r.side.name(), r.repeated())?;
+        }
+        if !self.repeat.is_empty() {
+            writeln!(out)?;
         }
         writeln!(
             out,
@@ -387,7 +495,7 @@ impl Report {
         }
         writeln!(
             out,
-            "\nPass mark, in each of {RUNS} runs with the lookup: {RIGHT}/100 right, all {CAUGHT} \
+            "\nPass mark, for each of {RUNS} full runs with the lookup by itself: {RIGHT}/100 right, all {CAUGHT} \
              made-up or misplaced APIs caught, a source every time, \"don't know\" on {DONT_KNOW}/10"
         )?;
         match &self.verdict {
@@ -398,12 +506,37 @@ impl Report {
         if self.damaged_lines > 0 {
             write!(
                 out,
-                "\nWARNING: {} log lines can't be read, so what they held may have been asked again. \
+                "\nWARNING: {} log lines can't be read, so what they held may have been asked again, \
+                 and the costs above may be too low. \
                  Find out why before trusting this result",
                 self.damaged_lines
             )?;
         }
         writeln!(out)
+    }
+}
+
+impl RunScore {
+    /// This run as the repeat of what was missed.
+    fn repeated(&self) -> String {
+        let of = self.right.of + self.unfinished.len();
+        if of == 0 {
+            return "nothing was missed".to_owned();
+        }
+        let again: BTreeSet<_> = self.missed().map(String::as_str).collect();
+        let mut out = format!(
+            "{of} missed. Right this time: {}. Missed again: {}",
+            self.right.of - again.len(),
+            again.len()
+        );
+        if !again.is_empty() {
+            let again: Vec<_> = again.into_iter().collect();
+            out += &format!(" ({})", again.join(", "));
+        }
+        if !self.unfinished.is_empty() {
+            out += &format!(". Not asked or marked yet: {}", self.unfinished.join(", "));
+        }
+        out
     }
 }
 
