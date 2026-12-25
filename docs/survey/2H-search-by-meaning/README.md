@@ -35,23 +35,32 @@ About 100 settings of the joining and its limit were compared on these same ques
 
 ## The candidate
 
-The rules, the candidate and their hashes were fixed before any scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `d392def35123dc93931092d6403e66c3b16db7e1` in this pull request, and it isn't in `main`. With its honest limit on, on the same known questions:
+The rules, the candidate and their hashes were fixed before any scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `795f0b14662706883da02ddd6b7f97ee2f5ee755` in this pull request, and it isn't in `main`. With its honest limit on, on the same known questions:
 
 | | Right, word search | Right, candidate | Gained | Lost | Right, without a model |
 |---|---|---|---|---|---|
-| As typed, 60 | 7 | 17 | 10 | 0 | 22 |
+| As typed, 60 | 7 | 16 | 9 | 0 | 22 |
 | As searched, 60 | 52 | 58 | 6 | 0 | 56 |
 | Practice, 65 | 55 | 57 | 3 | 1 | 55 |
 
 | Questions without an answer | `found`, word search and candidate | `nothing_found`, word search | `nothing_found`, candidate | `nothing_found`, without a model |
 |---|---|---|---|---|
-| As typed, 25 | 7 and 7 | 13 | 11 | 0 |
-| As searched, 25 | 6 and 6 | 7 | 4 | 1 |
-| Practice, 30 | 5 and 5 | 14 | 13 | 1 |
+| As typed, 25 | 7 and 7 | 13 | 12 | 0 |
+| As searched, 25 | 6 and 6 | 7 | 6 | 1 |
+| Practice, 30 | 5 and 5 | 14 | 14 | 1 |
 
 "Without a model" is the control in the rules. It has no limit, so it shows something for nearly every question. It is run on the hidden questions too and decides nothing. If it alone meets check 5's numbers, this page will say so, as a cheaper option for a later decision.
 
-**The gate also limits lost `nothing_found` to 2 of its 40 questions in each wording.** That rule came after the candidate was made and before any scoring. Here the candidate already loses 3 of only 25 as searched, so at this setting it would more likely than not fail on that alone.
+**The gate also limits lost `nothing_found` to 2 of its 40 questions in each wording.** That rule came after the candidate was made and before any scoring.
+
+**One number was moved once, before anything was scored:** the least likeness, from 0.50 to 0.54, on 2026-12-25, on the coordinator's word. The limit on lost `nothing_found` came after the candidate was set, and at 0.50 the candidate would probably have broken it. The new number was chosen on known questions only:
+
+| Least likeness | As typed: gained of 60, `nothing_found` of 25 | As searched: gained of 60, `nothing_found` of 25 |
+|---|---|---|
+| 0.50, before | 10, 13 to 11 | 6, 7 to 4 |
+| **0.54, now** | 9, 13 to 12 | 6, 7 to 6 |
+
+None of the 60 is lost at either number.
 
 ## Checks
 
@@ -59,7 +68,7 @@ The rules, the candidate and their hashes were fixed before any scoring: [first-
 |---|---|
 | 4. Rules fixed first | **PASS** for the rules, the candidate and the model. The hidden questions' hash is **NOT RUN**: whoever scores adds it before the run |
 | 5. First gate | **NOT RUN.** A separate thread scores it on hidden questions that the builder never sees |
-| 6. Exact names first | **PASS** on the trial: 12,034 names (10,016 real, 2,000 made up from them, 18 questions with a made-up or misplaced name). The first passage is the same for all. `names` and lookups aren't touched. Further down, 9,703 answers do differ: a bare name now brings up more passages than its entry |
+| 6. Exact names first | **PASS** on the trial: 12,034 names (10,016 real, 2,000 made up from them, 18 questions with a made-up or misplaced name). The first passage is the same for all. `names` and lookups aren't touched. Further down, 9,613 answers do differ: a bare name now brings up more passages than its entry |
 | 8. Fits on a computer | A first look, on 4 cloud cores. **NOT RUN** on Rik's Mac |
 | 8, open | **Over the limit as measured:** 1.1 GB of memory while preparing against 300 MB more, and 131 to 136 s against 2 minutes. Both must be solved, and measured on Rik's Mac, before anything ships |
 | Shipping, open | It needs ONNX Runtime, a C++ library, on every system. Nobody has built BetterStudio with it on Windows or macOS, or decided to take it on |
