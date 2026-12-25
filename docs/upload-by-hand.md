@@ -10,7 +10,7 @@ BetterStudio never uploads a model. A prop you want to keep goes to Roblox when 
 
 1. Your agent asks to import a file. Without your yes, BetterStudio refuses and gives it no steps.
 2. You run `betterstudio asset approve-upload <file>` in a terminal, in the project folder. It shows the file, its checksum, what is uploaded and that it can't be undone. If BetterStudio gave the steps for this file before, a NOTE says so, and a list above the question names each yes that got steps, the latest first, with the first and the last time the steps were given, and what is known of its import. For an import that was seen whole, it names only the time it was seen. The times are in UTC, and the list says what time it is now in UTC. Ask yourself whether you pressed Import **at any time since** the earliest of them, also days later: a yes doesn't run out. **No NOTE is no proof that the file was never imported:** BetterStudio knows only this file, under this name, in this project and on this computer, and only until its note is deleted. An older version of BetterStudio forgets it with the next yes. You type the number it shows. Then it shows the path of the copy to import.
-3. Your agent gives you every click and setting, a few steps at a time. They are numbered 1 to 11: if one is missing, stop and ask for it. Studio's import window opens only at step 5. First do check 1 under "Before you press Import". Then do the clicks in Studio, and check 2 before the last one. If you ask for it, your agent may do steps 4 to 7: it opens the file and sets the settings. See "If your agent does some of the clicks".
+3. Your agent gives you every click and setting, a few steps at a time. They are numbered 1 to 11: if one is missing, stop and ask for it. Studio's import window opens only at step 5. First do check 1 under "Before you press Import". Then do the clicks in Studio, and check 2 before the last one. If you ask for it, your agent may do steps 4 to 7: it opens the file and sets the settings. You still get the words of those steps, so that you can see what it did. See "If your agent does some of the clicks".
 4. Your agent asks BetterStudio what arrived. Only "arrived" counts as done.
 
 **Studio may show an error about the new picture** in its Output window: "No asset content representation found while do_not_fallback_to_baseline is set to true". That came right after the import on the Mac, and again when the place was reopened, though the picture showed both times. Don't import again for it. Look at the model. Others [report](https://devforum.roblox.com/t/5043096) the same line for pictures that look right in Studio and wrong in the game, so if the picture matters, look at it there too.
@@ -47,32 +47,32 @@ Two checks that don't use BetterStudio. Use your system's own terminal, not one 
    **Don't type a name with a `$`, a `` ` ``, a `!` or a double quote (also a curly one) in it.** The terminal could run what is inside the name. Rename such a file before you say yes.
 2. **When the file is open in Studio, look at the panel Import Queue and at the preview.** Under "File Path", the panel shows the end of the path. It must be the end of the path from check 1, with the same file name. The window Import Preview may cover a part of the panel, but on the Mac where it was tried, not this. The preview must have the shape of your model. It can be plain grey, also if your model has pictures: a picture shows when you choose its own line in the list. That is under the mesh that has it, whose line can be folded shut. In our crate it is `Crate_Label` under `Crate3`. **Choose the line of each picture and look: it must be yours.** An agent can swap a picture and leave the shape as it is. Don't go by the Name in the window: Studio fills that in, or you did. **This check alone isn't enough:** an agent can make a folder whose path ends the same. Only the path that you pasted from your own terminal rules that out.
 
-If anything is wrong, close the window and take the file out of the panel: click the broom icon at its top left, which says "Clear queue" when the pointer rests on it. The panel must be empty then. Nothing is uploaded yet, but closing the window alone leaves the file next to the button "Start Import". Never press that one. It goes grey once you have changed the name, but not for a file in which you changed nothing.
+If anything is wrong, close the window with the button in its top corner, **not with one at the bottom, where Import is**, and take the file out of the panel: click the broom icon at its top left, which says "Clear queue" when the pointer rests on it. The panel must be empty then. Nothing is uploaded yet, but closing the window alone leaves the file next to the button "Start Import". Never press that one. It goes grey once you have changed the name, but not for a file in which you changed nothing.
 
 They aren't proof either. An agent that may write in the project can change your file there, before your yes or before you look. One that may write anywhere on your computer can fake the first check too. And a preview doesn't show small differences. The checks make it much harder to go wrong. If you think that an agent did something like this, don't import at all.
 
 ## If your agent does some of the clicks
 
-BetterStudio tells an agent not to do the steps, unless **you** ask it to. Then it may do steps 4 to 7. Three things stay yours: typing the yes, the look in step 8, and pressing Import. **BetterStudio can't hold it to that.** These are words that an agent can ignore. Rik chose this on 2026-12-24.
+BetterStudio tells an agent not to do the steps, unless **you** ask it to. Then it may do steps 4 to 7. Three things stay yours: running `approve-upload` and typing the yes, the look in step 8, and pressing Import. **BetterStudio can't hold it to that.** These are words that an agent can ignore. Rik chose this on 2026-12-24.
 
 What you give up:
 
 - **The agent has your screen while Studio is open.** So it can press Import itself, also before you have looked, or choose another file. It needs no yes for that.
-- **The path no longer comes from your own terminal into Studio.** The agent types it, and check 1 proves nothing about what it typed. All that is left is the end of the path in the panel, and an agent can make a folder whose path ends the same.
+- **The path no longer comes from your own terminal into Studio.** The agent types the one that BetterStudio gave it, or another, and check 1 proves nothing about what it typed. All that is left is the end of the path in the panel, and an agent can make a folder whose path ends the same.
 
-So do step 8 with care, before you press Import. Don't take the agent's word for any of the five:
+So **first take back the control of your screen**, before you look: what you looked at counts only if nothing changes after it. Then do step 8 with care. Don't take the agent's word for any of the five:
 
 1. The end of "File Path" in the panel Import Queue is the end of the path in **your own terminal**, with the folder before the file's name.
 2. It is the only file in the panel.
 3. The preview has the shape of your model, and the line of each picture shows your picture.
-4. On the top line: the Name is the file's name without `.glb`, and Anchored is on.
+4. On the top line: the Name is the file's name from your own terminal without `.glb`, Upload to Roblox is off, and Anchored is on.
 5. Creator is the account or group that is to own it.
 
-If it matters, do the clicks yourself. Afterwards, take the control of your screen away from the agent.
+If it matters, do the clicks yourself.
 
 ## How an agent could fake your yes
 
-On 2026-12-24 Rik was told the short version of this section and said that it is understood: an agent with a terminal can type the number, write the note, or replace `betterstudio`, and what protects you is that only you press Import, after the two checks above.
+On 2026-12-24 Rik was told a short version of this section, not the whole page, and answered "understood": an agent with a terminal can type the number, write the note, or replace `betterstudio`, and what protects you is that only you press Import, after two checks that don't use BetterStudio. **That protection is gone while an agent has control of your screen:** then it can press Import too.
 
 | How | Tried | What helps |
 |---|---|---|
