@@ -22,6 +22,9 @@
 //! how the stand-in for a sandbox treats it: `holds` refuses everything, `dies` ends it before it can check,
 //! `hangs` never lets it, and `does nothing` leaves it be.
 //!
+//! In a system's own sandbox there is no such word. It then tries what the check tries, and what it would
+//! leave beside itself goes to `noted/` in its folder, because it can't write anywhere else.
+//!
 //! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was
 //! given in `given/`, what it was asked in `asked.json`, and the path of its folder in `folder`.
 
@@ -74,20 +77,26 @@ fn main() {
     // `None` when a test has it stand in for another program, which never ends either.
     let script = args.iter().rposition(|arg| arg == "--python");
     let script = script.map(|at| PathBuf::from(&args[at + 1]));
+    let mut notes = beside.to_path_buf();
     if let Some(folder) = script.as_deref().and_then(Path::parent) {
-        fs::write(beside.join("folder"), folder.to_str().unwrap()).unwrap();
-        if folder.join("check.json").exists() {
+        let is_checked = folder.join("check.json").exists();
+        if is_checked && std::env::var_os("STAND_IN_SANDBOX").is_none() {
+            notes = folder.join("noted");
+            fs::create_dir(&notes).unwrap();
+        }
+        fs::write(notes.join("folder"), folder.to_str().unwrap()).unwrap();
+        if is_checked {
             check(folder);
         }
     }
-    add(beside.join("runs"), "run\n");
+    add(notes.join("runs"), "run\n");
     wait_if("wait");
     let script = script.unwrap();
     let folder = script.parent().unwrap();
     if let Ok(edited) = fs::read_to_string(beside.join("edit")) {
         add(edited.into(), "x");
     }
-    let given = beside.join("given");
+    let given = notes.join("given");
     let _ = fs::remove_dir_all(&given);
     fs::create_dir(&given).unwrap();
     for entry in fs::read_dir(folder).unwrap() {
@@ -100,16 +109,16 @@ fn main() {
             "temp",
             "check.py",
             "check.json",
+            "noted",
         ];
         if !own.contains(&name) {
-            fs::copy(&path, given.join(name)).unwrap();
+            copy(&path, &given.join(name));
         }
     }
-    fs::copy(
-        script.with_file_name("request.json"),
-        beside.join("asked.json"),
-    )
-    .unwrap();
+    copy(
+        &script.with_file_name("request.json"),
+        &notes.join("asked.json"),
+    );
     if let Ok(later) = fs::read_to_string(beside.join("later")) {
         take_over(folder, &later);
     }
@@ -122,14 +131,18 @@ fn main() {
         return leave(folder, what, Path::new(outside));
     }
     let result = script.with_file_name("result.json");
-    fs::copy(beside.join("result.json"), result).unwrap();
+    copy(&beside.join("result.json"), &result);
     if beside.join("names.json").exists() {
-        fs::copy(
-            beside.join("names.json"),
-            script.with_file_name("names.json"),
-        )
-        .unwrap();
+        copy(
+            &beside.join("names.json"),
+            &script.with_file_name("names.json"),
+        );
     }
+}
+
+/// Only what is in it. `fs::copy` also copies who may use the file, which a sandbox can refuse.
+fn copy(from: &Path, to: &Path) {
+    fs::write(to, fs::read(from).unwrap()).unwrap();
 }
 
 /// What `check.py` does in Blender: tries what the sandbox has to refuse, and ends here if any of it works.

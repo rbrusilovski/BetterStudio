@@ -22,7 +22,7 @@ use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationResult, ResourceId, ResourceKind, ResourceRef, Status,
 };
 use betterstudio_toolkit::blend::made::{Made, To, change};
-use betterstudio_toolkit::blender::sandbox::{Holder, NotStarted, Sandbox};
+use betterstudio_toolkit::blender::sandbox::{Holder, NotStarted, Sandbox, SandboxLabel};
 use betterstudio_toolkit::blender::{self, choice_file, write_choice};
 use betterstudio_toolkit::process::{Ended, Finished, Limits, Stop, run_until};
 use serde_json::{Value, json};
@@ -58,7 +58,9 @@ impl World {
         let sessions = Arc::new(SessionTable::new());
         let session = open(&sessions, &project, vec![]);
         let mut registry = Registry::new();
-        registry.add_tool(MeshInspect::on(choice, installed, reader));
+        // A system's own sandbox is made for Blender, and the stand-in couldn't work in it.
+        let tool = MeshInspect::on(choice, installed, reader).held_by(none);
+        registry.add_tool(tool);
         let dispatcher = Dispatcher::new(registry, Arc::clone(&sessions), DEFAULT_IDEMPOTENCY_CAP);
         Self {
             project,
@@ -73,13 +75,14 @@ impl World {
     fn within(mut self, limits: MeshLimits) -> Self {
         let mut registry = Registry::new();
         let choice = choice_file(self.home.path());
-        registry.add_tool(MeshInspect::on(choice, Vec::new, reader).within(limits));
+        let tool = MeshInspect::on(choice, Vec::new, reader).held_by(none);
+        registry.add_tool(tool.within(limits));
         let sessions = Arc::clone(&self.sessions);
         self.dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP);
         self
     }
 
-    /// The same on a system with another sandbox.
+    /// The same on a system with a sandbox, or with this system's own.
     fn held_by(mut self, sandbox: fn() -> Sandbox) -> Self {
         let mut registry = Registry::new();
         let choice = choice_file(self.home.path());
@@ -129,13 +132,17 @@ impl World {
     fn answer(&self, input: Value) -> (Value, bool) {
         let result = self.run(input);
         assert_eq!(result.status, Status::Succeeded, "{result:?}");
-        let output = result.output.unwrap();
-        let reused = output["reused"] == json!(true);
-        let answer = match output["saved"]["path"].as_str() {
+        let reused = result.output.as_ref().unwrap()["reused"] == json!(true);
+        (self.saved_or_given(&result), reused)
+    }
+
+    /// The answer in a result, read from its file if it was saved.
+    fn saved_or_given(&self, result: &OperationResult) -> Value {
+        let output = result.output.as_ref().unwrap();
+        match output["saved"]["path"].as_str() {
             Some(path) => serde_json::from_slice(&fs::read(self.path(path)).unwrap()).unwrap(),
             None => output["answer"].clone(),
-        };
-        (answer, reused)
+        }
     }
 
     fn reused(&self, input: &Value) -> bool {
@@ -182,6 +189,11 @@ impl World {
             error.message.clone(),
         )
     }
+}
+
+/// A system without a sandbox.
+fn none() -> Sandbox {
+    Sandbox::stand_in(None)
 }
 
 /// What is said of a run on a system without a sandbox.
@@ -1806,9 +1818,10 @@ fn a_reader_that_goes_wrong_only_costs_its_own_run() {
     world.write("a.blend", file_named("a"));
     let choice = choice_file(world.home.path());
     let mut registry = Registry::new();
-    registry.add_tool(MeshInspect::on(choice, Vec::new, || {
+    let tool = MeshInspect::on(choice, Vec::new, || {
         READER.lock().unwrap().clone().map_or_else(reader, Ok)
-    }));
+    });
+    registry.add_tool(tool.held_by(none));
     let sessions = Arc::clone(&world.sessions);
     world.dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP);
     let input = json!({ "file": "a.blend" });
@@ -1946,6 +1959,11 @@ fn a_file_without_a_scene_of_its_own_gets_no_made_up_one() {
 
 // ---- with a real Blender
 
+/// As a person's computer has it: a real Blender in the system's own sandbox, if it has one.
+fn with_real_blender() -> World {
+    World::new(Some(&real_blender())).held_by(Sandbox::of_this_system)
+}
+
 /// A project with the files `support/mesh_files.py` makes.
 fn real_world() -> World {
     let program = real_blender();
@@ -1961,7 +1979,7 @@ fn real_world() -> World {
             .unwrap();
         assert!(filled.status.success(), "{filled:?}");
     });
-    let world = World::new(Some(&program));
+    let world = with_real_blender();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/mesh_files.py");
     let made = Command::new(&program)
         .args(["--background", "--factory-startup", "--disable-autoexec"])
@@ -2022,7 +2040,7 @@ fn differences(expected: &Value, found: &Value, at: &str, into: &mut Vec<String>
 #[test]
 #[ignore = "needs a real Blender"]
 fn real_the_fixtures_are_described_as_expected() {
-    let world = World::new(Some(&real_blender()));
+    let world = with_real_blender();
     fs::create_dir(world.path("textures")).unwrap();
     let label = "textures/fixture_label.png";
     fs::copy(fixtures().join(label), world.path(label)).unwrap();
@@ -2220,7 +2238,7 @@ fn real_answers_are_given_again_until_a_file_changes() {
 #[test]
 #[ignore = "needs a real Blender"]
 fn real_bad_and_newer_files_are_told_apart() {
-    let world = World::new(Some(&real_blender()));
+    let world = with_real_blender();
     let good = fs::read(fixtures().join("nested_parents.blend")).unwrap();
     let start = b"BLENDER17-01v0502";
     assert!(good.starts_with(start), "the fixture's header");
@@ -2444,13 +2462,70 @@ fn real_the_check_from_inside_comes_before_the_file() {
         let result = open.run(input.clone());
         let details = details(&result);
         assert_eq!(details["reason"], "sandbox_open", "{result:?}");
-        let all = json!(["read", "write", "connect"]);
-        assert_eq!(details["got_through"], all);
+        let mut all = vec!["read", "write", "connect"];
+        if cfg!(target_os = "macos") {
+            all.push("look_into_programs");
+        }
+        assert_eq!(details["got_through"], json!(all));
         let (mut with, _) = held.answer(input.clone());
         assert_eq!(with["sandbox"], json!({ "on": true }));
         with["sandbox"] = no_sandbox();
         assert_eq!(with, without.answer(input).0, "{name}");
     }
+}
+
+/// The fixtures, and every file the tests here make: ordinary, odd and broken ones.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_the_systems_sandbox_changes_no_answer() {
+    let world = real_world();
+    let of_fixtures = fs::read_dir(fixtures()).unwrap();
+    let of_tests = fs::read_dir(world.project.path()).unwrap();
+    let paths = of_fixtures
+        .chain(of_tests)
+        .map(|entry| entry.unwrap().path());
+    let mut files = BTreeMap::new();
+    for path in paths.filter(|path| path.extension().is_some_and(|ending| ending == "blend")) {
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        files.insert(name, fs::read(path).unwrap());
+    }
+    assert!(files.len() > 15, "{:?}", files.keys());
+    for (name, bytes) in &files {
+        world.write(name, bytes);
+    }
+    let answers = |world: &World, label: SandboxLabel| -> Vec<Value> {
+        let one = |name: &String| {
+            let result = world.run(json!({ "file": name }));
+            let warnings = others(&result);
+            let (mut answer, mut errors) = (Value::Null, json!(result.errors));
+            let said = if result.output.is_some() {
+                answer = world.saved_or_given(&result);
+                Some(&mut answer)
+            } else {
+                errors.pointer_mut("/0/details")
+            };
+            let said = said.and_then(Value::as_object_mut);
+            match said.and_then(|said| said.remove("sandbox")) {
+                Some(sandbox) => assert_eq!(sandbox, json!(label), "{name}"),
+                // An error of a file that never got to Blender has none.
+                None => assert!(
+                    result.output.is_none(),
+                    "{name}: an answer without its label"
+                ),
+            }
+            json!([name, answer, errors, warnings])
+        };
+        files.keys().map(one).collect()
+    };
+    let without = world.held_by(none);
+    let without_it = answers(&without, SandboxLabel::NOT_ON_THIS_SYSTEM);
+    let own = Sandbox::of_this_system;
+    let in_it = answers(&without.held_by(own), own().label());
+    for (without, with) in without_it.iter().zip(&in_it) {
+        assert_eq!(without, with);
+    }
+    let answered = in_it.iter().filter(|one| !one[1].is_null()).count();
+    assert!(answered > 10, "only {answered}");
 }
 
 /// What it writes grows with the file, and nobody else watches the disk.

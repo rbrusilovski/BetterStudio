@@ -8,9 +8,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/blender.yml
+      - toolkit/Cargo.toml
       - toolkit/src/blend/**
       - toolkit/src/blender/**
       - toolkit/src/process/**
+      - core/src/bin/betterstudio-daemon.rs
       - core/src/tools/blend_files.rs
       - core/src/tools/blender.rs
       - core/src/tools/mesh_*.rs
@@ -22,6 +24,7 @@ on:
       - core/tests/support/mod.rs
       - core/tests/support/sandbox/**
       - fixtures/blender/**
+      - sdk/cli/src/lib.rs
 
 permissions:
   contents: read
@@ -85,7 +88,10 @@ jobs:
               mkdir -p "/c/Program Files/Blender Foundation"
               # Copied, not moved: so it gets the permissions of Program Files.
               cp -r unpacked/blender-* "/c/Program Files/Blender Foundation/Blender $version"
-              rm -r unpacked
+              # The last one also stays here, as a Blender in an unusual place.
+              rm -rf elsewhere
+              mv unpacked/blender-* elsewhere
+              echo "BETTERSTUDIO_TEST_BLENDER_ELSEWHERE=$(cygpath -w "$PWD/elsewhere/blender.exe")" >> "$GITHUB_ENV"
               program="C:\\Program Files\\Blender Foundation\\Blender $version\\blender.exe"
             fi
             echo "$program" >> blenders
@@ -98,6 +104,12 @@ jobs:
       - name: mesh.inspect
         run: |
           failed=0
+          if [ "$RUNNER_OS" = Windows ]; then
+            # As in the folder of a person with such a name.
+            mkdir "$RUNNER_TEMP/tést of mine"
+            export TMP="$(cygpath -w "$RUNNER_TEMP/tést of mine")"
+            export TEMP="$TMP"
+          fi
           while read -r program; do
             BETTERSTUDIO_TEST_BLENDER="$program" cargo test -p betterstudio-core --test mesh_inspect --locked -- \
               --ignored < /dev/null || failed=1
@@ -120,7 +132,7 @@ jobs:
             echo 'BETTERSTUDIO_TEST_OTHER_DRIVE=X:\' >> "$GITHUB_ENV"
           fi
 
-      - name: What a script in Blender can reach, without a sandbox and in the trial ones
+      - name: What a script in Blender can reach, without a sandbox and in it
         if: ${{ !cancelled() }}
         env:
           BETTERSTUDIO_TEST_OUTSIDE: 1
@@ -134,15 +146,17 @@ jobs:
           exit $failed
 
       # The account of the steps above is an administrator. No Rust is needed here: it runs what was built.
-      - name: The trial sandboxes from an ordinary account (Windows)
+      - name: The sandbox from an ordinary account (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
-          $exe = cargo test -p betterstudio-core --test blender_sandbox --locked --no-run --message-format=json 2>$null |
-            ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'blender_sandbox' } | ForEach-Object executable
+          $built = cargo test -p betterstudio-core --test blender_sandbox --locked --no-run --message-format=json 2>$null |
+            ConvertFrom-Json | Where-Object executable
           $dir = 'C:\trial'
           New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item $exe "$dir\sandbox.exe"
+          foreach ($name in 'blender_sandbox', 'betterstudio-daemon') {
+            Copy-Item ($built | Where-Object { $_.target.name -eq $name }).executable "$dir\$name.exe"
+          }
           $word = ConvertTo-SecureString "T$(New-Guid)!" -AsPlainText -Force
           New-LocalUser -Name tester -Password $word | Out-Null
           Add-LocalGroupMember -Group Users -Member tester
@@ -158,7 +172,7 @@ jobs:
           set TMP=%TEMP%
           set BETTERSTUDIO_TEST_OTHER_DRIVE=X:\
           set BETTERSTUDIO_TEST_OUTSIDE=1
-          sandbox.exe --ignored --nocapture --test-threads 1 trial_ > out.txt 2>&1
+          blender_sandbox.exe --ignored --nocapture --test-threads 1 --skip real_without > out.txt 2>&1
           '@ | Set-Content "$dir\run.cmd"
           $who = [pscredential]::new('tester', $word)
           $ran = Start-Process cmd.exe -ArgumentList '/c run.cmd' -Credential $who -LoadUserProfile -WorkingDirectory $dir -Wait -PassThru
