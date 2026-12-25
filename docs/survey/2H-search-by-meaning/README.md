@@ -6,7 +6,7 @@ Stage 2H, pull request 2. **State on 2026-12-25: the cheap trial is done, and th
 
 ## What was tried
 
-The word search is `main` at `553152f`. The questions are known ones, for learning only: the 60 everyday and 25 unanswerable trial questions, each as typed and reworded for a search, and the 95 practice questions (65 with an answer). **I wrote the rewordings myself, after seeing which pages were expected.** The word search finds 52 of my 60; on fresh rewordings by agents who hadn't seen them it found 49 to 51 in 2D's reviews. So they are about as hard.
+The word search is `main` at `553152f`. The questions are known ones, for learning only: the 60 everyday and 25 unanswerable trial questions, each as typed and reworded for a search, and the 95 practice questions (65 with an answer). **I wrote the rewordings myself, after seeing which pages were expected**, and they are all in [known-questions.md](known-questions.md). The word search finds 52 of my 60; on fresh rewordings by agents who hadn't seen them it found 49 to 51 in 2D's reviews. So they are about as hard.
 
 A question is right when a listed page is among the first five passages.
 
@@ -31,11 +31,11 @@ What it shows:
 - **Much of the gain isn't meaning.** The word search shows nothing when a passage lacks too many of the question's words. Joining it with plain matches on any word, without a model, already gives 22 instead of 7 as typed, and 56 instead of 52 as searched.
 - **As typed, the model can't tell a question with an answer from one without.** Its nearest passage is about as near for both (a random pair is ordered right 53% of the time; 92% as searched). So every page it adds there costs some honest "nothing found".
 
-About 100 settings of the joining and its limit were compared on these same questions. Most of the joined ones were within 3 questions of each other, which is also how much the 8-bit model moves by itself. So the numbers flatter the candidate a little.
+About 130 settings of the joining and its limit were compared on these same questions. [known-questions.md](known-questions.md) lists them, with every limit tried. Most of the joined ones were within 3 questions of each other, which is also how much the 8-bit model moves by itself. So the numbers flatter the candidate a little.
 
 ## The candidate
 
-The rules, the candidate and their hashes were fixed before any scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `795f0b14662706883da02ddd6b7f97ee2f5ee755` in this pull request, and it isn't in `main`. With its honest limit on, on the same known questions:
+The rules, the candidate and their hashes were fixed before any scoring: [first-gate-rules.md](first-gate-rules.md). The code is commit `34c1a85fbf82c74834853a402f977e7cde4e80f3` in pull request 113, and it isn't in `main`. Its candidate and its counting are the same files as in `795f0b1`, the commit that review round 1 looked at. With its honest limit on, on the same known questions:
 
 | | Right, word search | Right, candidate | Gained | Lost | Right, without a model |
 |---|---|---|---|---|---|
@@ -62,17 +62,39 @@ The rules, the candidate and their hashes were fixed before any scoring: [first-
 
 None of the 60 is lost at either number.
 
+**When it was moved:** about 6:00 PM PT on 2026-12-24. A first version of the hidden questions existed by then, in a private folder that I was never given and haven't opened. It has since been rewritten twice. I knew that the folder exists and, from a project note, how many questions the set had and how many repeated known ones or needed fixing, but not one question.
+
+**What to expect:** as searched, my wordings and a reviewer's both gain 6 of 60, exactly the rate the gate asks for. So a fail there is about as likely as a pass, and one question can decide. The reviewer also got the numbers for as typed and practice again.
+
+**"Never says `found`" is a promise that the product doesn't keep yet.** A passage that the candidate adds can belong to a disagreement we list. By today's rules the program would then say `found`, where the trial counts `weak`. That was so for 1 of the 50 known wordings without an answer. **Pull request 3 must build this rule and test it.** Otherwise the gate's count of `found` doesn't hold for the product.
+
 ## Checks
 
 | Check | Result |
 |---|---|
-| 4. Rules fixed first | **PASS** for the rules, the candidate and the model. The hidden questions' hash is **NOT RUN**: whoever scores adds it before the run |
+| 4. Rules fixed first | **PASS** for the rules, the candidate and the model. They also say which run decides, and a program checks the questions before the run. The hidden questions' hash is **NOT RUN**: whoever scores writes it in the report before the run |
 | 5. First gate | **NOT RUN.** A separate thread scores it on hidden questions that the builder never sees |
-| 6. Exact names first | **PASS** on the trial: 12,034 names (10,016 real, 2,000 made up from them, 18 questions with a made-up or misplaced name). The first passage is the same for all. `names` and lookups aren't touched. Further down, 9,613 answers do differ: a bare name now brings up more passages than its entry |
+| 6. Exact names first | **PASS** on the trial: 12,034 names (10,016 real, 2,000 made up from them, 18 questions with a made-up or misplaced name). The first passage is the same for all. Further down, 9,613 answers do differ: a bare name now brings up more passages than its entry. What this doesn't cover is under the table |
 | 8. Fits on a computer | A first look, on 4 cloud cores. **NOT RUN** on Rik's Mac |
 | 8, open | **Over the limit as measured:** 1.1 GB of memory while preparing against 300 MB more, and 131 to 136 s against 2 minutes. Both must be solved, and measured on Rik's Mac, before anything ships |
 | Shipping, open | It needs ONNX Runtime, a C++ library, on every system. Nobody has built BetterStudio with it on Windows or macOS, or decided to take it on |
 | 9. Losing written as carefully | This page, so far. It gets the gate's result whichever way it goes |
+
+**Check 6, exactly what was asked:** each name in the reference in its full form, so 3,585 of the 10,016 begin with `Enum.`. After review round 1 I also asked those 3,585 without `Enum.`: all have the same first passage. It isn't the same everywhere:
+
+- **Bare words that aren't a full name can get a passage where the word search shows none.** Of the 2,211 last parts of enum items asked alone, that is 1: `Roblox`. Of 1,001 made-up bare names, it is 5, such as `Vector3Start`. The candidate then says `weak` instead of `nothing_found`. No first passage was replaced by another one.
+- **`names.py` doesn't compare `names` or lookups.** They are the same only because the trial copies `names` from the word search's answer and doesn't touch lookups. The product has to test both.
+
+To repeat it, in the code's commit, with a work folder that has the passages (step 3 in the rules):
+
+```sh
+cd benchmarks/search-by-meaning
+python3 names.py list <folder with passages.jsonl> > names.txt
+./run.sh <new work folder> <model folder> names.txt
+python3 names.py check <new work folder>/sides.jsonl
+```
+
+That is 12,016 names. The 18 questions with a made-up or misplaced name come from the known questions, and can be given to `names.py list` as a second file.
 
 The word search's side is untouched: 470 answers from the trial's build and from a clean build of `553152f` were the same, byte for byte.
 
