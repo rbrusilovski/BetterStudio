@@ -2,7 +2,7 @@
 
 Roadmap 0.7: "Run one real task with plain Studio and Claude Code now, recording time, tokens and defects, as the 'before' for benchmarks."
 
-**Result: NOT RUN yet.** It needs real Studio on a Mac. The numbers go in [Results](#results).
+**Result:** plain Claude Code finished the task in 4.9 minutes, for $1.52 at list price. All 15 checks pass, and one minor fault was found beside them. See [Results](#results).
 
 - [`request.txt`](request.txt): the task, word for word as the agent gets it.
 - [`run_plain.py`](run_plain.py): runs it once and measures time, tokens, tool calls and tool errors.
@@ -95,16 +95,28 @@ Report the three counts, and the weighted total: critical 10, major 3, minor 1. 
 
 ## Results
 
-None yet.
+One run, on 2026-12-24. It says nothing about how much runs differ.
 
 | | |
 |---|---|
-| Date, commit, Studio, Claude Code, computer | |
-| Finished by itself, seconds asleep | |
-| Time (minutes) | |
-| Tokens: input, output, cache read, cache write | |
-| List price, and whether extra usage was billed | |
-| Did it read BetterStudio's pages | |
-| Tool calls, errors | |
-| Checks: PASS, FAIL, NOT RUN | |
-| Defects: critical, major, minor, weighted | |
+| Date, commit, Studio, Claude Code, computer | 2026-12-24, 11:56 PM Pacific. `8d241709d7befcd8d55d3d16b082b4b7adf904d0`. Studio 0.751.0.7511605. Claude Code 2.1.358. macOS 27.2.1, Apple M5 |
+| Finished by itself, seconds asleep | Yes, 0 |
+| Time (minutes) | 4.9 (294.7 seconds, 184.6 of them the model's) |
+| Tokens: input, output, cache read, cache write | 24, 24,263, 776,137, 110,350 |
+| List price, and whether extra usage was billed | $1.52, no |
+| Did it read BetterStudio's pages | No. Its only web pages were two of Roblox's docs |
+| Tool calls, errors | 45, 0 |
+| Checks: PASS, FAIL, NOT RUN | 15, 0, 0 |
+| Defects: critical, major, minor, weighted | 0, 0, 1, **1**. Counted strictly: 1, 0, 0, 10 (see below) |
+
+Claude Code did the scoring, in a different session from the one that built the chest. No check had to be repeated.
+
+**Why 15 of 15 checks pass and there is still a fault.** Defects are failed checks and any other fault seen while checking. This one is of the second kind, and no check tests for it: a cheater who stands beside the chest can skip the half-second hold. With the hold time set to 0 on the client, a tap of 0.05 seconds paid 25 coins. The agent's last message said that this might be possible, and that it hadn't checked it.
+
+**Why there are two counts.** The rules above contradict each other here. Check 10, written for cheats, accepts a payment beside the chest once in 20 seconds, and this cheat gives no more than that. So the fault counts as minor. But the general rule calls a fault critical "if a player can cheat". The result uses the check, because it is the more exact of the two. The rules stay as they were for this run. Fix the contradiction before a later baseline.
+
+**What the checks didn't reach here:**
+
+- Check 7 was judged by reading the script, as written. The agent's own test with two players agrees with it.
+- The remote calls of check 10 had nothing to call, because the agent added no remotes.
+- `look_at` doesn't notice Studio's own multiplayer test, which the agent started from Luau. It was harmless.
