@@ -221,6 +221,15 @@ pub(super) enum About {
         /// Whether it can just as well be a child with that name.
         maybe_child: bool,
     },
+    /// What can be an old name, where today's isn't for this script either.
+    OldName {
+        class: At,
+        /// How to ask the lookup for today's name.
+        asked: String,
+        /// The one with that name that has the least against it.
+        of: At,
+        sets: bool,
+    },
     /// Something the reference can't settle about this member of a type.
     Type {
         /// The type.
@@ -298,6 +307,7 @@ pub(super) fn judge(
         members: HashMap::new(),
         old_members: HashMap::new(),
         by_old_name: HashSet::new(),
+        without_entry: HashMap::new(),
         // With these, every global can be something else.
         own_environment: script.nodes.iter().any(|node| {
             matches!(node.kind, Kind::Global)
@@ -371,6 +381,9 @@ struct Judge<'a> {
     old_members: HashMap<(At, char, &'a str), Vec<At>>,
     /// The expressions that have a member by an old name that Studio still takes.
     by_old_name: HashSet<NodeId>,
+    /// The expressions that call a method that the reference has no entry for with `.`, and what it
+    /// is a method of.
+    without_entry: HashMap<NodeId, At>,
     own_environment: bool,
     /// The datatypes and libraries that a script can reach by their names.
     tables: Vec<At>,
@@ -410,6 +423,7 @@ impl<'a> Judge<'a> {
     /// Goes through all expressions, and says whether that changed nothing.
     fn sweep(&mut self, reports: bool) -> Result<bool> {
         self.by_old_name.clear();
+        self.without_entry.clear();
         let script = self.script;
         let before = std::mem::take(&mut self.types);
         self.fitting.clear();
@@ -1499,6 +1513,14 @@ impl<'a> Judge<'a> {
             return Ok(());
         }
         let by_old_name = self.by_old_name.contains(&id);
+        // Seen in Studio: a property that is closed to a script can't be read by its old name either.
+        if by_old_name
+            && let Some(found @ (of, Reason::MaybeNotAllowed)) = against
+            && self.kind(of) == "property"
+        {
+            not_allowed(self, found);
+            return Ok(());
+        }
         let mut outdated = !hits.is_empty();
         for hit in hits {
             outdated &= by_old_name || self.is_deprecated(*hit)?;
@@ -1533,13 +1555,18 @@ impl<'a> Judge<'a> {
     }
 
     /// The one of `all` with the least against it, when none of them is for every script.
-    fn closed_on_all(&mut self, all: &[At], sets: bool) -> Result<Option<At>> {
+    fn closed_on_all(
+        &mut self,
+        all: &[At],
+        sets: bool,
+        counts: fn(Reason) -> bool,
+    ) -> Result<Option<At>> {
         if !self.reports {
             return Ok(None);
         }
         let mut least: Option<(At, Verdict)> = None;
         for at in all {
-            let Some(reason) = self.against(*at, sets)?.filter(|reason| reason.closes()) else {
+            let Some(reason) = self.against(*at, sets)?.filter(|reason| counts(*reason)) else {
                 return Ok(None);
             };
             if least.is_none_or(|(_, verdict)| verdict < reason.verdict()) {
@@ -1745,7 +1772,7 @@ impl<'a> Judge<'a> {
         id: NodeId,
         class: At,
         exact: bool,
-        (sign, name): (char, &str),
+        (sign, name, usage): (char, &str, Use),
     ) -> Result<()> {
         if !self.reports {
             return Ok(());
@@ -1754,20 +1781,35 @@ impl<'a> Judge<'a> {
         let owner = &self.names.get(class).name;
         if let Some(today) = old_names::with_a_big_letter(name) {
             let above = self.above(class);
+            let mut fitting = Vec::new();
             for at in self.names.called(&today) {
                 let of = self.names.get(at).owner;
                 let is_of_it = of == class || above.contains(&of);
                 let is_below = !exact && self.above(of).contains(&class);
                 let fits = sign == '.' || self.names.sign(at) == Some(':');
                 if (is_of_it || is_below) && fits && self.may_have_an_old_name(at)? {
-                    let asked = format!("Class.{owner}{sign}{today}");
-                    let about = About::Missing {
+                    fitting.push(at);
+                }
+            }
+            if !fitting.is_empty() {
+                let asked = format!("Class.{owner}{sign}{today}");
+                let sets = usage == Use::Set;
+                let counts =
+                    |reason: Reason| reason.closes() || reason.verdict() == Verdict::Mistake;
+                let about = match self.closed_on_all(&fitting, sets, counts)? {
+                    Some(of) => About::OldName {
+                        class,
+                        asked,
+                        of,
+                        sets,
+                    },
+                    None => About::Missing {
                         on: Some(class),
                         asked,
-                    };
-                    self.report(id, Reason::MaybeOldName, about, at_text);
-                    return Ok(());
-                }
+                    },
+                };
+                self.report(id, Reason::MaybeOldName, about, at_text);
+                return Ok(());
             }
         }
         let asked = format!("Class.{owner}{sign}{name}");
@@ -1891,13 +1933,14 @@ impl<'a> Judge<'a> {
                 let asked = format!("Enum.{item}");
                 self.on_datatype_or(id, "Enum", (sign, name, usage), (Some(of), asked))
             }
-            Ty::Item if old_names::works_without_entry("EnumItem", name) => {
-                self.right();
-                Ok(Ty::Unknown)
-            }
             Ty::Item => {
-                let asked = format!("Datatype.EnumItem{sign}{name}");
                 let item = self.datatype("EnumItem");
+                if let Some(item) = item
+                    && self.works_without_entry(id, item, (sign, name, usage))
+                {
+                    return Ok(Ty::Unknown);
+                }
+                let asked = format!("Datatype.EnumItem{sign}{name}");
                 self.on_datatype_or(id, "EnumItem", (sign, name, usage), (item, asked))
             }
             // `shared:clone()`, where the reference has `SharedTable.clone(shared)`.
@@ -2049,8 +2092,7 @@ impl<'a> Judge<'a> {
             self.by_old_name.insert(id);
             return self.is_on_object(id, (class, exact), (sign, usage), hits);
         }
-        if old_names::works_without_entry(&self.names.get(class).name, name) {
-            self.right();
+        if self.works_without_entry(id, class, (sign, name, usage)) {
             return Ok(Ty::Unknown);
         }
         let asked = format!("Class.{}{sign}{name}", self.names.get(class).name);
@@ -2079,7 +2121,7 @@ impl<'a> Judge<'a> {
         if !all_below.is_empty() {
             let sets = usage == Use::Set;
             let on = Some(class);
-            let about = match self.closed_on_all(&all_below, sets)? {
+            let about = match self.closed_on_all(&all_below, sets, Reason::closes)? {
                 Some(of) => About::ClosedBelow {
                     class,
                     asked,
@@ -2121,12 +2163,12 @@ impl<'a> Judge<'a> {
                 if let Some(covered) = self.covered.remove(&before) {
                     self.found.insert(before, covered);
                 }
-                self.is_missing_on_class(on, class, exact, ('.', event))?;
+                self.is_missing_on_class(on, class, exact, ('.', event, Use::Read))?;
                 self.in_reference(id, at_text, &hits, usage)?;
             }
             return Ok(Ty::Unknown);
         }
-        self.is_missing_on_class(id, class, exact, (sign, name))?;
+        self.is_missing_on_class(id, class, exact, (sign, name, usage))?;
         Ok(Ty::Unknown)
     }
 
@@ -2148,7 +2190,24 @@ impl<'a> Judge<'a> {
         Ok(differs)
     }
 
-    /// A member that is there. What it gives, and whether it is used as what it is.
+    /// Whether this is a method that works in Studio though the reference has no entry for it.
+    fn works_without_entry(
+        &mut self,
+        id: NodeId,
+        owner: At,
+        (sign, name, usage): (char, &str, Use),
+    ) -> bool {
+        let works =
+            usage != Use::Set && old_names::works_without_entry(&self.names.get(owner).name, name);
+        if works && sign == '.' && usage == Use::Called {
+            // Whether that is right depends on what it is called with.
+            self.without_entry.insert(id, owner);
+        } else if works {
+            self.right();
+        }
+        works
+    }
+
     /// What members of an object give, which can be of a class below `class` if it isn't `exact`.
     fn is_on_object(
         &mut self,
@@ -2165,6 +2224,7 @@ impl<'a> Judge<'a> {
         })
     }
 
+    /// A member that is there. What it gives, and whether it is used as what it is.
     fn is_there(&mut self, id: NodeId, sign: char, usage: Use, hits: Vec<At>) -> Result<Ty> {
         let at_text = self.script.nodes[id].name.start;
         // Where a name is several things, the one that fits the sign is meant.
@@ -2266,6 +2326,15 @@ impl<'a> Judge<'a> {
                 self.gives_away(*arg);
             }
         }
+        if let Some(owner) = self.without_entry.get(&callee).copied() {
+            let rests = self.reports && args.first().is_some_and(|first| self.on_trust[*first]);
+            if self.is_on_itself(owner, args.first()) == Some(false) && !rests {
+                let start = self.script.nodes[callee].name.start;
+                self.report(callee, Reason::WrongSign, About::Itself, start);
+            } else {
+                self.right();
+            }
+        }
         let Some(function) = known else {
             return Ok(Ty::Unknown);
         };
@@ -2292,7 +2361,7 @@ impl<'a> Judge<'a> {
             let start = node.name.start;
             // Without a type that can be untrue, nobody knows what the argument is.
             let rests = self.reports && args.first().is_some_and(|first| self.on_trust[*first]);
-            let itself = self.is_on_itself(function, args.first());
+            let itself = self.is_on_itself(self.names.get(function).owner, args.first());
             match itself.filter(|itself| *itself || !rests) {
                 Some(true) => self.in_reference(callee, start, &[function], Use::Called)?,
                 Some(false) => {
@@ -2320,10 +2389,9 @@ impl<'a> Judge<'a> {
         }
     }
 
-    /// Whether a method that is called with `.` gets what it is called on: `part.Destroy(part)` is
+    /// Whether a method of `owner` that is called with `.` gets what it is called on: `part.Destroy(part)` is
     /// right; `part.Destroy()` and `Debris.AddItem(part, 5)`, where `part` is no `Debris`, can't be.
-    fn is_on_itself(&self, method: At, first: Option<&NodeId>) -> Option<bool> {
-        let owner = self.names.get(method).owner;
+    fn is_on_itself(&self, owner: At, first: Option<&NodeId>) -> Option<bool> {
         let first = first.map_or(&Ty::Nil, |first| &self.types[*first]);
         let is_or_is_below =
             |class: At, above: At| class == above || self.above(class).contains(&above);

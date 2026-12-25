@@ -673,6 +673,12 @@ impl Reference {
                         "Roblox's reference or Studio itself uses this name, but the reference has \
                          no entry that says what it is."
                     }
+                    // Only for a method that Studio has and the reference doesn't.
+                    Reason::WrongSign => {
+                        told.link = Some(whole.into());
+                        "This method needs what it is called on: with `:`, or as its first argument \
+                         after `.`."
+                    }
                     Reason::OnAList => {
                         told.link = Some(whole.into());
                         "By Roblox's reference this is a member of a list, and a list has none. Take \
@@ -733,6 +739,20 @@ impl Reference {
                         says_not_allowed(&ask, *sets, kind, &against)
                     ),
                 });
+            }
+            About::OldName {
+                class,
+                asked,
+                of,
+                sets,
+            } => {
+                self.tell_use(*of, *sets, kind, &mut told)?;
+                let against = std::mem::take(&mut told.says);
+                told.link = Some(self.link(*class)?);
+                self.tell_missing(found.reason, Some(*class), asked, &mut told);
+                told.says.push_str(&format!(
+                    " And today's name isn't right here either: {against}"
+                ));
             }
         }
         if found.reason == Reason::WrittenType {

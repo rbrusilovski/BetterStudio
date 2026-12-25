@@ -276,6 +276,12 @@ properties:
   - name: Yard.Best
     type: Gadget
     tags: []
+methods:
+  - name: Yard:ListPlayers
+    parameters: []
+    returns:
+      - type: List<Player>
+    tags: []
 ";
 
 const SPAN: &str = "\
@@ -332,6 +338,29 @@ type: datatype
 tags: []
 methods:
   - name: RBXScriptSignal:Connect
+    parameters: []
+    returns: []
+    tags: []
+  - name: RBXScriptSignal:ConnectParallel
+    parameters: []
+    returns: []
+    tags: []
+  - name: RBXScriptSignal:Wait
+    parameters: []
+    returns: []
+    tags: []
+";
+
+const CONNECTION: &str = "\
+name: RBXScriptConnection
+type: datatype
+tags: []
+properties:
+  - name: RBXScriptConnection.Connected
+    type: string
+    tags: []
+methods:
+  - name: RBXScriptConnection:Disconnect
     parameters: []
     returns: []
     tags: []
@@ -513,6 +542,14 @@ properties:
       write: None
     capabilities:
       - PluginOrOpenCloud
+    tags: []
+  - name: Vault.Echo
+    type: int
+    security:
+      read: None
+      write: None
+    capabilities:
+      - InternalTest
     tags: []
   - name: Vault.Carpet
     type: int
@@ -742,6 +779,13 @@ properties:
   - name: PluginShelf.Depth
     type: int
     tags: []
+  - name: PluginShelf.Height
+    type: int
+    security:
+      read: None
+      write: None
+    tags:
+      - ReadOnly
 methods:
   - name: PluginShelf:Dust
     parameters: []
@@ -759,6 +803,30 @@ items:
     tags: []
   - name: Murky
     value: 1
+    tags: []
+";
+
+/// Made up too, but for its name: Studio lists an item of this enum that the reference lacks.
+const EASING: &str = "\
+name: EasingStyle
+type: enum
+items:
+  - name: Wobbly
+    value: 0
+    tags: []
+";
+
+/// Made up, but for its name: BetterStudio knows a method of this class that the reference lacks.
+const PLAYER: &str = "\
+name: Player
+type: class
+inherits:
+  - Thing
+tags: []
+methods:
+  - name: Player:Yawn
+    parameters: []
+    returns: []
     tags: []
 ";
 
@@ -787,7 +855,10 @@ impl Shop {
             ("classes/Shed", SHED),
             ("classes/Hut", HUT),
             ("classes/PluginShelf", PLUGIN_SHELF),
+            ("classes/Player", PLAYER),
             ("enums/FluidForces", FLUID),
+            ("enums/EasingStyle", EASING),
+            ("datatypes/RBXScriptConnection", CONNECTION),
             ("datatypes/Hue", HUE),
             ("libraries/coroutine", COROUTINE),
             ("datatypes/Span", SPAN),
@@ -1425,6 +1496,14 @@ fn a_name_that_the_reference_only_mentions_is_unsure() {
             &[
                 "1:43 made_up Enum.Finish.Soty",
                 "1:19 only_mentioned Enum.Finish.Sooty",
+            ],
+        ),
+        // Studio lists this one, and nobody has seen it in a game.
+        (
+            "print(Enum.EasingStyle.Bezier, Enum.EasingStyle.Bezir)",
+            &[
+                "1:49 made_up Enum.EasingStyle.Bezir",
+                "1:24 only_mentioned Enum.EasingStyle.Bezier",
             ],
         ),
         // A type isn't an enum.
@@ -2776,6 +2855,84 @@ fn an_old_name_that_works_is_outdated() {
     assert!(found.roblox_says.is_some(), "{found:?}");
 }
 
+/// `workspace.Part.touched:connect(f)` and what else there is to an event.
+#[test]
+fn old_names_on_events_are_outdated() {
+    let shop = Shop::new();
+    shop.finds(&[
+        (
+            "local g: Gadget, c: RBXScriptConnection = ... g.Turned:connect(print) c:disconnect() print(c.connected)",
+            &[
+                "1:56 old_name g.Turned:connect",
+                "1:73 old_name c:disconnect",
+                "1:94 old_name c.connected",
+            ],
+        ),
+        (
+            "local g: Gadget = ... g.Turned:wait() g.Turned:connectParallel(function(by) by:Boo() end)",
+            &[
+                "1:80 made_up by:Boo",
+                "1:32 old_name g.Turned:wait",
+                "1:48 old_name g.Turned:connectParallel",
+            ],
+        ),
+        // Studio doesn't take these.
+        (
+            "local g: Gadget, c: RBXScriptConnection = ... c:Disconect() g.Turned:connectparallel(print)",
+            &[
+                "1:49 made_up c:Disconect",
+                "1:70 made_up g.Turned:connectparallel",
+            ],
+        ),
+    ]);
+}
+
+/// Some names work in Studio, have no other name, and aren't in the reference.
+#[test]
+fn a_method_without_an_entry_is_right_when_it_is_called_right() {
+    let shop = Shop::new();
+    shop.finds(&[
+        (
+            "local p: Player = ... p:RemoveCharacter() p.RemoveCharacter(p) print(p.RemoveCharacter)",
+            &[],
+        ),
+        ("print(Enum.Finish.Matte:IsA('Finish'))", &[]),
+        ("local i = Enum.Finish.Matte print(i.IsA(i, 'Finish'))", &[]),
+        // Nobody knows what the argument is.
+        ("local p: Player = ... p.RemoveCharacter(...)", &[]),
+        (
+            "local p: Player = ... p.RemoveCharacter(yard :: Gadget)",
+            &[],
+        ),
+        // What the script puts in further down can be there up here too.
+        (
+            "local all = yard:ListPlayers() for _, p in all do p.RemoveCharacter() end table.insert(all, {})",
+            &["1:53 unknown_type p.RemoveCharacter"],
+        ),
+        (
+            "local p: Player = ... p.RemoveCharacter() p.RemoveCharacter = 1",
+            &[
+                "1:25 wrong_sign p.RemoveCharacter",
+                "1:45 made_up p.RemoveCharacter",
+            ],
+        ),
+        (
+            "print(Enum.Finish.Matte.IsA('Finish'))",
+            &["1:25 wrong_sign Enum.Finish.Matte.IsA"],
+        ),
+        // Only on that class.
+        (
+            "local g: Gadget = ... g:RemoveCharacter()",
+            &["1:25 made_up g:RemoveCharacter"],
+        ),
+    ]);
+    let found = shop
+        .check("local p: Player = ... p.RemoveCharacter()")
+        .findings
+        .remove(0);
+    assert!(found.says.contains("with `:`"), "{found:?}");
+}
+
 /// Nothing counts as working that wasn't seen to work.
 #[test]
 fn an_old_name_that_nobody_tried_is_unsure() {
@@ -2815,6 +2972,30 @@ fn an_old_name_that_nobody_tried_is_unsure() {
     assert!(below.contains("`Gadget:Spin (method)`"), "{below}");
 }
 
+/// Then neither spelling can work, and the answer says so.
+#[test]
+fn an_untried_old_name_says_what_is_against_todays() {
+    let shop = Shop::new();
+    let says = |kind, script: &str| {
+        let found = shop.check_as(kind, script).findings.remove(0);
+        assert_eq!(found.reason, Reason::MaybeOldName, "{found:?}");
+        found.says
+    };
+    let server = Some(ScriptKind::Server);
+    let audit = "local v: Vault = ... v:audit()";
+    let told = says(server, audit);
+    assert!(told.contains("isn't right here either"), "{told}");
+    assert!(
+        told.contains("Only plugins may use `Vault:Audit`"),
+        "{told}"
+    );
+    // For a plugin's script there is nothing against it.
+    let told = says(Some(ScriptKind::Plugin), audit);
+    assert!(!told.contains("either"), "{told}");
+    let told = says(server, "local s: PluginShelf = ... s.height = 1");
+    assert!(told.contains("no script can set it"), "{told}");
+}
+
 /// The rule is about the first letter alone, and about what scripts have.
 #[test]
 fn a_name_that_is_not_an_old_one_stays_a_mistake() {
@@ -2826,6 +3007,15 @@ fn a_name_that_is_not_an_old_one_stays_a_mistake() {
         ),
         ("local v: Vault = ... v.moss = 1", &["1:24 made_up v.moss"]),
         // The class is known to be the one that lacks it.
+        // It is a Gadget and not the Rocket that has it. And `:` calls no property.
+        (
+            "Thing.new('Gadget'):launch()",
+            &["1:21 made_up Thing.new('Gadget'):launch"],
+        ),
+        (
+            "local s: PluginShelf = ... s:depth()",
+            &["1:30 made_up s:depth"],
+        ),
         (
             "yard:Fetch('Kettle'):spin()",
             &["1:22 made_up yard:Fetch('Kettle'):spin"],
@@ -2858,9 +3048,43 @@ fn an_old_name_is_closed_to_the_same_scripts() {
             ],
         )],
     );
-    let found = shop.check_as(Some(ScriptKind::Module), "local v: Vault = ... v:rebuild()");
-    let found = &found.findings[0];
-    assert_eq!(found.reason, Reason::OldName);
-    assert!(found.says.contains("old name"), "{found:?}");
-    assert!(found.says.contains("Only plugins may"), "{found:?}");
+    // Seen in Studio: such a property can't be read by either name, and a method can be got hold of.
+    for kind in [None, Some(ScriptKind::Module)] {
+        shop.finds_as(
+            kind,
+            &[
+                // Both spellings are one finding.
+                (
+                    "local v: Vault = ... print(v.plan, v.Plan) v.plan = 1",
+                    &[
+                        "1:30 maybe_not_allowed v.plan",
+                        "1:46 maybe_not_allowed v.plan",
+                    ],
+                ),
+                (
+                    "local v: Vault = ... v:rebuild()",
+                    &["1:24 old_name v:rebuild"],
+                ),
+            ],
+        );
+        let found = shop.check_as(kind, "local v: Vault = ... v:rebuild()");
+        let found = &found.findings[0];
+        assert!(found.says.contains("old name"), "{found:?}");
+        assert!(found.says.contains("Only plugins may"), "{found:?}");
+    }
+    // With our own tools it can be read, which have what a plugin has.
+    shop.finds_as(
+        Some(ScriptKind::Plugin),
+        &[
+            (
+                "local v: Vault = ... print(v.plan)",
+                &["1:30 old_name v.plan"],
+            ),
+            // And nobody can read this one.
+            (
+                "local v: Vault = ... print(v.echo)",
+                &["1:30 maybe_not_allowed v.echo"],
+            ),
+        ],
+    );
 }

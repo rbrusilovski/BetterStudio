@@ -1508,9 +1508,15 @@ fn old_names_seen_working_in_studio_are_no_mistakes() {
             "game:GetService('Players').PlayerAdded:connect(print)",
             Some((Reason::OldName, "RBXScriptSignal:Connect")),
         ),
+        // It can just as well be a child that is called that.
         (
-            "print(workspace.Camera)",
-            Some((Reason::OldName, "Workspace.CurrentCamera")),
+            "workspace.Camera:MoveTo(Vector3.zero)",
+            Some((Reason::MaybeChild, "")),
+        ),
+        // No script could read this one.
+        (
+            "print(workspace.streamingMinRadius)",
+            Some((Reason::MaybeNotAllowed, "")),
         ),
         (
             "local p = Instance.new('Part') p.anchored = true",
@@ -1518,7 +1524,7 @@ fn old_names_seen_working_in_studio_are_no_mistakes() {
         ),
         // Seen only with BetterStudio's own tools, and nobody tried the other.
         (
-            "print(Enum.AssetType.SpawnEffect)",
+            "print(Enum.PartType.Capsule)",
             Some((Reason::OnlyMentioned, "")),
         ),
         (

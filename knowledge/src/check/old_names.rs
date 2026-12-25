@@ -5,12 +5,13 @@
 //! look the names up.
 //!
 //! **Today's name with a small first letter works**, such as `part.brickColor`, for a member of a
-//! class. That was so for every one of about 3,700 that could be tried, but for a property that is
-//! `NotScriptable`, never. Such a name in small letters only, as `findfirstchild`, doesn't work.
+//! class. That was so for every one of about 3,700 that could be tried. Never for a property that is
+//! `NotScriptable`, and one that is closed to a script by a capability is closed by its old name too.
+//! Such a name in small letters only, as `findfirstchild`, doesn't work.
 //! What else there is stands in the lists here.
 
 /// Classes of which there was no object to try an old name on. A class that Roblox adds later isn't
-/// here, so its names count as tried.
+/// here, so its names count as tried: add it when the pinned commits move.
 const NOT_TRIED: &[&str] = &[
     "AnimationTrack",
     "AssetDeliveryProxy",
@@ -125,7 +126,6 @@ const OLD_MEMBERS: &[(&str, &str, &str)] = &[
     ("RBXScriptSignal", "connect", "Connect"),
     ("RBXScriptSignal", "connectParallel", "ConnectParallel"),
     ("RBXScriptSignal", "wait", "Wait"),
-    ("Workspace", "Camera", "CurrentCamera"),
 ];
 
 /// Members that work and have no other name in the reference: the type and the name.
@@ -206,4 +206,36 @@ pub(super) fn works_without_entry(of: &str, member: &str) -> bool {
 /// Whether Studio lists this item although the reference has no entry for it.
 pub(super) fn is_an_item_without_entry(of: &str, item: &str) -> bool {
     ITEMS_WITHOUT_ENTRY.contains(&(of, item))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    /// As many as were seen, and each once. A row that gets lost would bring a false mistake back.
+    #[test]
+    fn the_lists_have_every_name_that_was_seen() {
+        let items: HashSet<_> = OLD_ITEMS.iter().map(|(of, old, _)| (of, old)).collect();
+        assert_eq!((items.len(), OLD_ITEMS.len()), (25, 25));
+        assert!(OLD_ITEMS.iter().all(|(_, old, today)| old != today));
+        let without: HashSet<_> = ITEMS_WITHOUT_ENTRY.iter().collect();
+        assert_eq!((without.len(), ITEMS_WITHOUT_ENTRY.len()), (24, 24));
+        let not_tried: HashSet<_> = NOT_TRIED.iter().collect();
+        assert_eq!((not_tried.len(), NOT_TRIED.len()), (75, 75));
+        assert_eq!((OLD_MEMBERS.len(), NO_ENTRY.len()), (5, 3));
+    }
+
+    #[test]
+    fn nothing_for_plugins_or_of_studios_own_was_tried() {
+        for (class, expected) in [
+            ("Part", true),
+            ("PluginGui", false),
+            ("StudioService", false),
+            ("AnimationTrack", false),
+        ] {
+            assert_eq!(were_tried(class), expected, "{class}");
+        }
+    }
 }
