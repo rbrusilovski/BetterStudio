@@ -19,7 +19,7 @@ pub(super) struct Against {
     pub mark: String,
     /// Where it works, by that sentence.
     pub works_on: Option<Side>,
-    /// Whether it is only read, and nothing says that a script it is closed to fails then.
+    /// Whether every script gets hold of it, and nobody knows whether it is of any use there.
     pub may_be_read: bool,
 }
 
@@ -104,7 +104,9 @@ pub(super) fn against(
         None => {}
         Some(PLUGIN_CAPABILITY) if is_a_plugins => {}
         Some(PLUGIN_CAPABILITY) => {
-            let fails = sets || is == "method" || reading_fails(&text_of(snapshot, names, at)?);
+            // Seen in Studio: a game's scripts can't even read such a property. They can get hold of an
+            // event.
+            let fails = sets || ["method", "property"].contains(&is);
             return Ok(Some(Against {
                 reason: match is_the_games && fails {
                     true => Reason::PluginOnly,
@@ -185,15 +187,11 @@ fn closing_capability(
     Ok(closing.find(is_needed))
 }
 
-/// Whether Roblox's text about a property says that a script that only looks at it fails.
-fn reading_fails(text: &str) -> bool {
-    sentences(text).iter().any(|sentence| {
-        let words = words(sentence);
-        let has = |any: &[&str]| words.iter().any(|word| any.contains(&word.as_str()));
-        has(&["access", "accessing", "read", "reading"])
-            && has(&["error", "errors"])
-            && has(&[SCRIPT, "class.localscript"])
-    })
+/// Whether a script of every kind may read `at`, by its security.
+pub(super) fn is_open_to_read(snapshot: &Snapshot, names: &Names, at: At) -> Result<bool> {
+    let security = engine_data(snapshot, names, at, "security")?.unwrap_or_default();
+    let level = security.get("read").unwrap_or(&security);
+    Ok(level.as_str().unwrap_or(OPEN) == OPEN)
 }
 
 /// Whether a value of `datatype` can be changed, as far as the reference shows it: when nothing that
@@ -601,24 +599,6 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(side_in(sentence, None), expected, "{sentence}");
-        }
-    }
-
-    #[test]
-    fn a_text_can_say_that_looking_at_a_property_fails() {
-        for (text, expected) in [
-            (
-                "It boils. Reading this from a `Class.Script` gives an error.",
-                true,
-            ),
-            (
-                "Reading this is fine. A `Class.Script` can have an error.",
-                false,
-            ),
-            ("How to read an error.", false),
-            ("", false),
-        ] {
-            assert_eq!(reading_fails(text), expected, "{text}");
         }
     }
 
