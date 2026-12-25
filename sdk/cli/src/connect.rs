@@ -247,8 +247,9 @@ async fn connect(
                 .filter(|_| before.studio_id == chosen.studio_id)
         });
     report.studios = detail.studios().to_vec();
-    let mut listed = report.studios.iter();
-    let silent = listed.any(|s| s.studio_id == chosen.studio_id && s.state == "not_answering");
+    let state = (report.studios.iter())
+        .find(|s| s.studio_id == chosen.studio_id)
+        .map(|s| s.state.clone());
     let choice = StudioChoice {
         format_version: STUDIO_CHOICE_FORMAT_VERSION,
         studio_id: chosen.studio_id.clone(),
@@ -279,12 +280,16 @@ async fn connect(
             None => text.push_str(&format!("  {:<24} {status}\n", o.operation)),
         }
     }
-    if silent {
-        text.push_str(&format!(
+    match state.as_deref() {
+        Some("not_answering") => text.push_str(&format!(
             "That Studio isn't answering, so nothing can be done in it now: {WAIT_FOR_STUDIO}."
-        ));
-    } else {
-        text.push_str("Run `betterstudio doctor` any time to see what's ready.");
+        )),
+        // Its id may be another one once it has a place, so the choice may not last.
+        Some("starting") => text.push_str(
+            "No place is open in that Studio, so nothing can be done in it now: open a place in \
+             it, then run `betterstudio connect` again.",
+        ),
+        _ => text.push_str("Run `betterstudio doctor` any time to see what's ready."),
     }
     out.human(&text);
     Ok(())
@@ -354,6 +359,7 @@ fn list_ids(studios: &[ListedStudio]) -> String {
         .iter()
         .map(|s| match &s.name {
             Some(name) => format!("{} ({name})", s.studio_id),
+            None if s.state == "starting" => format!("{} (no place open)", s.studio_id),
             None => s.studio_id.clone(),
         })
         .collect::<Vec<_>>()
@@ -364,26 +370,28 @@ fn list_ids(studios: &[ListedStudio]) -> String {
 fn state_note(state: &str) -> &'static str {
     match state {
         "ready" => "",
-        "starting" => "  (still starting)",
+        "starting" => "  (no place open)",
         "not_answering" => "  (not answering now)",
         _ => "  (not ready)",
     }
+}
+
+/// One Studio in the numbered list.
+fn choice_line(number: usize, s: &ListedStudio) -> String {
+    let name = s.name.as_ref().map(|n| format!("  {n}"));
+    format!(
+        "  {number}. {}{}{}",
+        s.studio_id,
+        name.unwrap_or_default(),
+        state_note(&s.state)
+    )
 }
 
 /// A numbered list on the terminal; the person picks one, even when only one is open.
 fn pick(studios: &[ListedStudio]) -> Result<ListedStudio, FrontDoorError> {
     eprintln!("Open Studios:");
     for (i, s) in studios.iter().enumerate() {
-        eprintln!(
-            "  {}. {}{}{}",
-            i + 1,
-            s.studio_id,
-            s.name
-                .as_ref()
-                .map(|n| format!("  {n}"))
-                .unwrap_or_default(),
-            state_note(&s.state)
-        );
+        eprintln!("{}", choice_line(i + 1, s));
     }
     let answer = ask(&format!(
         "Which Studio should BetterStudio talk to? [1-{}] ",
@@ -403,9 +411,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_lists_say_which_studio_has_no_place() {
+        let studio = |id: &str, name: Option<&str>, state: &str| ListedStudio {
+            studio_id: id.into(),
+            name: name.map(str::to_string),
+            mode: None,
+            state: state.into(),
+        };
+        let studios = [
+            studio("a", Some("Game"), "ready"),
+            studio("b", None, "starting"),
+            studio("c", None, "not_answering"),
+        ];
+        assert_eq!(list_ids(&studios), "a (Game), b (no place open), c");
+        assert_eq!(choice_line(1, &studios[0]), "  1. a  Game");
+        assert_eq!(choice_line(2, &studios[1]), "  2. b  (no place open)");
+    }
+
+    #[test]
     fn only_a_ready_studio_is_listed_without_a_note() {
         assert_eq!(state_note("ready"), "");
-        assert!(state_note("starting").contains("still starting"));
+        assert!(state_note("starting").contains("no place open"));
         assert!(state_note("not_answering").contains("not answering"));
         assert!(state_note("something a newer daemon says").contains("not ready"));
     }

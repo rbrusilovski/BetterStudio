@@ -295,7 +295,7 @@ const steps = {
     if (!out.closed) throw new Error("Studio didn't close the place, so nothing was reopened");
     // The window's id can change some seconds after the close, so list again until an open works. Only a window with
     // nothing open can take it, so somebody's own place is never touched. A window that
-    // is still loading one has no name yet either, but a different state.
+    // is still loading one may have no name yet either; what its state says then isn't recorded.
     // A window with the copy's name counts only after this step asked for it, so the one just closed never does.
     let windows = [];
     let asked = false;

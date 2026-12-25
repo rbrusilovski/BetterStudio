@@ -403,6 +403,9 @@ const BUSY: &str = "busy";
 pub(crate) const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio doctor` again; if Studio \
                                still doesn't answer, look at its window: it may be frozen";
 
+/// What to do when no Studio is open, or none has a place open.
+const OPEN_A_PLACE: &str = "open a place in Roblox Studio with its MCP server on";
+
 /// What to do when Studio's tools aren't what BetterStudio was built against.
 const UPDATE: &str = "update Studio and restart it once; if it is up to date, update BetterStudio";
 
@@ -507,7 +510,7 @@ fn next_steps(operations: &[OperationReadiness], no_list: Option<NoList>) -> Str
     for o in operations.iter().filter(|o| needs_something(o)) {
         let step = match o.reason.as_deref() {
             Some("contract") => UPDATE,
-            Some("no_studio") => "open a place in Roblox Studio with its MCP server on",
+            Some("no_studio") => OPEN_A_PLACE,
             Some("os") => "use BetterStudio's Studio operations on Windows or macOS",
             Some("not_checked") if no_list == Some(NoList::Unusable) => UPDATE,
             Some("not_checked") => "fix the checks above (not checked yet)",
@@ -612,6 +615,8 @@ fn studio_checks(
         .iter()
         .filter(|s| s.state == "not_answering")
         .collect();
+    // A Studio on its start page is listed too.
+    let no_place = studios.iter().filter(|s| s.state == "starting").count();
     checks.push(match choice {
         Err(err) => check("studio_choice", CheckState::Failed, err.message.clone()),
         Ok(None) => check(
@@ -732,22 +737,42 @@ fn studio_checks(
         check(
             "studio_instances",
             CheckState::NotReady,
-            "no Studio is open: open a place in Roblox Studio with its MCP server on",
+            format!("no Studio is open: {OPEN_A_PLACE}"),
         )
     } else {
-        let open = format!("{} Studio(s) open", studios.len());
-        let (state, reason) = if silent.is_empty() {
-            (CheckState::Ok, open)
-        } else if silent.len() < studios.len() {
-            let reason = format!("{open}, {} of them not answering", silent.len());
-            (CheckState::Ok, reason)
-        } else {
-            let reason = format!("{open}, but not answering: {WAIT_FOR_STUDIO}");
-            (CheckState::NotReady, reason)
-        };
+        let (state, reason) = open_studios(studios.len(), silent.len(), no_place);
         with(check("studio_instances", state, reason), json!(studios))
     });
     checks
+}
+
+/// What the check of the open Studios says of `open` of them (at least one), of which `silent` don't
+/// answer and `no_place` have no place open. It is `ok` when any other is left.
+fn open_studios(open: usize, silent: usize, no_place: usize) -> (CheckState, String) {
+    if no_place == open {
+        let which = if open == 1 {
+            "Studio is open, but no place is open in it".to_string()
+        } else {
+            format!("{open} Studio(s) open, but no place is open in any of them")
+        };
+        return (CheckState::NotReady, format!("{which}: {OPEN_A_PLACE}"));
+    }
+    if silent == open {
+        let reason = format!("{open} Studio(s) open, but not answering: {WAIT_FOR_STUDIO}");
+        return (CheckState::NotReady, reason);
+    }
+    let mut reason = format!("{open} Studio(s) open");
+    if silent > 0 {
+        reason.push_str(&format!(", {silent} of them not answering"));
+    }
+    if no_place > 0 {
+        reason.push_str(&format!(", {no_place} of them with no place open"));
+    }
+    if silent + no_place < open {
+        return (CheckState::Ok, reason);
+    }
+    let reason = format!("{reason}: {OPEN_A_PLACE}; {WAIT_FOR_STUDIO}");
+    (CheckState::NotReady, reason)
 }
 
 fn render(report: &DoctorReport, code: u8) -> String {
@@ -878,6 +903,34 @@ mod tests {
         view.server = serde_json::from_value(error).unwrap();
         assert_eq!(why_no_list(&view), None);
         assert_eq!(reason_beside(&view).as_deref(), Some("os"));
+    }
+
+    #[test]
+    fn the_open_studios_are_ok_only_when_one_has_a_place_and_answers() {
+        let says = |open, silent, no_place| {
+            let (state, reason) = open_studios(open, silent, no_place);
+            (state == CheckState::Ok, reason)
+        };
+        assert_eq!(says(2, 0, 0), (true, "2 Studio(s) open".into()));
+        assert_eq!(
+            says(3, 1, 1),
+            (
+                true,
+                "3 Studio(s) open, 1 of them not answering, 1 of them with no place open".into()
+            )
+        );
+        assert!(says(1, 0, 1).1.starts_with("Studio is open, but no place"));
+        assert!(
+            says(2, 0, 2)
+                .1
+                .starts_with("2 Studio(s) open, but no place")
+        );
+        for (open, silent, no_place) in [(1, 0, 1), (2, 0, 2), (1, 1, 0), (2, 1, 1)] {
+            let (ok, reason) = says(open, silent, no_place);
+            assert!(!ok, "{reason}");
+            assert_eq!(reason.contains(OPEN_A_PLACE), no_place > 0, "{reason}");
+            assert_eq!(reason.contains(WAIT_FOR_STUDIO), silent > 0, "{reason}");
+        }
     }
 
     #[test]

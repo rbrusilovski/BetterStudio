@@ -200,6 +200,29 @@ fn connect_with_no_studio_open_exits_7() {
     env.stop_and_check();
 }
 
+/// Studio on its start page can be chosen by its id, so the list says that it has no place.
+#[test]
+fn connect_says_which_open_studio_has_no_place() {
+    let env = Env::with_scenario("normal,playtest=start_page");
+    let _guard = Started::new(&env);
+    let project = project(AccessLevel::ReadWrite);
+    let run = env.cli(&["connect", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 2, "{run:?}");
+    let expected = format!("open Studios: {STUDIO} (no place open)");
+    assert!(run.stderr.contains(&expected), "{run:?}");
+    // Chosen all the same: whoever passes the id hears it too, and what to do.
+    let folder = arg(project.path());
+    let run = env.cli(&["connect", "--studio", STUDIO, "--project", &folder]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.stdout
+            .contains("No place is open in that Studio, so nothing can be done in it now: open a"),
+        "{run:?}"
+    );
+    assert!(!run.stdout.contains("betterstudio doctor"), "{run:?}");
+    env.stop_and_check();
+}
+
 #[test]
 fn connect_a_second_time_replaces_the_choice() {
     let env = Env::new();
