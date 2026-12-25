@@ -210,6 +210,16 @@ fn connect_says_which_open_studio_has_no_place() {
     assert_eq!(run.code, 2, "{run:?}");
     let expected = format!("open Studios: {STUDIO} (no place open)");
     assert!(run.stderr.contains(&expected), "{run:?}");
+    // Chosen all the same: whoever passes the id hears it too, and what to do.
+    let folder = arg(project.path());
+    let run = env.cli(&["connect", "--studio", STUDIO, "--project", &folder]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.stdout
+            .contains("No place is open in that Studio, so nothing can be done in it now: open a"),
+        "{run:?}"
+    );
+    assert!(!run.stdout.contains("betterstudio doctor"), "{run:?}");
     env.stop_and_check();
 }
 

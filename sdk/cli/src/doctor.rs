@@ -615,7 +615,7 @@ fn studio_checks(
         .iter()
         .filter(|s| s.state == "not_answering")
         .collect();
-    // On its start page Studio lists itself too, the same way as while it loads a place.
+    // A Studio on its start page is listed too.
     let no_place = studios.iter().filter(|s| s.state == "starting").count();
     checks.push(match choice {
         Err(err) => check("studio_choice", CheckState::Failed, err.message.clone()),
@@ -918,6 +918,12 @@ mod tests {
                 true,
                 "3 Studio(s) open, 1 of them not answering, 1 of them with no place open".into()
             )
+        );
+        assert!(says(1, 0, 1).1.starts_with("Studio is open, but no place"));
+        assert!(
+            says(2, 0, 2)
+                .1
+                .starts_with("2 Studio(s) open, but no place")
         );
         for (open, silent, no_place) in [(1, 0, 1), (2, 0, 2), (1, 1, 0), (2, 1, 1)] {
             let (ok, reason) = says(open, silent, no_place);
