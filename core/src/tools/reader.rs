@@ -145,9 +145,14 @@ pub(super) fn no_private_copy(why: &str) -> OperationError {
     )
 }
 
-/// Reads files, or checks a script, and gives the exit code, if this program was started for that.
+/// Reads files, checks a script or, on Windows, starts Blender in its sandbox, and gives the exit code, if
+/// this program was started for that.
 /// Every program that can be the daemon calls this before anything else.
 pub fn read_if_asked() -> Option<ExitCode> {
+    #[cfg(windows)]
+    if let Some(code) = betterstudio_toolkit::blender::sandbox::start_if_asked() {
+        return Some(code);
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(READ)) {
         return betterstudio_knowledge::check::check_if_asked();

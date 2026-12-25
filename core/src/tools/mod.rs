@@ -389,7 +389,7 @@ impl ToolRun<'_> {
                     "the sandbox around Blender doesn't hold on this computer: what ran in it could {}. \
                      {when}. Running it again won't help. Tell the person: BetterStudio needs a fix, \
                      perhaps because the system was updated",
-                    what.join(" and ")
+                    what.join(" and ").replace('_', " ")
                 ),
                 json!({ "reason": "sandbox_open", "got_through": what }),
             );

@@ -19,9 +19,14 @@ pub(crate) const BLENDER: (&str, &str) = (
 );
 
 /// How to put a missing or unsuitable Blender right, for the person.
-const FIX: &str = "ask the person to install Blender 5.2 or later from https://www.blender.org, or, \
-                   if it isn't in the usual place, to run `betterstudio blender use <program>` in a \
-                   terminal";
+const FIX: &str = if cfg!(windows) {
+    "ask the person to install Blender 5.2 or later from https://www.blender.org in Program Files, where its \
+     installer puts it and where BetterStudio's sandbox can start it. If it is there and another one is taken, \
+     they can run `betterstudio blender use <program>` in a terminal"
+} else {
+    "ask the person to install Blender 5.2 or later from https://www.blender.org, or, if it isn't in the usual \
+     place, to run `betterstudio blender use <program>` in a terminal"
+};
 
 /// Where to look for Blender.
 #[derive(Debug, Clone)]

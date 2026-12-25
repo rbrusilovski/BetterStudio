@@ -231,7 +231,7 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 
 A skill that is in the lock but not on this computer gives the ID, version and checksum, and says whether to update BetterStudio or ask the person for the folder. If BetterStudio has it, it is simply put back. A skill another one needs can't be removed. If it is missing anyway, the one that needs it stops and names it.
 
-The person's approvals are in `.betterstudio/approved-skills.json` in their home folder, where 2A keeps the choice of Blender. Listing, inspecting, the start of a session and every command with a use ID check them. The `AGENTS.md` block doesn't: it is the same on every computer, and shows only the ID of a skill from a folder. For a package with no yes here, listing and inspecting give only the ID, version and checksum, and say that a person must approve it. The start of a session doesn't list it. It says in one line how many skills wait for a yes.
+The person's approvals are in `.betterstudio/approved-skills.json` in their home folder, where 2A keeps the choice of Blender. Listing, inspecting, the start of a session and every command with a use ID check them. The `AGENTS.md` block doesn't: it is the same on every computer, and shows only the ID of a skill from a folder. For a package with no yes here, listing and inspecting give only the ID, version and checksum, and say that a person must approve it. The start of a session doesn't list it. It says in one line how many of the project's skills can't be used here, which counts those that wait for a yes, and that `skills.list` says why.
 
 ## `betterstudio.overrides/<id>.toml`
 
@@ -272,6 +272,7 @@ On the command line they are `betterstudio skills list` and so on. It also has `
 
 - The same lock file gives the same block on every computer. The words around the list are fixed for `v1`, which the first marker names. Skills are in order of ID.
 - A skill with `from` `betterstudio` gets its `use_when` line. One from a folder gets only its ID and "ask `betterstudio skills list` when to use it", on every computer, also where it is approved.
+- **Over MCP the list is in the server's instructions,** in words of its own (`sdk/cli/src/mcp/skills.rs`). It is made for this computer at the start of each session, so there a skill from a folder that was approved here does get its line, and one that isn't ready is only counted.
 - A computer that can't make a line, because its BetterStudio is older and doesn't have that skill or because `from` isn't true, leaves the block as it is and says so.
 
 ## Counting tokens
@@ -291,7 +292,7 @@ Take the text as UTF-8, as it is sent. For a page over MCP or on the command lin
 
 With `--json`, the command line sends the page inside the result envelope. That costs more, and the limits don't cover it, so the index tells agents to use the plain form.
 
-The 1,000 at the start covers one route: the two `skills` tools over MCP, or the `AGENTS.md` block. The block is for agents without MCP. An agent that reads both gets up to 2,000, and `skills index --write` says so.
+The 1,000 at the start covers one route: the two `skills` tools over MCP, or the `AGENTS.md` block. Over MCP the list of the project's skills in the server's instructions may take 350 more (decision 0019 rule 11, changed 2026-12-24). The block is for agents without MCP. An agent that reads both gets up to about 2,400, and `skills index --write` says so.
 
 ## What we measured
 
@@ -305,6 +306,8 @@ On 2026-12-23, on Linux, with throwaway scripts.
 | Seven tools, today | 24,162 | 11,144 | about 5,260 to 5,600 |
 | [The sketch](session-start-sketch.json), without skills | 5,192 | 2,685 | |
 | The sketch's two skills tools, with no skill listed | 1,416 | 737 | |
+
+On 2026-12-24 the start was 4,645 with no skill in the project, 398 of it instructions, and at most 5,000 with as many skills as the list takes, also with `--read-only`. The target is 5,000 since then.
 
 The sketch has every field rule 11 keeps. That leaves 263 tokens for the project's skills: about 5 lines like the example's, and one line for skills that wait for a yes. If the lines don't all fit, only IDs are listed. The sketch shows the size, not the wording, and no agent has tried it. The spec's 1,000 to 2,000 (§13.5) doesn't say how to count. Public tokenizers give the whole sketch about 1,500.
 
