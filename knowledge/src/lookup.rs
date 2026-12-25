@@ -846,8 +846,8 @@ impl Reference {
             Some(then) if then.len() < SHORT_ID || !now.starts_with(then) => {
                 Err(Refused::Query(format!(
                     "a person has switched this computer to another copy of the sources since that \
-                     answer, so its rest can't be read any more: ask again from the start, without \
-                     `from` and `snapshot`. Answers are from the snapshot {} now",
+                     answer, so its rest can't be read any more: ask again from the start. Answers are \
+                     from the snapshot {} now",
                     self.short_id()
                 )))
             }

@@ -103,7 +103,8 @@ pub fn refused_since(
         let mut known = accepted.repositories.iter();
         let Some(repo) = known.find(|repo| &repo.name == name) else {
             return Some(format!(
-                "it has files of {name}, which isn't an accepted source"
+                "it has files of {}, which isn't an accepted source",
+                shown(name)
             ));
         };
         for license in &repo.licenses {
@@ -116,7 +117,8 @@ pub fn refused_since(
         let mut its = files.iter().filter(|(id, _)| *id == source.id);
         if let Some((_, path)) = its.find(|(_, path)| !repo.takes(path)) {
             return Some(format!(
-                "it has {path} of {name}, which isn't accepted any more"
+                "it has {} of {name}, which isn't accepted any more",
+                shown(path)
             ));
         }
     }

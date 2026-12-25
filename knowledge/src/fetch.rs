@@ -39,6 +39,8 @@ pub struct Fetched {
     pub manifest: Manifest,
     /// What became of it.
     pub now: Now,
+    /// Whether an update waited before, which is gone.
+    pub waiting_deleted: bool,
     /// Whether the snapshot it replaced, if any, is gone from the disk. One still open on Windows
     /// is deleted by the next fetch.
     pub old_one_deleted: bool,
@@ -119,28 +121,36 @@ pub fn fetch(
         )
     })?;
     // It would be replaced anyway, and with it there would be four copies for a moment.
+    let waiting_deleted = change.has(Spare::Waiting).unwrap_or_default();
     change.delete_spare(Spare::Waiting)?;
     progress("building the snapshot");
-    let manifest = store::write(
-        building.folder(),
-        Content {
-            studio_build: &studio_build,
-            sources: from,
-            records: &records,
-            notices: &notices,
-            engine_data: !place.engine_data_refused(),
-        },
-    )?;
-    limits::check(&Snapshot::open(building.folder())?, sources)?;
-    let now = becomes(place, &manifest)?;
-    let old_one_deleted = match now {
-        Now::InUse | Now::Same => change.put_in_use(building)?,
-        Now::Waits => change.put_aside(building, &manifest, Spare::Waiting)?,
+    let content = Content {
+        studio_build: &studio_build,
+        sources: from,
+        records: &records,
+        notices: &notices,
+        engine_data: !place.engine_data_refused(),
     };
-    Ok(Fetched {
-        manifest,
-        now,
-        old_one_deleted,
+    let finish = || {
+        let manifest = store::write(building.folder(), content)?;
+        limits::check(&Snapshot::open(building.folder())?, sources)?;
+        let now = becomes(place, &manifest)?;
+        let old_one_deleted = match now {
+            Now::InUse | Now::Same => change.put_in_use(building)?,
+            Now::Waits => change.put_aside(building, Spare::Waiting)?,
+        };
+        Ok(Fetched {
+            manifest,
+            now,
+            waiting_deleted,
+            old_one_deleted,
+        })
+    };
+    finish().map_err(|mut err: Error| {
+        if waiting_deleted {
+            err.message += ". The update that waited is gone: it was deleted to make room";
+        }
+        err
     })
 }
 
@@ -263,7 +273,7 @@ pub enum Removed {
     NoSnapshot,
     /// The snapshot was damaged, so all of it was deleted.
     DamagedDeleted,
-    /// It had none.
+    /// No copy had any.
     AlreadyGone(Manifest),
     /// It is gone, and everything else is still there.
     Done(Manifest),
@@ -285,8 +295,11 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
     change.delete_spare(Spare::Waiting)?;
     let snapshot = match place.open() {
         Ok(snapshot) => snapshot,
-        Err(err) if err.kind == ErrorKind::NoSnapshot => return Ok(Removed::NoSnapshot),
-        Err(err) if err.kind == ErrorKind::Damaged => {
+        Err(err) if err.kind == ErrorKind::NoSnapshot && !change.any_copy()? => {
+            return Ok(Removed::NoSnapshot);
+        }
+        // Without a name, none can be read, and each could still have it.
+        Err(err) if matches!(err.kind, ErrorKind::NoSnapshot | ErrorKind::Damaged) => {
             return if change.delete_all()? {
                 Ok(Removed::DamagedDeleted)
             } else {
@@ -299,10 +312,17 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
     if !snapshot.manifest().engine_data && snapshot.manifest().revision == REVISION {
         let manifest = snapshot.manifest().clone();
         drop(snapshot);
-        return if remove_from_the_one_before(place, &change)? && change.nothing_unused_left() {
-            Ok(Removed::AlreadyGone(manifest))
-        } else {
+        // A removal that was cut off can have left it there.
+        let was_before = match place.open_spare(Spare::Before) {
+            Ok(before) => before.is_some_and(|before| before.manifest().engine_data),
+            Err(_) => true,
+        };
+        return if !(remove_from_the_one_before(place, &change)? && change.nothing_unused_left()) {
             still_there()
+        } else if was_before {
+            Ok(Removed::Done(manifest))
+        } else {
+            Ok(Removed::AlreadyGone(manifest))
         };
     }
     let building = change.build()?;
@@ -343,7 +363,8 @@ fn remove_from_the_one_before(place: &Place, change: &Change<'_>) -> Result<bool
     let building = change.build()?;
     let copied = before.copy_without_engine_data(building.folder());
     drop(before);
-    change.put_aside(building, &copied?, Spare::Before)
+    copied?;
+    change.put_aside(building, Spare::Before)
 }
 
 /// Lets the next fetch bring row 3b back.

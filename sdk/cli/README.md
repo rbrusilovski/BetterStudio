@@ -25,7 +25,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `doctor` | read-only | never |
 | `sync status` | read-only | never |
 | `evidence list`, `evidence inspect --id ID` | read-only | never |
-| `knowledge status`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
+| `knowledge status`, `knowledge changes`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, what an update that waits would change, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
 | `knowledge lookup <name>...` | read-only: exact Roblox API names in that copy, the same answer as `knowledge.lookup`; needs no daemon and no project | never |
 | `knowledge search <question>`, `knowledge read <page>` | read-only: passages of that copy for a plain question, with our own findings, and a page of it, the same answers as `knowledge.search` and `knowledge.read`; need no daemon and no project | never |
 | `knowledge check <file>` | read-only: made-up, misplaced and outdated Roblox names in one Luau script by that copy, and names that this kind of script may not use (`--kind`, where the file's name doesn't tell it), the same answer as `knowledge.check`; never runs it, needs no daemon and no project. Exits 0 whatever it finds, and 1 when it wasn't done after 4 s or broke down | never |
@@ -43,7 +43,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `blender use <program>` | changing: the person chooses which Blender the tools run; asks in a terminal, with no `--yes` and no `--json` | never |
 | `asset approve-upload <file>` | changing: the person says yes to importing one file into Studio by hand, which uploads it to Roblox; writes only `.betterstudio/imports/` in their home folder; asks in a terminal, with no `--yes` and no `--json`; `--take-back` ends an earlier yes for the file instead ([`docs/upload-by-hand.md`](../../docs/upload-by-hand.md)) | never |
 | `daemon start`, `daemon stop`, `daemon run` | changing | `start` and `run` do |
-| `knowledge fetch`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, outside every project; `fetch` uses the internet | never |
+| `knowledge fetch`, `use`, `discard`, `back`, `remove-engine-data` | changing: only the knowledge snapshots, outside every project; `fetch` uses the internet, and its update waits until `use` | never |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
 
 Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, for `knowledge lookup`, `search`, `read` and `check` that operation's output (`op describe knowledge.lookup` has the schema), otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).

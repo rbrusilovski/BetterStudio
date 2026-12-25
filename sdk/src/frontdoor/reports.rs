@@ -350,7 +350,8 @@ pub struct KnowledgeReport {
     /// The update that waits, when there is one. No answer comes from it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<KnowledgeSnapshot>,
-    /// The snapshot from before the last update, when `knowledge back` could return to it.
+    /// The snapshot from before the last update, when there is one. `notes` says whether
+    /// `knowledge back` can return to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<KnowledgeSnapshot>,
     /// What the update that waits would change, after `knowledge fetch` and `knowledge changes`.
@@ -378,10 +379,11 @@ pub struct KnowledgeChanges {
     pub pages_gone: KnowledgeList,
     /// Pages whose title or text differs.
     pub pages_changed: KnowledgeList,
-    /// BetterStudio's listed disagreements with a page that says something else now, or is gone.
+    /// BetterStudio's listed disagreements with a page that changed anywhere, is new or is gone.
     /// Somebody has to read them again. Always all of them.
     pub disagreements: Vec<KnowledgeDisagreement>,
-    /// Whether the engine data wasn't compared, because only one of the two has it.
+    /// Whether the engine data wasn't compared, because only one of the two has it. Then a
+    /// name counts as deprecated only when its text says so.
     pub engine_data_not_compared: bool,
 }
 
@@ -401,8 +403,10 @@ pub struct KnowledgeList {
 pub struct KnowledgeDisagreement {
     /// What it is about, in our words.
     pub about: String,
-    /// The pages that changed or are gone.
+    /// The pages that changed, are new or are gone.
     pub pages: Vec<String>,
+    /// Whether the part of a page that the disagreement rests on changed too, not only the rest.
+    pub in_its_part: bool,
     /// Our findings that take part in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<String>,

@@ -23,7 +23,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::store::{DATABASE, FETCH_AGAIN, MANIFEST, Manifest, NOTICES, Snapshot, damaged};
+use crate::store::{DATABASE, FETCH_AGAIN, MANIFEST, NOTICES, Snapshot, damaged, file_sha256};
 
 /// Overrides the folder. It must be an absolute path.
 pub const FOLDER_ENV: &str = "BETTERSTUDIO_KNOWLEDGE_DIR";
@@ -58,11 +58,12 @@ struct Current {
     waiting: Value,
 }
 
-/// A copy that isn't in use, and what was in it when it was put aside.
+/// A copy that isn't in use, and the hash of its manifest when it was put aside. The manifest holds
+/// the hashes of the other files, so nothing in the copy can change unseen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Kept {
     snapshot: String,
-    content_id: String,
+    manifest_sha256: String,
 }
 
 impl Kept {
@@ -86,6 +87,8 @@ pub(crate) struct Copies {
     in_use: Option<Uuid>,
     before: Option<Kept>,
     waiting: Option<Kept>,
+    /// Something stands where another copy should be named, and nobody can tell which one.
+    unclear: bool,
 }
 
 impl Copies {
@@ -240,7 +243,7 @@ impl Place {
         }
         let snapshot = Snapshot::open(&folder)?;
         snapshot.verify()?;
-        if snapshot.manifest().content_id != kept.content_id {
+        if snapshot.manifest_sha256() != kept.manifest_sha256 {
             return Err(damaged("it isn't what it was when it was put aside"));
         }
         Ok(Some(snapshot))
@@ -331,12 +334,57 @@ impl Place {
                 format!("the knowledge folder's {CURRENT} is damaged. {FETCH_AGAIN}"),
             ));
         };
-        let kept = |value| serde_json::from_value::<Kept>(value).ok();
+        let mut unclear = false;
+        let mut kept = |value: Value| {
+            let named = !value.is_null();
+            let kept = serde_json::from_value::<Kept>(value).ok();
+            let kept = kept.filter(|kept| kept.id().is_some());
+            unclear |= named && kept.is_none();
+            kept
+        };
+        let (before, waiting) = (kept(read.before), kept(read.waiting));
         Ok(Copies {
             in_use: Some(in_use),
-            before: kept(read.before),
-            waiting: kept(read.waiting),
+            before,
+            waiting,
+            unclear,
         })
+    }
+
+    /// Refuses when nobody can tell which copy is which. Then nothing may be deleted, except by a
+    /// fetch, which puts a new copy in place first, and by a removal of the engine data.
+    pub fn check_names(&self) -> Result<()> {
+        let clear = match self.copies() {
+            Ok(copies) if copies.in_use.is_none() => self.whole_copies()?.is_empty(),
+            Ok(copies) => !copies.unclear,
+            Err(err) if err.kind == ErrorKind::Damaged => false,
+            Err(err) => return Err(err),
+        };
+        if clear {
+            return Ok(());
+        }
+        Err(Error::new(
+            ErrorKind::Damaged,
+            format!(
+                "the knowledge folder's {CURRENT} is missing or damaged, so nobody can tell which \
+                 copy is which. Nothing was deleted. {FETCH_AGAIN}: it gets a new copy, and deletes \
+                 those that have no name any more"
+            ),
+        ))
+    }
+
+    /// The folders of snapshots that were written to the end. What a fetch that was cut off left has
+    /// no manifest yet.
+    fn whole_copies(&self) -> Result<Vec<PathBuf>> {
+        let entries = match fs::read_dir(&self.root) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries.map_err(|err| Error::io("look in the knowledge folder", &err))?,
+        };
+        let folders = entries.flatten().map(|entry| entry.path());
+        let whole = |folder: &PathBuf| {
+            snapshot_id(&name_of(folder)).is_some() && folder.join(MANIFEST).exists()
+        };
+        Ok(folders.filter(whole).collect())
     }
 
     /// Takes the one turn to change the folder, making it first if needed. Held until dropped,
@@ -373,7 +421,9 @@ impl Place {
         }
         let change = Change { place: self, lock };
         // Left over from a fetch that was cut off. One still open on Windows waits for next time.
-        let _ = change.delete_unused();
+        if self.check_names().is_ok() {
+            let _ = change.delete_unused();
+        }
         Ok(change)
     }
 }
@@ -440,10 +490,10 @@ impl Change<'_> {
 
     /// Keeps `built` beside the snapshot in use, as the one `which` says, in place of what was
     /// there. Returns whether nothing of what was replaced is left on disk.
-    pub fn put_aside(&self, built: Building, manifest: &Manifest, which: Spare) -> Result<bool> {
+    pub fn put_aside(&self, built: Building, which: Spare) -> Result<bool> {
         let kept = Some(Kept {
             snapshot: built.id.to_string(),
-            content_id: manifest.content_id.clone(),
+            manifest_sha256: file_sha256(&built.folder.join(MANIFEST))?,
         });
         let mut to = self.place.copies()?;
         match which {
@@ -463,23 +513,30 @@ impl Change<'_> {
     }
 
     /// Uses the copy that `which` says. The one in use so far takes the other's place: it is the
-    /// one before after an update, and waits after going back, unless something newer does. It is
-    /// deleted instead when it is damaged, which `in_use` being `None` says.
-    pub fn use_spare(&self, which: Spare, in_use: Option<&Manifest>) -> Result<bool> {
+    /// one before after an update, and waits after going back, unless `newer_waits`. It is deleted
+    /// instead when it is damaged, which `in_use` being `None` says. Otherwise that is the hash of
+    /// its manifest.
+    pub fn use_spare(
+        &self,
+        which: Spare,
+        in_use: Option<String>,
+        newer_waits: bool,
+    ) -> Result<bool> {
         let was = self.place.copies()?;
-        let left = in_use.zip(was.in_use).map(|(manifest, id)| Kept {
+        let left = in_use.zip(was.in_use).map(|(manifest_sha256, id)| Kept {
             snapshot: id.to_string(),
-            content_id: manifest.content_id.clone(),
+            manifest_sha256,
         });
         let (before, waiting) = match which {
             Spare::Waiting => (left.or(was.before.clone()), None),
-            Spare::Before if self.has(Spare::Waiting)? => (None, was.waiting.clone()),
+            Spare::Before if newer_waits => (None, was.waiting.clone()),
             Spare::Before => (None, left),
         };
         let to = Copies {
             in_use: was.spare(which).and_then(Kept::id),
             before,
             waiting,
+            unclear: false,
         };
         self.switch(&to)?;
         Ok(self.delete_unused())
@@ -489,7 +546,7 @@ impl Change<'_> {
     /// makes the room that saying so takes. Returns whether nothing of it is left on disk.
     pub fn delete_spare(&self, which: Spare) -> Result<bool> {
         let mut to = match self.place.copies() {
-            // Then no copy has a name any more, and all of them are deleted already.
+            // Then no copy has a name any more. What the caller puts in place clears up.
             Err(err) if err.kind == ErrorKind::Damaged => return Ok(true),
             copies => copies?,
         };
@@ -567,13 +624,18 @@ impl Change<'_> {
         done.map_err(|err| Error::io("save the choice about engine data", &err))
     }
 
+    /// Whether there is a snapshot that was written to the end, named or not.
+    pub fn any_copy(&self) -> Result<bool> {
+        Ok(!self.place.whole_copies()?.is_empty())
+    }
+
     /// Whether every snapshot on disk is one that `current.json` names.
     pub fn nothing_unused_left(&self) -> bool {
         self.delete_unused()
     }
 
-    /// Deletes every snapshot folder that `current.json` doesn't name. Only folders named like one
-    /// are touched.
+    /// Deletes every snapshot folder that `current.json` doesn't name, all of them when it can't be
+    /// read: see [`Place::check_names`]. Only folders named like one are touched.
     fn delete_unused(&self) -> bool {
         let kept: Vec<Uuid> = match self.place.copies() {
             Ok(copies) => copies.ids().collect(),

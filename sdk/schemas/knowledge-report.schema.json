@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "before": {
-      "description": "The snapshot from before the last update, when `knowledge back` could return to it.",
+      "description": "The snapshot from before the last update, when there is one. `notes` says whether\n`knowledge back` can return to it.",
       "anyOf": [
         {
           "$ref": "#/$defs/KnowledgeSnapshot"
@@ -75,14 +75,14 @@
       "type": "object",
       "properties": {
         "disagreements": {
-          "description": "BetterStudio's listed disagreements with a page that says something else now, or is gone.\nSomebody has to read them again. Always all of them.",
+          "description": "BetterStudio's listed disagreements with a page that changed anywhere, is new or is gone.\nSomebody has to read them again. Always all of them.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/KnowledgeDisagreement"
           }
         },
         "engine_data_not_compared": {
-          "description": "Whether the engine data wasn't compared, because only one of the two has it.",
+          "description": "Whether the engine data wasn't compared, because only one of the two has it. Then a\nname counts as deprecated only when its text says so.",
           "type": "boolean"
         },
         "names_added": {
@@ -181,8 +181,12 @@
             "type": "string"
           }
         },
+        "in_its_part": {
+          "description": "Whether the part of a page that the disagreement rests on changed too, not only the rest.",
+          "type": "boolean"
+        },
         "pages": {
-          "description": "The pages that changed or are gone.",
+          "description": "The pages that changed, are new or are gone.",
           "type": "array",
           "items": {
             "type": "string"
@@ -191,7 +195,8 @@
       },
       "required": [
         "about",
-        "pages"
+        "pages",
+        "in_its_part"
       ]
     },
     "KnowledgeList": {

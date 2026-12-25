@@ -196,6 +196,7 @@ pub struct StoredRecord {
 pub struct Snapshot {
     folder: PathBuf,
     manifest: Manifest,
+    manifest_sha256: String,
     db: Connection,
 }
 
@@ -374,7 +375,7 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|err| Error::io("save a file of the snapshot", &err))
 }
 
-fn file_sha256(path: &Path) -> Result<String> {
+pub(crate) fn file_sha256(path: &Path) -> Result<String> {
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|mut file| file.read_to_end(&mut bytes))
@@ -465,6 +466,7 @@ impl Snapshot {
         Ok(Self {
             folder: folder.into(),
             manifest,
+            manifest_sha256: sha256_hex(text.as_bytes()),
             db,
         })
     }
@@ -472,6 +474,12 @@ impl Snapshot {
     /// What it is and where it came from.
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The SHA-256 of its manifest's file. That holds the hashes of the other two files, so together
+    /// with [`Snapshot::verify`] it stands for every byte of the copy.
+    pub(crate) fn manifest_sha256(&self) -> &str {
+        &self.manifest_sha256
     }
 
     /// The folder it is in.

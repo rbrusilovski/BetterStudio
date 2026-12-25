@@ -18,7 +18,8 @@ pub struct Changes {
     pub from: Manifest,
     /// The one that waits.
     pub to: Manifest,
-    /// Whether only one of them has the engine data. Then it wasn't compared.
+    /// Whether only one of them has the engine data. Then nothing here rests on it: a name is
+    /// deprecated only when its text says so.
     pub engine_data_differs: bool,
     /// Names that only the new one has, each with its kind.
     pub names_added: Vec<String>,
@@ -47,13 +48,15 @@ pub struct ChangedName {
     pub what: Vec<String>,
 }
 
-/// A listed disagreement that somebody has to read again.
+/// A listed disagreement with a page that changed, so that somebody has to read it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangedDisagreement {
     /// What it is about.
     pub about: String,
-    /// The ids of the pages that say something else now, or are gone.
+    /// The ids of its pages that changed anywhere, or are only in one copy.
     pub pages: Vec<String>,
+    /// Whether the parts that were compared for the list changed too, not only the rest of a page.
+    pub in_its_part: bool,
     /// Our findings on its other side.
     pub findings: Vec<String>,
 }
@@ -61,19 +64,32 @@ pub struct ChangedDisagreement {
 /// Compares `new` with `old`, the copy in use. Both must have been checked for damage.
 pub fn compare(old: &Snapshot, new: &Snapshot, findings: &Findings) -> Result<Changes> {
     let engine_data_differs = old.manifest().engine_data != new.manifest().engine_data;
+    let with_fields = !engine_data_differs;
     let (old_names, new_names) = (names(old)?, names(new)?);
     let (old_pages, new_pages) = (pages(old)?, pages(new)?);
     let mut newly_deprecated = Vec::new();
     let mut names_changed = Vec::new();
+    // The files that anything differs in, those of the reference included.
+    let mut files: BTreeSet<&str> = BTreeSet::new();
+    for (these, those) in [(&old_names, &new_names), (&new_names, &old_names)] {
+        for (name, forms) in these {
+            if those
+                .get(name)
+                .is_none_or(|others| !differs(forms, others, with_fields).is_empty())
+            {
+                files.extend(forms.iter().map(|form| &*form.file));
+            }
+        }
+    }
     for (name, new) in &new_names {
         let Some(old) = old_names.get(name) else {
             continue;
         };
-        if deprecated(new) && !deprecated(old) {
+        if deprecated(new, with_fields) && !deprecated(old, with_fields) {
             newly_deprecated.push(name.shown());
             continue;
         }
-        let what = differs(old, new, !engine_data_differs);
+        let what = differs(old, new, with_fields);
         if !what.is_empty() {
             let name = name.shown();
             names_changed.push(ChangedName { name, what });
@@ -83,6 +99,12 @@ pub fn compare(old: &Snapshot, new: &Snapshot, findings: &Findings) -> Result<Ch
         let old = old_pages.get(*id);
         old.is_some_and(|old| old != *page)
     });
+    let pages_changed: Vec<String> = both.map(|(id, _)| id.clone()).collect();
+    let pages_added: Vec<String> = only_in(&new_pages, &old_pages).cloned().collect();
+    let pages_gone: Vec<String> = only_in(&old_pages, &new_pages).cloned().collect();
+    let pages = [&pages_changed, &pages_added, &pages_gone];
+    files.extend(pages.into_iter().flatten().map(String::as_str));
+    let disagreements = changed_sides(findings, old, new, &files)?;
     Ok(Changes {
         from: old.manifest().clone(),
         to: new.manifest().clone(),
@@ -91,10 +113,10 @@ pub fn compare(old: &Snapshot, new: &Snapshot, findings: &Findings) -> Result<Ch
         names_gone: only_in(&old_names, &new_names).map(Name::shown).collect(),
         newly_deprecated,
         names_changed,
-        pages_changed: both.map(|(id, _)| id.clone()).collect(),
-        pages_added: only_in(&new_pages, &old_pages).cloned().collect(),
-        pages_gone: only_in(&old_pages, &new_pages).cloned().collect(),
-        disagreements: changed_sides(findings, old, new)?,
+        pages_changed,
+        pages_added,
+        pages_gone,
+        disagreements,
     })
 }
 
@@ -131,22 +153,25 @@ impl Name {
 /// One of the things with exactly this name, such as a form of a constructor.
 #[derive(Debug, Default, PartialEq)]
 struct Form {
+    /// The id of the file it is in.
+    file: String,
     texts: [String; 5],
     /// Row 3b's fields, by name.
     fields: BTreeMap<String, String>,
 }
 
 impl Form {
-    fn deprecated(&self) -> bool {
-        let tags = self.fields.get("tags");
+    /// By its message, and `with_fields` by its tags, which are row 3b's.
+    fn deprecated(&self, with_fields: bool) -> bool {
+        let tags = self.fields.get("tags").filter(|_| with_fields);
         let tags = tags.and_then(|tags| serde_json::from_str::<Vec<Value>>(tags).ok());
         let tagged = tags.is_some_and(|tags| tags.iter().any(|tag| tag == "Deprecated"));
         tagged || !self.texts[2].trim().is_empty()
     }
 }
 
-fn deprecated(forms: &[Form]) -> bool {
-    forms.iter().all(Form::deprecated)
+fn deprecated(forms: &[Form], with_fields: bool) -> bool {
+    forms.iter().all(|form| form.deprecated(with_fields))
 }
 
 fn differs(old: &[Form], new: &[Form], with_fields: bool) -> Vec<String> {
@@ -182,7 +207,7 @@ fn names(snapshot: &Snapshot) -> Result<BTreeMap<Name, Vec<Form>>> {
     let mut read = db
         .prepare(
             "SELECT id, position, kind, name, coalesce(summary, ''), coalesce(description, ''),
-             coalesce(deprecation_message, ''), parameter_text, return_text
+             coalesce(deprecation_message, ''), parameter_text, return_text, record
              FROM symbol ORDER BY record, position",
         )
         .map_err(unreadable)?;
@@ -196,6 +221,7 @@ fn names(snapshot: &Snapshot) -> Result<BTreeMap<Name, Vec<Form>>> {
             (owner, owner_kind) = (name.clone(), kind.clone());
         }
         let form = Form {
+            file: text(9)?,
             texts: [text(4)?, text(5)?, text(6)?, said(text(7)?), said(text(8)?)],
             fields: fields.remove(&id).unwrap_or_default(),
         };

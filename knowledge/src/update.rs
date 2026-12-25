@@ -19,6 +19,8 @@ pub enum Left {
     IsBefore,
     /// It waits, after going back.
     Waits,
+    /// It waits, after going back, in place of an update that couldn't be used.
+    WaitsInstead,
     /// It was deleted after going back, because something newer waits.
     Deleted,
     /// It was damaged, and so deleted.
@@ -53,6 +55,7 @@ pub fn go_back(place: &Place, accepted: &Sources) -> Result<Switched> {
 /// Deletes the update that waits, damaged or not. Returns whether nothing of it is left on disk.
 pub fn throw_away(place: &Place) -> Result<bool> {
     let change = place.change()?;
+    place.check_names()?;
     // It is closed again before it is deleted: Windows deletes no file that is open.
     let waits = match place.open_spare(Spare::Waiting) {
         Ok(copy) => copy.is_some(),
@@ -83,6 +86,7 @@ pub fn nothing(which: Spare) -> Error {
 
 fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
     let change = place.change()?;
+    place.check_names()?;
     let refused = |why: String| {
         let (what, next) = match which {
             Spare::Waiting => (
@@ -129,14 +133,23 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
         Some(was) if which == Spare::Waiting => unusable(place, accepted, was)?,
         _ => None,
     };
-    let was = was.map(|was| was.manifest().clone());
+    // One that can't be used is no reason to give up a copy that can.
+    let newer_waits = which == Spare::Before
+        && match place.open_spare(Spare::Waiting) {
+            Ok(Some(newer)) => unusable(place, accepted, &newer)?.is_none(),
+            Ok(None) => false,
+            Err(err) if err.kind == ErrorKind::Damaged => false,
+            Err(err) => return Err(err),
+        };
+    let was = was.map(|was| was.manifest_sha256().to_string());
     let left = match which {
         _ if was.is_none() => Left::WasDamaged,
         Spare::Waiting => Left::IsBefore,
-        Spare::Before if change.has(Spare::Waiting)? => Left::Deleted,
+        Spare::Before if newer_waits => Left::Deleted,
+        Spare::Before if change.has(Spare::Waiting)? => Left::WaitsInstead,
         Spare::Before => Left::Waits,
     };
-    let old_one_deleted = change.use_spare(which, was.as_ref())?;
+    let old_one_deleted = change.use_spare(which, was, newer_waits)?;
     Ok(Switched {
         now,
         left,
@@ -159,11 +172,16 @@ pub fn unusable(place: &Place, accepted: &Sources, copy: &Snapshot) -> Result<Op
     }
     if manifest.engine_data && place.engine_data_refused() {
         return Ok(Some(
-            "it has engine data, which was removed on this computer. Run `betterstudio knowledge \
-             remove-engine-data` again"
+            "it still has engine data, which this computer is set not to keep. Run `betterstudio \
+             knowledge remove-engine-data` again"
                 .into(),
         ));
     }
+    no_longer_accepted(accepted, copy)
+}
+
+/// Why decision 0016, as `accepted` has it, doesn't take this copy any more, if so.
+pub fn no_longer_accepted(accepted: &Sources, copy: &Snapshot) -> Result<Option<String>> {
     let mut read = copy
         .db()
         .prepare("SELECT source, path FROM record")
@@ -174,6 +192,6 @@ pub fn unusable(place: &Place, accepted: &Sources, copy: &Snapshot) -> Result<Op
         .map_err(unreadable)?;
     let notices = fs::read_to_string(copy.folder().join(NOTICES))
         .map_err(|err| Error::io("read a copy's notices", &err))?;
-    let why = refused_since(accepted, &manifest.sources, &files, &notices);
+    let why = refused_since(accepted, &copy.manifest().sources, &files, &notices);
     Ok(why.map(|why| format!("{why} (decision 0016)")))
 }

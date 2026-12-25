@@ -261,6 +261,19 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
         assert!(text.contains(said), "{said:?} isn't in:\n{text}");
     }
 
+    // It isn't offered, because it would be refused.
+    assert!(!text.contains("knowledge use  "), "{text}");
+    for said in [
+        "can't be used: it has files of Example/docs",
+        "in use any more",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    assert!(
+        text.lines()
+            .all(|line| !line.starts_with("  ") || line.len() <= 80)
+    );
+
     let (exit, refused) = setup.json(&["use"]);
     assert_eq!(exit, 1, "made-up sources aren't accepted: {refused}");
     assert_eq!(setup.json(&["status"]).1["waiting"], *update);
@@ -270,6 +283,57 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
     let notes = thrown["notes"].as_array().unwrap();
     assert_eq!(notes.len(), 1, "nothing of it is left on disk: {notes:?}");
     assert_eq!(setup.json(&["status"]).1, before);
+}
+
+/// A manifest that somebody changed can't move the terminal's text or begin a line, and `status` says
+/// what is wrong with the copies.
+#[test]
+fn status_shows_what_is_wrong_with_the_copies() {
+    let setup = Setup::new();
+    let mut world = World::new();
+    world.fetch(&setup.place()).unwrap();
+    let folders = std::fs::read_dir(setup.place().root()).unwrap();
+    let mut folders = folders.map(|entry| entry.unwrap().path());
+    let manifest = folders.find(|path| path.is_dir()).unwrap();
+    let manifest = manifest.join("manifest.json");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let mut changed: Value = serde_json::from_str(&text).unwrap();
+    changed["sources"][0]["fetched_at"] = "\u{1b}[2J\nThe update is in use now.".into();
+    std::fs::write(&manifest, changed.to_string()).unwrap();
+    let shown = |args: &[&str]| {
+        let output = setup.command(args).output().unwrap();
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    };
+    let status = shown(&["status"]);
+    assert!(status.contains(r"\u{1b}[2J\u{a}The update"), "{status}");
+    assert!(!status.contains('\u{1b}'), "{status}");
+    assert!(status.contains("it has files of Example/docs"), "{status}");
+    std::fs::write(&manifest, text).unwrap();
+
+    // A removal that was cut off.
+    let place = setup.place();
+    let change = place.change().unwrap();
+    change.refuse_engine_data(true).unwrap();
+    drop(change);
+    let status = shown(&["status"]);
+    assert!(status.contains("It still has engine data"), "{status}");
+    betterstudio_knowledge::fetch::allow_engine_data(&setup.place()).unwrap();
+
+    world.move_to('3', "2026-02-03T00:00:00Z");
+    world.only_fetch(&setup.place()).unwrap();
+    let current = setup.place().root().join("current.json");
+    let names = std::fs::read_to_string(&current).unwrap();
+    let names = names.replace("\"waiting\":{", "\"waiting\":7,\"x\":{");
+    std::fs::write(&current, names).unwrap();
+    for args in [&["status"][..], &["changes"], &["use"], &["discard"]] {
+        let shown = shown(args);
+        assert!(shown.contains("Nothing was deleted"), "{args:?}: {shown}");
+    }
+    let removed = shown(&["remove-engine-data"]);
+    assert!(
+        removed.contains("every other copy was deleted"),
+        "{removed}"
+    );
 }
 
 /// The same lookup as the daemon's (`equivalence.rs`), here as a person sees it: no daemon, no

@@ -17,6 +17,7 @@ mod findings;
 mod index;
 mod sides;
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1089,17 +1090,18 @@ fn text_under(snapshot: &Snapshot, theirs: &Theirs, stored: &StoredRecord) -> Re
     Ok(text.unwrap_or_default().trim().to_string())
 }
 
-/// The listed disagreements with a side that says something else in `new` than in `old`, or whose
-/// page is only in one of them. Each of our findings stands on such a page only there: by itself it
-/// rests on a measurement.
+/// The listed disagreements with a side whose page is one of `changed`: what is new elsewhere on it
+/// can settle or contradict the part that was compared. Each of our findings stands on a page only
+/// there: by itself it rests on a measurement.
 pub(crate) fn changed_sides(
     findings: &Findings,
     old: &Snapshot,
     new: &Snapshot,
+    changed_pages: &BTreeSet<&str>,
 ) -> Result<Vec<ChangedDisagreement>> {
     let mut changed = Vec::new();
     for listed in &findings.disagreements {
-        let (mut pages, mut ours) = (Vec::new(), Vec::new());
+        let (mut pages, mut ours, mut in_its_part) = (Vec::new(), Vec::new(), false);
         for position in &listed.positions {
             match position {
                 Listed::Ours { finding } => ours.push(findings.get(finding).about.clone()),
@@ -1109,7 +1111,11 @@ pub(crate) fn changed_sides(
                         let stored = stored.map(|stored| text_under(of, theirs, &stored));
                         stored.transpose()
                     };
-                    if text(old)? != text(new)? && !pages.contains(&theirs.page) {
+                    if !changed_pages.contains(&*theirs.page) {
+                        continue;
+                    }
+                    in_its_part |= text(old)? != text(new)?;
+                    if !pages.contains(&theirs.page) {
                         pages.push(theirs.page.clone());
                     }
                 }
@@ -1119,6 +1125,7 @@ pub(crate) fn changed_sides(
             changed.push(ChangedDisagreement {
                 about: listed.about.clone(),
                 pages,
+                in_its_part,
                 findings: ours,
             });
         }

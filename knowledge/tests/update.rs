@@ -14,9 +14,10 @@ use betterstudio_knowledge::fetch::{Now, Removed, allow_engine_data, remove_engi
 use betterstudio_knowledge::lookup::{Query, Reader, Refused, Status};
 use betterstudio_knowledge::place::{Place, Spare};
 use betterstudio_knowledge::search::{Findings, PageQuery, Question};
+use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{DATABASE, Manifest};
 use betterstudio_knowledge::testing::{FINISH, PAGE, WIDGET, World};
-use betterstudio_knowledge::update::{Left, Switched, go_back, throw_away, use_update};
+use betterstudio_knowledge::update::{Left, Switched, go_back, throw_away, unusable, use_update};
 use betterstudio_protocol::digest::sha256_hex;
 use serde_json::json;
 use tempfile::TempDir;
@@ -268,7 +269,10 @@ fn every_kind_of_change_is_counted_and_named() {
                  "says": "None.", "applies_to": "Widgets."}]},
             {"about": "where it is", "positions": [{"finding": "hum"},
                 {"page": "docs:content/en-us/new.md", "heading": "New", "sha256": "0",
-                 "says": "Here.", "applies_to": "Widgets."}]}
+                 "says": "Here.", "applies_to": "Widgets."}]},
+            {"about": "how it sounds", "positions": [{"finding": "hum"},
+                {"page": "docs:content/en-us/whirring.md", "heading": "", "sha256": "0",
+                 "says": "Loud.", "applies_to": "Widgets."}]}
         ]
     });
     let findings = Findings::parse(&findings.to_string()).unwrap();
@@ -296,11 +300,27 @@ fn every_kind_of_change_is_counted_and_named() {
             pages_added: list(&["docs:content/en-us/new.md"]),
             pages_gone: Vec::new(),
             pages_changed: list(&["docs:content/en-us/whirring.md"]),
-            disagreements: vec![ChangedDisagreement {
-                about: "where it is".into(),
-                pages: list(&["docs:content/en-us/new.md"]),
-                findings: list(&["whether it hums"]),
-            }],
+            disagreements: vec![
+                // Not the part that is listed, but its page, and so what it has to be read with.
+                ChangedDisagreement {
+                    about: "who turns it".into(),
+                    pages: list(&[&format!("docs:{ENGINE}/classes/Widget.yaml")]),
+                    in_its_part: false,
+                    findings: list(&["whether it hums"]),
+                },
+                ChangedDisagreement {
+                    about: "where it is".into(),
+                    pages: list(&["docs:content/en-us/new.md"]),
+                    in_its_part: true,
+                    findings: list(&["whether it hums"]),
+                },
+                ChangedDisagreement {
+                    about: "how it sounds".into(),
+                    pages: list(&["docs:content/en-us/whirring.md"]),
+                    in_its_part: false,
+                    findings: list(&["whether it hums"]),
+                },
+            ],
         }
     );
     assert_eq!(
@@ -328,6 +348,52 @@ fn every_kind_of_change_is_counted_and_named() {
     assert_eq!(same, nothing);
 }
 
+/// Row 3b that only one copy has says nothing about what changed. What the texts say still counts.
+#[test]
+fn engine_data_that_only_one_copy_has_changes_no_count() {
+    let mut shop = Shop::new();
+    let tagged = WIDGET.replacen("      - Shy", "      - Shy\n      - Deprecated", 1);
+    let widget = format!("{ENGINE}/classes/Widget.yaml");
+    shop.world.put("docs", &widget, &tagged);
+    shop.update('3');
+    shop.use_it();
+    remove_engine_data(&shop.place).unwrap();
+    allow_engine_data(&shop.place).unwrap();
+    // The tagged one has another text, and another has a message that says so.
+    let next = tagged.replacen("The plan the widget was made from.", "A plan.", 1);
+    let finish = FINISH.replacen(
+        "deprecation_message: ''\nitems",
+        "deprecation_message: Paint.\nitems",
+        1,
+    );
+    shop.world.put("docs", &widget, &next);
+    shop.world
+        .put("docs", &format!("{ENGINE}/enums/Finish.yaml"), &finish);
+    shop.update('4');
+    let without = shop.place.open_checked().unwrap();
+    let with = shop.place.open_spare(Spare::Waiting).unwrap().unwrap();
+    assert!(!without.manifest().engine_data && with.manifest().engine_data);
+    let findings = Findings::parse(r#"{"findings": [], "disagreements": []}"#).unwrap();
+    for (old, new, deprecated) in [
+        (&without, &with, vec!["Enum.Finish (enum)".to_string()]),
+        (&with, &without, Vec::new()),
+    ] {
+        let changes = compare(old, new, &findings).unwrap();
+        assert!(changes.engine_data_differs);
+        assert_eq!(changes.newly_deprecated, deprecated);
+        let what = vec!["text".to_string()];
+        let mut changed = vec![ChangedName {
+            name: "Widget.Blueprint (property)".into(),
+            what: what.clone(),
+        }];
+        if deprecated.is_empty() {
+            let name = "Enum.Finish (enum)".into();
+            changed.insert(0, ChangedName { name, what });
+        }
+        assert_eq!(changes.names_changed, changed);
+    }
+}
+
 /// Changes `current.json`, for what only another program could do to it.
 fn write_current(place: &Place, change: impl FnOnce(&mut serde_json::Value)) {
     let path = place.root().join("current.json");
@@ -340,7 +406,43 @@ fn write_current(place: &Place, change: impl FnOnce(&mut serde_json::Value)) {
 #[test]
 fn a_copy_that_was_altered_while_it_waited_is_never_used() {
     type Alter = fn(&Shop, &Manifest);
-    let cases: [(&str, Alter); 6] = [
+    fn manifest(shop: &Shop, of: &Manifest, change: fn(&mut serde_json::Value)) {
+        let path = shop.folder(of).join("manifest.json");
+        let mut manifest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut manifest);
+        fs::write(path, manifest.to_string()).unwrap();
+    }
+    let cases: [(&str, Alter); 12] = [
+        ("a passed comparison that was none", |shop, of| {
+            manifest(shop, of, |of| of["passed_comparison"] = json!(true));
+        }),
+        ("another day of fetching", |shop, of| {
+            manifest(shop, of, |of| {
+                of["sources"][0]["fetched_at"] = json!("\u{1b}[2Jtoday");
+            });
+        }),
+        ("another revision", |shop, of| {
+            manifest(shop, of, |of| of["revision"] = json!(2));
+        }),
+        ("a field that means nothing", |shop, of| {
+            manifest(shop, of, |of| of["more"] = json!(1));
+        }),
+        ("one more space", |shop, of| {
+            let path = shop.folder(of).join("manifest.json");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text + " ").unwrap();
+        }),
+        ("notices with their hash", |shop, of| {
+            let folder = shop.folder(of);
+            let old = fs::read_to_string(folder.join("NOTICES.txt")).unwrap();
+            let new = format!("Copyright Somebody Else\n{old}");
+            fs::write(folder.join("NOTICES.txt"), &new).unwrap();
+            let path = folder.join("manifest.json");
+            let text = fs::read_to_string(&path).unwrap();
+            let (old, new) = (sha256_hex(old.as_bytes()), sha256_hex(new.as_bytes()));
+            assert!(text.contains(&old));
+            fs::write(path, text.replace(&old, &new)).unwrap();
+        }),
         ("a changed byte", |shop, of| {
             let path = shop.folder(of).join(DATABASE);
             let mut bytes = fs::read(&path).unwrap();
@@ -551,26 +653,158 @@ fn a_copy_that_would_not_be_accepted_today_is_never_used() {
             assert!(err.message.contains(says), "{says}: {err}");
         }
     }
-    // Another version read the same files in another way.
-    for which in [Spare::Waiting, Spare::Before] {
-        let copy = shop.spare(which).unwrap();
-        let path = shop.folder(&copy).join("manifest.json");
+    assert_eq!(shop.answers(), before);
+}
+
+/// Another version read the same files in another way, and left the copy in use.
+#[test]
+fn a_copy_of_another_version_is_never_used_again() {
+    let mut shop = Shop::new();
+    shop.update('3');
+    let other_version = |shop: &Shop| {
+        let path = shop.folder(&shop.in_use()).join("manifest.json");
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"revision\":1,"));
         fs::write(&path, text.replace("\"revision\":1,", "\"revision\":2,")).unwrap();
-        let use_it = if which == Spare::Before {
-            go_back
-        } else {
-            use_update
-        };
-        let err = use_it(&shop.place, &shop.world.sources).unwrap_err();
+    };
+    let refused = |shop: &Shop, use_it: fn(&Place, &Sources) -> _| {
+        let used: betterstudio_knowledge::error::Result<Switched> =
+            use_it(&shop.place, &shop.world.sources);
+        let err = used.unwrap_err();
         assert_eq!(err.kind, ErrorKind::Refused, "{err}");
-        assert!(
-            err.message.contains("another version of BetterStudio"),
-            "{err}"
-        );
+        let why = "another version of BetterStudio";
+        assert!(err.message.contains(why), "{err}");
+    };
+    other_version(&shop);
+    shop.use_it();
+    refused(&shop, go_back);
+    // The one that somebody goes back from.
+    let mut shop = Shop::new();
+    shop.update('3');
+    shop.use_it();
+    other_version(&shop);
+    shop.back();
+    refused(&shop, use_update);
+}
+
+/// Something else than the pinned commits give: no fetch may bring it in place of a copy that
+/// answers, and no other command may either.
+#[test]
+fn what_the_pinned_commits_do_not_give_is_never_used() {
+    let shop = Shop::new();
+    let before = shop.in_use();
+    let wrong = World::as_pinned();
+    let err = wrong.only_fetch(&shop.place).unwrap_err();
+    assert!(err.message.contains("gave something else"), "{err}");
+    assert_eq!(shop.in_use(), before);
+    assert_eq!(folders(&shop.place).len(), 1);
+    // The first copy on a computer is kept, but no lookup answers from it.
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place::at(dir.path().join("knowledge")).unwrap();
+    wrong.only_fetch(&place).unwrap();
+    let copy = place.open_checked().unwrap();
+    let why = unusable(&place, &wrong.sources, &copy).unwrap();
+    assert_eq!(why.as_deref(), Some("it isn't what its commits give"));
+}
+
+/// Nobody can tell which copy is which, so nothing is deleted until a new one is in place.
+#[test]
+fn without_their_names_no_copy_is_deleted() {
+    type Lose = fn(&Path);
+    let cases: [(&str, Lose); 5] = [
+        ("damaged", |file| fs::write(file, "{\"snap").unwrap()),
+        ("empty", |file| fs::write(file, "").unwrap()),
+        ("missing", |file| fs::remove_file(file).unwrap()),
+        ("another earlier copy", |file| {
+            let text = fs::read_to_string(file).unwrap();
+            let text = text.replace("\"before\":{", "\"before\":{\"snapshot\":7},\"x\":{");
+            fs::write(file, text).unwrap();
+        }),
+        ("another waiting copy", |file| {
+            let text = fs::read_to_string(file).unwrap();
+            let text = text.replace("\"waiting\":{", "\"waiting\":[],\"x\":{");
+            fs::write(file, text).unwrap();
+        }),
+    ];
+    for (what, lose) in cases {
+        let mut shop = Shop::new();
+        shop.update('3');
+        shop.use_it();
+        shop.update('4');
+        lose(&shop.place.root().join("current.json"));
+        for err in [
+            use_update(&shop.place, &shop.world.sources).unwrap_err(),
+            go_back(&shop.place, &shop.world.sources).unwrap_err(),
+            throw_away(&shop.place).unwrap_err(),
+        ] {
+            assert_eq!(err.kind, ErrorKind::Damaged, "{what}: {err}");
+            assert!(err.message.contains("Nothing was deleted"), "{what}: {err}");
+            assert_eq!(folders(&shop.place).len(), 3, "{what}");
+        }
+        // Nor by a fetch that brings nothing.
+        shop.world.offline = true;
+        shop.world.only_fetch(&shop.place).unwrap_err();
+        assert_eq!(folders(&shop.place).len(), 3, "{what}");
+        shop.world.offline = false;
+        shop.world.only_fetch(&shop.place).unwrap();
+        shop.place.check_names().unwrap();
+        // The new one, and those that still have their names.
+        let left = match what {
+            "another waiting copy" => 3,
+            "another earlier copy" => 2,
+            _ => 1,
+        };
+        assert_eq!(folders(&shop.place).len(), left, "{what}");
+        shop.in_use();
     }
-    assert_eq!(shop.answers(), before);
+    // Each of them could still have the engine data.
+    let mut shop = Shop::new();
+    shop.update('3');
+    fs::remove_file(shop.place.root().join("current.json")).unwrap();
+    let removed = remove_engine_data(&shop.place).unwrap();
+    assert_eq!(removed, Removed::DamagedDeleted);
+    assert_eq!(folders(&shop.place).len(), 0);
+}
+
+/// Going back gives up the copy in use only for a newer one that can be used.
+#[test]
+fn a_waiting_copy_that_cannot_be_used_costs_nobody_the_one_in_use() {
+    let mut shop = Shop::new();
+    shop.update('3');
+    shop.use_it();
+    let in_use = shop.in_use();
+    let waits = shop.update('4');
+    fs::write(shop.folder(&waits).join("NOTICES.txt"), "changed").unwrap();
+    assert_eq!(shop.back().left, Left::WaitsInstead);
+    assert_eq!(shop.spare(Spare::Waiting).as_ref(), Some(&in_use));
+    assert_eq!(folders(&shop.place).len(), 2);
+    assert_eq!(shop.use_it().now, in_use);
+}
+
+/// A fetch deletes an update that waited, also when it brings nothing new or fails after that.
+#[test]
+fn a_fetch_says_that_the_update_that_waited_is_gone() {
+    let mut shop = Shop::new();
+    shop.update('3');
+    // What is in use, again.
+    let same = World::new().only_fetch(&shop.place).unwrap();
+    assert_eq!((same.now, same.waiting_deleted), (Now::Same, true));
+    assert_eq!(shop.spare(Spare::Waiting), None);
+    let again = World::new().only_fetch(&shop.place).unwrap();
+    assert!(!again.waiting_deleted);
+
+    shop.update('4');
+    let many: String = (0..30)
+        .map(|_| "  - name: Crowd.new\n    summary: ''\n    tags: []\n")
+        .collect();
+    let many = format!("name: Crowd\ntype: class\ninherits: []\nconstructors:\n{many}");
+    let crowd = format!("{ENGINE}/classes/Crowd.yaml");
+    shop.world.put("docs", &crowd, &many);
+    shop.world.move_to('5', "2026-02-05T00:00:00Z");
+    let err = shop.world.only_fetch(&shop.place).unwrap_err();
+    assert!(err.message.contains("far too often"), "{err}");
+    assert!(err.message.contains("update that waited is gone"), "{err}");
+    assert!(!err.message.contains("Nothing was changed"), "{err}");
 }
 
 /// Then using the update already says so.
@@ -652,6 +886,21 @@ fn engine_data_goes_from_every_copy_and_going_back_cannot_return_it() {
         remove_engine_data(&shop.place).unwrap(),
         Removed::AlreadyGone(_)
     ));
+    // One that was cut off before it reached the earlier copy.
+    let (mut cut_off, mut world) = (Shop::new(), World::new());
+    cut_off.update('3');
+    cut_off.use_it();
+    std::mem::swap(&mut world, &mut cut_off.world);
+    let change = cut_off.place.change().unwrap();
+    change.refuse_engine_data(true).unwrap();
+    drop(change);
+    assert_eq!(world.only_fetch(&cut_off.place).unwrap().now, Now::Same);
+    assert!(!cut_off.in_use().engine_data && !traces(&cut_off).is_empty());
+    assert!(matches!(
+        remove_engine_data(&cut_off.place).unwrap(),
+        Removed::Done(_)
+    ));
+    assert_eq!(traces(&cut_off), [""; 0]);
     let back = shop.back();
     assert!(!back.now.engine_data);
     assert_eq!(
@@ -738,8 +987,8 @@ fn whatever_is_left_behind_the_copy_in_use_still_answers() {
         }),
         ("names that aren't any", |shop| {
             write_current(&shop.place, |current| {
-                current["before"] = json!({"snapshot": "../..", "content_id": 7});
-                current["waiting"] = json!({"snapshot": "../..", "content_id": "x"});
+                current["before"] = json!({"snapshot": "../..", "manifest_sha256": 7});
+                current["waiting"] = json!({"snapshot": "../..", "manifest_sha256": "x"});
             });
         }),
         ("something from a newer BetterStudio", |shop| {
@@ -763,7 +1012,8 @@ fn whatever_is_left_behind_the_copy_in_use_still_answers() {
             back.map(|_| ())
         }] {
             if let Err(err) = command {
-                assert_eq!(err.kind, ErrorKind::NoOther, "{what}: {err}");
+                let known = [ErrorKind::NoOther, ErrorKind::Damaged];
+                assert!(known.contains(&err.kind), "{what}: {err}");
             }
         }
         shop.answers();
