@@ -551,7 +551,9 @@ fn real_what_held_blender_leaves_goes() {
         assert!(profile.contains_key(r"\AC\Temp"), "{found}");
         for (place, tries) in profile {
             for (what, made) in tries.as_object().unwrap() {
-                assert_eq!(made, "error 5", "{what} in {place}");
+                // Both are a refusal. Python's `open` gives the C library's number for it.
+                let refused = made == "error 5" || made == "error 13";
+                assert!(refused, "{what} in {place}: {made}");
             }
         }
         assert_eq!(found["a key that is shut from the start"], "it worked");
