@@ -189,11 +189,29 @@ def reads_its_own_output():
     return got
 
 
+def rights(text):
+    """Who may do what, from Windows' short way to write it."""
+    descriptor = ctypes.c_void_p()
+    if not ctypes.WinDLL("advapi32", use_last_error=True).ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            ctypes.c_wchar_p(text), 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return descriptor
+
+
+class Attributes(ctypes.Structure):
+    """SECURITY_ATTRIBUTES: with these a thing gets its rights as it is made. That needs no right to change them."""
+    _fields_ = [("size", wintypes.DWORD), ("rights", ctypes.c_void_p), ("inherits", wintypes.BOOL)]
+
+
+def only_to_add(right):
+    """Everybody may put something in it, and nobody, its owner included, may see what or change that."""
+    text = f"D:P(A;;{right};;;WD)(A;;{right};;;S-1-15-2-2)(A;;{right};;;OW)"
+    return Attributes(ctypes.sizeof(Attributes), rights(text), False)
+
+
 def closes(path):
     """Takes everybody's rights to a file or folder away, as far as Windows lets it."""
-    advapi32, descriptor = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.c_void_p()
-    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        ctypes.c_wchar_p("D:P(D;OICI;FA;;;WD)"), 1, ctypes.byref(descriptor), None)
+    advapi32, descriptor = ctypes.WinDLL("advapi32", use_last_error=True), rights("D:P(D;OICI;FA;;;WD)")
     if advapi32.SetFileSecurityW(ctypes.c_wchar_p(path), 4, descriptor):
         return "closed"
     return f"error {ctypes.get_last_error()}"
@@ -202,7 +220,7 @@ def closes(path):
 def closes_a_key():
     """The same with a key in the part of the registry that Windows gives an AppContainer to write in."""
     userenv, advapi32 = ctypes.WinDLL("userenv"), ctypes.WinDLL("advapi32")
-    place, inner, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    place, inner = ctypes.c_void_p(), ctypes.c_void_p()
     error = userenv.GetAppContainerRegistryLocation(0x000F003F, ctypes.byref(place))
     if error:
         return f"no place: error {error & 0xffffffff:#x}"
@@ -210,10 +228,24 @@ def closes_a_key():
                                      ctypes.byref(inner), None)
     if error:
         return f"no key: error {error}"
-    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        ctypes.c_wchar_p("D:P(D;OICI;GA;;;WD)"), 1, ctypes.byref(descriptor), None)
-    error = advapi32.RegSetKeySecurity(inner, 4, descriptor)
+    error = advapi32.RegSetKeySecurity(inner, 4, rights("D:P(D;OICI;GA;;;WD)"))
     return f"error {error}" if error else "closed"
+
+
+def shuts_a_new_key():
+    """A key there that is closed from the start, with one in it."""
+    userenv, advapi32 = ctypes.WinDLL("userenv"), ctypes.WinDLL("advapi32")
+    place, made = ctypes.c_void_p(), ctypes.c_void_p()
+    error = userenv.GetAppContainerRegistryLocation(0x000F003F, ctypes.byref(place))
+    if error:
+        return f"no place: error {error & 0xffffffff:#x}"
+    # KEY_CREATE_SUB_KEY
+    for name, given in (("new", ctypes.byref(only_to_add("0x4"))), ("new\\inside", None)):
+        error = advapi32.RegCreateKeyExW(place, ctypes.c_wchar_p(name), 0, None, 0, 0x4, given,
+                                         ctypes.byref(made), None)
+        if error:
+            return f"error {error} at {name}"
+    return "it worked"
 
 
 def junction(link, to):
@@ -254,7 +286,15 @@ def leaves_at_the_top(folder):
         os.mkdir(folder + name)
         file(name + "\\inside")
 
+    def shut_folder():
+        # To add files and folders, and to go through (FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_TRAVERSE).
+        given = only_to_add("0x26")
+        if not kernel32.CreateDirectoryW(ctypes.c_wchar_p(folder + "shut"), ctypes.byref(given)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        open(folder + "shut\\inside", "w").close()
+
     return {
+        "a folder that is shut from the start": error_of(shut_folder),
         "a file": error_of(lambda: file("left")),
         "a file that can't be written": error_of(lambda: file("locked", 0o400)),
         "a file that ends in a dot": error_of(lambda: file("file.")),
@@ -298,6 +338,7 @@ def leaves(request):
         one["closing a folder in it"] = closes(shut)
         found[name] = one
     found["closing a key"] = closes_a_key()
+    found["a key that is shut from the start"] = shuts_a_new_key()
     # `Packages\<profile>\AC\Temp\`
     found["the top of its profile"] = leaves_at_the_top(given.value.rsplit("\\", 3)[0])
     # Last, because nothing may be able to write there after that.
