@@ -176,3 +176,32 @@ jobs:
           # A name that fits no test passes too.
           if (Select-String -Quiet 'ok\. 0 passed' "$dir\out.txt") { throw 'no test ran' }
           exit $ran.ExitCode
+
+  which-mac:
+    name: TEMPORARY which Mac (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          sw_vers
+          cd "$RUNNER_TEMP"
+          while read -r version file sum; do
+            curl --fail --silent --show-error --retry 3 -o download "https://download.blender.org/release/$file"
+            echo "$sum  download" | shasum -a 256 -c
+            hdiutil attach -quiet -nobrowse -readonly -mountpoint image download
+            cp -R image/Blender.app "/Applications/Blender $version.app"
+            hdiutil detach -quiet image
+            echo "=== $version"
+            python3 "$GITHUB_WORKSPACE/core/tests/support/sandbox/temporary_which_mac.py" \
+              "/Applications/Blender $version.app/Contents/MacOS/Blender" < /dev/null
+          done <<'END'
+          5.2 Blender5.2/blender-5.2.5-macos-arm64.dmg 3703b832f5cb04c404a96bcb3da192b20e26a78d619abc46a6ac4578e76fbdf4
+          5.3 Blender5.3/blender-5.3.0-macos-arm64.dmg 2d802b54766741e612cead50b03ebbc8eb64dadc71eda932573d256b8a784720
+          END
