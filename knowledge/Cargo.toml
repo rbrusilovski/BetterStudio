@@ -29,6 +29,9 @@ tempfile.workspace = true
 # Reads the tar inside. Only read entry by entry into memory: nothing is ever unpacked to disk.
 # MIT OR Apache-2.0.
 tar = { version = "0.4", default-features = false }
+# Tells the marks that have no width of their own, for breaking lines. Only a table, with no crates
+# below it. Apache-2.0.
+unicode-general-category = "1.1"
 # Names of the folders snapshots are built in.
 uuid.workspace = true
 # Reads Roblox's engine reference and front matter as events, so every value stays exactly as it

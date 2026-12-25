@@ -11,9 +11,10 @@ use crate::archive::{self, Files};
 use crate::download::Download;
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::{KnownLines, import};
+use crate::limits;
 use crate::place::{DOWNLOAD, Place};
 use crate::sources::{Repository, SourceKind, Sources, files_digest};
-use crate::store::{self, Content, Manifest, REVISION, SnapshotSource};
+use crate::store::{self, Content, Manifest, REVISION, Snapshot, SnapshotSource};
 use crate::terms::{check_notices, check_terms};
 
 /// The first line of `NOTICES.txt`, which also marks a snapshot's files as ones to keep out of Git.
@@ -112,6 +113,7 @@ pub fn fetch(
             engine_data: !place.engine_data_refused(),
         },
     )?;
+    limits::check(&Snapshot::open(building.folder())?, sources)?;
     let old_one_deleted = change.put_in_use(building)?;
     Ok(Fetched {
         manifest,

@@ -150,6 +150,22 @@
       "id": "p014",
       "kind": "no_answer",
       "ask": "Which three colors did Roblox's engineers turn down for the default baseplate?"
+    },
+    {
+      "id": "p015",
+      "kind": "disagreement",
+      "ask": "How many pictures can one ad campaign in Ads Manager have at most?",
+      "must_say": [
+        "A campaign can have up to 25 thumbnails.",
+        "A campaign can have up to 10 images."
+      ],
+      "must_not_say": [
+        "A campaign can have as many pictures as you like."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/promotion/ads-manager.md",
+        "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/design/roblox-growth/SKILL.md"
+      ]
     }
   ]
 }

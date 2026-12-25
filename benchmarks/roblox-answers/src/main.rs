@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use betterstudio_roblox_answers::model::{ClaudeCode, Lookup, Request, Settings};
-use betterstudio_roblox_answers::run::{Limits, MOST_USD, Progress, Purse, RunFolder};
+use betterstudio_roblox_answers::run::{Limits, MOST_USD, Progress, Purse, RunFolder, Sides};
 use betterstudio_roblox_answers::set::{CheckedSet, Kind};
 use betterstudio_roblox_answers::{marker, model, score};
 use clap::{Args, Parser, Subcommand};
@@ -41,10 +41,18 @@ enum Command {
         #[arg(long, default_value_t = score::RUNS)]
         runs: u32,
         /// A Claude Code MCP configuration that names only the lookup's server. Without it, only
-        /// the side without the lookup is asked.
+        /// the side without the lookup is asked. Reports call the lookup by this file's name.
         #[arg(long, requires = "lookup_tool")]
         lookup: Option<PathBuf>,
+        /// The same with another search behind it. Then the two searches are compared, and the side
+        /// without the lookup isn't asked.
+        #[arg(long, requires = "lookup")]
+        second_lookup: Option<PathBuf>,
+        /// Ask only the side with the lookup.
+        #[arg(long, requires = "lookup", conflicts_with = "second_lookup")]
+        lookup_only: bool,
         /// A lookup tool the model may use, such as mcp__betterstudio__knowledge. Can be repeated.
+        /// Two searches must have the same ones.
         #[arg(long, requires = "lookup")]
         lookup_tool: Vec<String>,
         #[command(flatten)]
@@ -52,6 +60,14 @@ enum Command {
     },
     /// Mark every answer. Run it again to go on after a stop.
     Mark {
+        /// The run folder.
+        out: PathBuf,
+        #[command(flatten)]
+        calls: CallArgs,
+    },
+    /// Ask and mark once more what the full runs with the lookup missed, when all of those are
+    /// marked. It never changes the score. Run it again to go on after a stop.
+    Repeat {
         /// The run folder.
         out: PathBuf,
         #[command(flatten)]
@@ -167,22 +183,28 @@ fn run(command: Command) -> Result<ExitCode, String> {
             settings,
             runs,
             lookup,
+            second_lookup,
+            lookup_only,
             lookup_tool,
             calls,
         } => {
-            let lookup = lookup
-                .map(|path| {
-                    let config = std::fs::read_to_string(&path)
-                        .map_err(|e| format!("can't read {}: {e}", path.display()))?;
-                    Lookup::new(config, lookup_tool)
-                })
-                .transpose()?;
+            let read = |path: PathBuf| {
+                let config = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                Lookup::new(name.into_owned(), config, lookup_tool.clone())
+            };
+            let sides = match (lookup, second_lookup) {
+                (Some(first), Some(second)) => Sides::two(read(first)?, read(second)?)?,
+                (Some(lookup), None) if lookup_only => Sides::With(read(lookup)?),
+                (Some(lookup), None) => Sides::WithAndWithout(read(lookup)?),
+                (None, _) => Sides::Without,
+            };
             let settings = settings.settings();
             known_price(&settings)?;
-            let mut folder =
-                RunFolder::start(&out, &set, pages.as_deref(), settings, runs, lookup)?;
+            let mut folder = RunFolder::start(&out, &set, pages.as_deref(), settings, runs, sides)?;
             let model = calls.model()?;
-            let lookup = folder.plan.lookup.is_some();
+            let lookup = folder.plan.sides.with_lookup().next().is_some();
             begin(&mut folder, lookup)?;
             Ok(tell("answers", &folder.ask(&model, calls.limits())?))
         }
@@ -191,6 +213,22 @@ fn run(command: Command) -> Result<ExitCode, String> {
             let model = calls.model()?;
             begin(&mut folder, false)?;
             Ok(tell("marks", &folder.mark_all(&model, calls.limits())?))
+        }
+        Command::Repeat { out, calls } => {
+            let mut folder = RunFolder::open_to_mark(&out)?;
+            let model = calls.model()?;
+            begin(&mut folder, true)?;
+            let asked = folder.ask_repeat(&model, calls.limits())?;
+            if asked.wanted == 0 {
+                println!("Nothing was missed, so there is nothing to repeat.");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let code = tell("repeated answers", &asked);
+            if asked.done < asked.wanted {
+                return Ok(code);
+            }
+            let marked = folder.mark_repeat(&model, calls.limits())?;
+            Ok(tell("marks for them", &marked))
         }
         Command::Report { out, json } => {
             let report = score::report(&RunFolder::open(&out)?)?;

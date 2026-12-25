@@ -11,6 +11,7 @@ use betterstudio_protocol::{
 };
 use serde_json::{Value, json};
 
+use crate::capture::MARK_SETTLES;
 use crate::connection::{CallError, Stage, ToolReply};
 use crate::contract::{ContractReport, Feature};
 use crate::diff;
@@ -696,19 +697,28 @@ pub fn with_viewport(mut error: OperationError, width: f64, height: f64) -> Oper
 }
 
 /// `error` about a picture of a playtest, with what it was judged by in `details.playtest`: whether
-/// Studio's own count showed the mark, and how much the game's interface may cover. If the count
-/// didn't show the mark and the picture was refused for that, it also says what to do.
+/// Studio's own count showed the mark, and how much the game's interface may cover. If the picture was
+/// refused for either, it also says what to do, with what helps most often first. `mark` says why
+/// there was no mark to count, if there was none.
 pub fn with_playtest(
     mut error: OperationError,
     counted: bool,
     covered: Option<f64>,
+    mark: Result<(), &str>,
 ) -> OperationError {
     let details = error.details.get_or_insert_with(|| json!({}));
     details["playtest"] = json!({ "mark_counted": counted, "interface_covers": covered });
-    let judged_without =
-        details["reason"] == "blank_picture" || details["reason"] == "menu_covers_view";
-    if judged_without && !counted {
-        error.message.push_str(" Nothing shows that Studio drew BetterStudio's mark. Look first whether Roblox's own buttons are at the top left of the 3D view. If they are gone, Roblox's interface is switched off: ask the person to click the 3D view and press Cmd+Shift+G (Ctrl+Shift+G on Windows) to bring it back, and try again. If they are there, don't press it, because that would switch it off: the game's own interface may be changing too fast to tell, so try again when it is still.");
+    let menu = details["reason"] == "menu_covers_view";
+    let blank = details["reason"] == "blank_picture";
+    if menu && covered.is_none() {
+        error.message.push_str(" How much the interface covers couldn't be read. A name tag or board in the player's interface, a drawn path or an effect that BetterStudio doesn't know can be why, and then closing a menu may not help.");
+    }
+    if menu && !MARK_SETTLES {
+        error.message.push_str(" On Windows nothing else helps yet, because BetterStudio's mark isn't proven there. Otherwise ask the person to look in Studio instead.");
+    } else if let (true, Err(why)) = (menu || blank, mark) {
+        error.message.push_str(&format!(" BetterStudio's mark can't settle it: {why}. If nothing of this helps, ask the person to look in Studio instead."));
+    } else if (menu || blank) && !counted {
+        error.message.push_str(" Nothing shows that Studio drew BetterStudio's mark. Look whether Roblox's own buttons are at the top left of the 3D view. If they are gone, Roblox's interface is switched off: ask the person to click the 3D view and press Cmd+Shift+G (Ctrl+Shift+G on Windows) to bring it back, and try again. If they are there, don't press it, because that would switch it off. The game's own interface may be changing while the picture is taken: then it can help to try again when it stands still. If nothing of this helps, ask the person to look in Studio instead.");
     }
     error
 }
@@ -723,7 +733,7 @@ pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> Oper
             "Studio's picture may show nothing of the 3D view, so it isn't given: more than half of it is exactly one colour, or nearly all of it is one flat colour, leaving out its top right corner, where Studio may draw its view cube. A hidden 3D view looks like that. If a script or another tab is in front of it, or Studio is minimised, bring the 3D view to the front and try again. But it can also be a true picture, such as of a loading screen, a plain menu, a dark room or an empty sky. Trying again won't help then. Wait until the loading screen is gone, or in Edit mode use a camera that sees more, somewhere with light. Closing a menu or adding light can help too, but in Edit mode that changes the place, so ask the person first. Or ask them to look at it in Studio itself. If the 3D view is small, make it bigger: only a small part of its picture counts then, so a good one can be refused too."
         }
         "menu_covers_view" => {
-            "The game's own interface covers a large part of the view in this playtest, or how much it covers couldn't be read, and BetterStudio can't tell whether the 3D view behind it was in front or hidden. So the picture isn't given. Closing the menu helps. On Windows nothing else does yet."
+            "BetterStudio can't tell whether the 3D view was in front or hidden in this playtest, so the picture isn't given: the game's own interface may cover a large part of it, and would look the same over a hidden view. If a menu is open, close it and try again."
         }
         "no_picture" => "Studio answered without a picture.",
         "several_pictures" => {

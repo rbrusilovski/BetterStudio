@@ -8,7 +8,8 @@ use betterstudio_knowledge::fetch::remove_engine_data;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Reader, Refused, Source, Status};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::search::{
-    Findings, Fits, Found, LONGEST_QUESTION, PageQuery, PageText, Question, SearchAnswer, Side,
+    Findings, Fits, Found, LONGEST_QUESTION, NamedApi, PageQuery, PageText, Question, SearchAnswer,
+    Side,
 };
 use betterstudio_knowledge::store::DATABASE;
 use betterstudio_knowledge::testing::World;
@@ -1068,20 +1069,106 @@ fn a_page_made_to_take_long_does_not() {
         "spindle ".repeat(2_000),
         "## a\n\nb\n\n".repeat(20_000)
     );
-    let names: String = (0..40_000)
+    let names: String = (0..20_000)
         .map(|n| format!("Oil{n}.spindle{n}()\nOil{n}.Polish()\n"))
         .collect();
     let setup = Setup::new(&[
-        ("skills", "skills/parts/SKILL.md", &parts),
+        ("docs", "content/en-us/parts.md", &parts),
         (
-            "skills",
-            "skills/names/SKILL.md",
+            "docs",
+            "content/en-us/names.md",
             &format!("# Oil the spindle\n\n```\n{names}```\n"),
         ),
     ]);
     let answer = setup.ask("Oil the spindle?");
     assert_eq!(answer.status, Fits::Found);
     assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+}
+
+/// The names of a question can take so much room that no passage is left. That is no reason to say
+/// that nothing was found.
+#[test]
+fn no_lack_of_room_reads_as_nothing_found() {
+    let engine = "content/en-us/reference/engine/classes";
+    // Five names that thirty classes with very long names have, and as many names like each.
+    let names = ["SPINDLES", "BOBBINSS", "SPROCKET", "FLYWHEEL", "GEARBOXX"];
+    let classes: Vec<(String, String)> = (0..30)
+        .map(|n| {
+            let class = format!("Z{n:02}{}", "Q".repeat(36));
+            let members = names.map(|name| format!("  - name: {class}.{name}\n"));
+            let text = format!(
+                "name: {class}\ntype: class\nproperties:\n{}",
+                members.concat()
+            );
+            (format!("{engine}/{class}.yaml"), text)
+        })
+        .collect();
+    let mut pages: Vec<(&str, &str, &str)> = docs(&classes);
+    pages.push((
+        "docs",
+        "content/en-us/shed.md",
+        "# Shed\n\nThe shed keeps every ladder dry.\n",
+    ));
+    let mut setup = Setup::new(&pages);
+    // As for an answer that costs half as much again as text.
+    assert!(setup.reader.make_room(MOST_TOKENS * 3 / 2));
+    let asked = names.map(|name| format!("`Widget.{name}`")).join(" ");
+    let answer = setup.ask(&format!("Shed ladder dry: {asked}?"));
+    assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
+    assert_eq!(answer.names.len(), 5);
+    // What was left out for it: where else some of the names are.
+    let elsewhere = |name: &NamedApi| name.elsewhere.len();
+    assert!(answer.names.iter().any(|name| elsewhere(name) == 0));
+    assert!(answer.names.iter().any(|name| elsewhere(name) > 0));
+    assert_ne!(answer.status, Fits::NothingFound);
+    assert!(!answer.passages.is_empty());
+}
+
+/// Careless or hostile pages can't take away the correction of a word. Where
+/// something is found, it is what was asked, and stays.
+#[test]
+fn a_misspelled_word_on_pages_does_not_hide_what_was_meant() {
+    let racks = (0..4).map(|n| {
+        let text = page(
+            &format!("Rack {n}"),
+            &format!("The spindle rack in shed {n} stays dry.\n").repeat(5),
+        );
+        (format!("content/en-us/rack-{n}.md"), text)
+    });
+    let racks: Vec<(String, String)> = racks
+        .chain(noise(40, "The brass flywheel in the shed is slow"))
+        .collect();
+    let question = "Is a spindel dry?";
+    let ask = |more: &[(&str, &str, &str)], question: &str| {
+        let mut pages = docs(&racks);
+        pages.extend(more);
+        Setup::new(&pages).ask(question)
+    };
+    let read_as = |more: &[(&str, &str, &str)]| {
+        let answer = ask(more, question);
+        assert!(titles(&answer)[0].starts_with("Rack"), "{more:?}");
+        assert_eq!(answer.status, Fits::Weak, "{more:?}");
+        let is_guess = answer.says.contains("only fit if it has a misspelled word");
+        assert_eq!(is_guess, !more.is_empty(), "{}", answer.says);
+        let read_as = answer.read_as.first();
+        read_as.map(|word| word.read_as.clone())
+    };
+    assert_eq!(read_as(&[]).as_deref(), Some("spindle"));
+    let wrong = ["a", "b", "c"].map(|name| format!("content/en-us/{name}.md"));
+    let wrong = wrong
+        .each_ref()
+        .map(|path| ("docs", &**path, "# Notes\n\nspindel\n"));
+    for many in 1..=3 {
+        assert_eq!(read_as(&wrong[..many]).as_deref(), Some("spindle"));
+    }
+    let answer = ask(&wrong, "What is a spindel?");
+    assert!(answer.read_as.is_empty(), "{answer:?}");
+    assert_eq!(titles(&answer)[0], "Notes > Notes");
+    // A rare word that is spelled right isn't read as a common one that is close.
+    let brats = [("docs", "content/en-us/a.md", "# Notes\n\nTwo brats.\n")];
+    let answer = ask(&brats, "Are the brats dry?");
+    assert_eq!(answer.status, Fits::NothingFound, "{answer:?}");
+    assert!(answer.read_as.is_empty(), "{answer:?}");
 }
 
 /// A title stands in an answer several times, and once more for each part of its page.
@@ -1104,14 +1191,20 @@ fn a_title_made_to_fill_an_answer_does_not() {
     assert_eq!(answer.passages.len(), 5);
     assert!(cost(&answer) <= MOST_TOKENS, "{}", cost(&answer));
 
-    let endless = "spindle oil ".repeat(50_000);
+    let endless = |times: usize| "spindle oil ".repeat(times);
     let parts = "## a\n\nOil the spindle.\n\n".repeat(400);
-    let setup = Setup::new(&[("docs", "content/en-us/long.md", &page(&endless, &parts))]);
-    let answer = setup.ask("How often do I oil the spindle?");
-    assert_eq!(answer.passages.len(), 5);
-    for source in &answer.sources {
-        let credits = source.credits.iter().map(String::len);
-        assert!(credits.max().unwrap() < 1_000, "{source:?}");
+    // In its settings, and as its first heading.
+    for text in [
+        page(&endless(800), &parts),
+        format!("# {}\n\n{parts}", endless(50_000)),
+    ] {
+        let setup = Setup::new(&[("docs", "content/en-us/long.md", &text)]);
+        let answer = setup.ask("How often do I oil the spindle?");
+        assert_eq!(answer.passages.len(), 5);
+        for source in &answer.sources {
+            let credits = source.credits.iter().map(String::len);
+            assert!(credits.max().unwrap() < 1_000, "{source:?}");
+        }
     }
 }
 
