@@ -15,6 +15,7 @@ Written 2026-12-25 by the candidate's builder, who has not seen the hidden quest
 | `2b62356` | The limit on lost `nothing_found`, and the control's part, both on the coordinator's word |
 | `ecdee67` | The least likeness, from 0.50 to 0.54, on the coordinator's word |
 | The commit after `34c1a85` | Review round 1: this section, "Which run decides", the check of the questions, and the exact steps. `candidate.py` and `score.py` are the same as in `795f0b1` |
+| The one after `897950d` | Review round 2, words only: headings aren't used, two pages are left out, and two more steps for the scorer (the odd files before step 5, the second hash after the verdict) |
 
 ## The two sides
 
@@ -42,7 +43,7 @@ None of the 60 is lost at either number. The other limits tried are in [known-qu
 
 ## Check 5, and how it is counted
 
-100 everyday questions with an answer and 40 without, each in two wordings: as a person types it, and as an agent would search for it. A question is right when a page on its list is among the first five passages. **In each of the two wordings** the candidate must:
+100 everyday questions with an answer and 40 without, each in two wordings: as a person types it, and as an agent would search for it. A question is right when a page on its list is among the first five passages. The hidden set marks some accepted pages with headings. In this gate the page decides and the headings aren't used, the same for both sides. **In each of the two wordings** the candidate must:
 
 - gain at least 10 questions of the 100 (right now, not right with the word search), and lose at most 1 for every 3 it gains;
 - say `found` to at most 1 more of the 40 than the word search does;
@@ -129,6 +130,21 @@ echo part | BETTERSTUDIO_TRIAL=/tmp/gate-pages target/release/examples/trial > /
 | `blender-pro-workflow` | `16-pro-workflows` |
 | `blender-rendering` | `11-rendering` |
 
+Two accepted pages are BetterStudio's own docs, which the search doesn't hold. Exactly those two are left out of `questions.json`, and the report names them. The hidden set itself stays as it is.
+
+Then look for two odd files that the check in step 5 lets through and that would stop the run later: one that begins with a byte order mark, and one with a wording of more than 1,000 characters. This prints `fine` or stops:
+
+```sh
+python3 - <<'END'
+import json
+read = open("/tmp/gate-questions/questions.json", "rb").read()
+assert not read.startswith(b"\xef\xbb\xbf"), "it begins with a byte order mark"
+long = [q["id"] for q in json.loads(read) if any(len(text) > 1000 for text in q["wordings"])]
+assert not long, f"more than 1,000 characters: {long}"
+print("fine")
+END
+```
+
 Write the sha256 of `questions.json` into the report.
 
 **5. The check of the questions**, before either search is asked anything:
@@ -147,10 +163,13 @@ python3 benchmarks/search-by-meaning/score.py --texts /tmp/gate-questions/questi
 benchmarks/search-by-meaning/run.sh /tmp/gate-work /tmp/gate-model /tmp/gate-questions/questions.txt
 cmp /tmp/gate-pages/passages.jsonl /tmp/gate-work/passages.jsonl
 python3 benchmarks/search-by-meaning/score.py /tmp/gate-questions/questions.json /tmp/gate-work/sides.jsonl
+sha256sum /tmp/gate-questions/questions.json
 ```
+
+The last line shows that the file didn't change after the check: it must be the hash that is already in the report.
 
 If `cmp` finds a difference, the check of the questions was done on other passages. That run has stopped before the end.
 
-**7. The report** has, as printed: the hashes of step 1, the hash of the questions, the check's output, everything `run.sh` prints (commit, changed files, processor, content id, that the folder was new, time and memory), and everything `score.py` prints, whatever it is. And every run that broke off. The processor matters because the 8-bit model gives slightly other numbers on another kind.
+**7. The report** has, as printed: the commit of this page that was followed, the hashes of step 1, the hash of the questions before the check and again after the verdict, the check's output, everything `run.sh` prints (commit, changed files, processor, content id, that the folder was new, time and memory), and everything `score.py` prints, whatever it is. And every run that broke off. The processor matters because the 8-bit model gives slightly other numbers on another kind.
 
 Then delete `/tmp/gate-*`: most of it is copies of Roblox's docs. `git worktree remove /tmp/gate-code` does the first.
