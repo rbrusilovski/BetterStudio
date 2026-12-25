@@ -267,6 +267,8 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
 
     let (exit, thrown) = setup.json(&["discard"]);
     assert_eq!((exit, &thrown["command"]), (0, &"discard".into()));
+    let notes = thrown["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "nothing of it is left on disk: {notes:?}");
     assert_eq!(setup.json(&["status"]).1, before);
 }
 

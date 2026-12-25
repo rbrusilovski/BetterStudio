@@ -53,11 +53,16 @@ pub fn go_back(place: &Place, accepted: &Sources) -> Result<Switched> {
 /// Deletes the update that waits, damaged or not. Returns whether nothing of it is left on disk.
 pub fn throw_away(place: &Place) -> Result<bool> {
     let change = place.change()?;
-    match place.open_spare(Spare::Waiting) {
-        Ok(None) => Err(nothing(Spare::Waiting)),
-        Err(err) if err.kind != ErrorKind::Damaged => Err(err),
-        _ => change.delete_spare(Spare::Waiting),
+    // It is closed again before it is deleted: Windows deletes no file that is open.
+    let waits = match place.open_spare(Spare::Waiting) {
+        Ok(copy) => copy.is_some(),
+        Err(err) if err.kind == ErrorKind::Damaged => true,
+        Err(err) => return Err(err),
+    };
+    if !waits {
+        return Err(nothing(Spare::Waiting));
     }
+    change.delete_spare(Spare::Waiting)
 }
 
 /// There is no such copy.
