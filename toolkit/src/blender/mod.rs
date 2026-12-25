@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::process::{self, Finished, Limits, Stop};
+use crate::process::{self, Ended, Finished, Limits, Stop, ended_by_a_signal};
 use sandbox::{Checked, NotStarted, Planted, Sandbox, SandboxLabel};
 
 mod folder;
@@ -183,7 +183,8 @@ pub fn parse_version(said: &[u8]) -> Option<Version> {
 
 /// One run of a script in Blender: a private folder that holds the script, what it is asked, the
 /// files it is to read and what it found. The folder goes when this is dropped, with anything Blender left in it.
-/// It stays if a Blender that a file has taken over made it one that can't be deleted.
+/// It stays if a Blender that a file has taken over made it one that can't be deleted. In macOS's sandbox it
+/// can't do that; on Windows it can.
 #[derive(Debug)]
 pub struct Script {
     folder: TempDir,
@@ -206,6 +207,17 @@ pub struct Ran {
     pub checked: Option<Checked>,
 }
 
+impl Ran {
+    /// Whether it is certain that Blender ended before it opened the file: it ended by itself, all that it
+    /// printed came through, and the check's word isn't in it. The check prints that first, and nothing can
+    /// take it back. A signal that others send says nothing for certain, so that doesn't count.
+    pub fn never_opened_the_file(&self) -> bool {
+        self.checked == Some(Checked::Unknown)
+            && self.finished.all_gone
+            && matches!(self.finished.ended, Ended::Exited(status) if ended_by_a_signal(status).is_none())
+    }
+}
+
 /// A new folder that nobody else may read, for copies of a person's files. It goes when it is dropped.
 /// On Windows and macOS its place, the person's own temporary folder, sees to it that it is private.
 /// On Linux that folder is everyone's.
@@ -213,7 +225,12 @@ pub fn private_folder() -> io::Result<TempDir> {
     let mut folder = tempfile::Builder::new();
     folder.prefix("betterstudio-");
     #[cfg(unix)]
-    folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    {
+        folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        // Its real place. On macOS the way there goes through a link, which the sandbox doesn't show.
+        folder.tempdir_in(fs::canonicalize(std::env::temp_dir())?)
+    }
+    #[cfg(windows)]
     folder.tempdir()
 }
 
@@ -262,7 +279,7 @@ impl Script {
         };
         let planted = Planted::new(folder).map_err(|err| NotStarted::Sandbox {
             why: format!("the check that it holds couldn't be prepared: {err}"),
-            fix: "Try again; if it stays like this, tell the person".into(),
+            fix: "Tell the person. If it stays like this, BetterStudio may need a fix for this computer".into(),
         })?;
         let command = self.starts(program, &[sandbox::CHECK_SCRIPT, SCRIPT]);
         let finished = holder.run(command, folder, limits, stop)?;

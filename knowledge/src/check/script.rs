@@ -1263,10 +1263,18 @@ impl<'a> Reader<'a> {
                         usage: Use::Called,
                     };
                     let callee = self.push(kind, name.clone(), start);
-                    let connects =
-                        ["Connect", "Once", "ConnectParallel"].contains(&self.slice(name.clone()));
+                    // Studio takes some of these with a small first letter too.
+                    let called = self.slice(name.clone());
+                    let connects = [
+                        "Connect",
+                        "connect",
+                        "Once",
+                        "ConnectParallel",
+                        "connectParallel",
+                    ]
+                    .contains(&called);
                     let (args, _) = self.arguments(call.args(), connects.then_some(on));
-                    if self.slice(name) == "IsA"
+                    if ["IsA", "isA"].contains(&self.slice(name))
                         && let Kind::Local { var, .. } = self.script.nodes[on].kind
                         && let Some(Kind::Text(Some(class))) =
                             args.first().map(|arg| &self.script.nodes[*arg].kind)

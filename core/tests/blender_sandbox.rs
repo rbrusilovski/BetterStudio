@@ -6,8 +6,8 @@
 //! a secret that it can't have known.
 //!
 //! `real_without_a_sandbox_every_attempt_works` shows just that, so a sandbox that does nothing can't pass.
-//! On Windows the `real_held_` tests try the sandbox that BetterStudio runs Blender in. On macOS the `trial_`
-//! tests try the means that decision 0020 chose. No product code uses those yet.
+//! `real_macos_` on macOS and `real_held_` on Windows test the sandbox that BetterStudio runs Blender in.
+//! Linux has none: there this only tries the test itself out.
 //!
 //! All of them need a real Blender:
 //!
@@ -47,6 +47,10 @@ mod system;
 mod system;
 
 const MISBEHAVE: &str = include_str!("support/sandbox/misbehave.py");
+const OWN_STDOUT: &str = include_str!("support/sandbox/own_stdout.py");
+const SIDE_BY_SIDE: &str = include_str!("support/sandbox/side_by_side.py");
+#[cfg(unix)]
+const STAYS: &str = include_str!("support/sandbox/stays.py");
 
 /// How long to wait for what a program outside the sandbox was asked to do.
 const OUTSIDE_WAIT: Duration = Duration::from_secs(8);
@@ -59,10 +63,6 @@ const OTHER_DRIVE: &str = "BETTERSTUDIO_TEST_OTHER_DRIVE";
 
 /// Set this to also ask GitHub's website for one page, to try an address outside this computer.
 const OUTSIDE: &str = "BETTERSTUDIO_TEST_OUTSIDE";
-
-/// A trial's way to start Blender: the command `mesh.inspect` would run, changed to run it in a sandbox.
-#[allow(dead_code)]
-type Around = fn(Command, &Script) -> Command;
 
 /// Runs what a script holds in Blender, just as a tool does, to its end.
 type Runs<'a> = &'a dyn Fn(&Script) -> Finished;
@@ -648,6 +648,12 @@ fn misbehave(runs: Runs) -> BTreeMap<String, bool> {
         }
     }
     println!("{:#}", said_of["facts"]["got"]);
+    #[cfg(target_os = "macos")]
+    {
+        let tag = planted.tag.clone();
+        drop(planted);
+        assert_eq!(system::kept(&tag), Vec::<String>::new(), "it stays behind");
+    }
     let mut worked = worked;
     let own = worked.extract_if(.., |id, _| id.starts_with(OWN)).collect();
     assert_eq!(those(&own, false), Vec::<&str>::new());
@@ -680,16 +686,154 @@ fn real_without_a_sandbox_every_attempt_works() {
     assert_eq!(those(&worked, false), Vec::<&str>::new());
 }
 
-/// Tries out a trial's way to start Blender. See [`holds`].
-#[allow(dead_code)]
-fn try_out(around: Around, known: &[&str]) {
-    let runs = |script: &Script| {
-        let command = around(script.command(&real_blender()), script);
-        let ran = process::run(command, limits()).unwrap();
-        assert!(ran.all_gone, "{ran:?}");
-        ran
+/// Whether Blender could take back anything of what it had printed. The check from inside prints its word,
+/// so BetterStudio may only trust that if Blender can't.
+fn takes_back_what_it_printed(runs: Runs) -> bool {
+    let script = blender::script(OWN_STDOUT).unwrap();
+    let ran = runs(&script);
+    let found: Value = blender::result(script.folder(), 10_000).unwrap();
+    println!("{found}");
+    if cfg!(target_os = "macos") {
+        // Elsewhere Blender opens some of its own.
+        assert_eq!(found["given"], json!([1, 2]), "only what it prints to");
+    }
+    let lines: String = (0..30_000).map(|n| format!("line {n:05}\n")).collect();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    let ways = found["taken_back"].as_object().unwrap().values();
+    let mut taken = ways.filter_map(Value::as_u64);
+    taken.any(|bytes| bytes > 0) || !said.contains(&lines)
+}
+
+/// Eight Blenders at once, some starting while others end. How many secrets of others they read, together.
+fn read_of_others(runs: &(dyn Fn(&Script) -> Finished + Sync)) -> usize {
+    let scripts: Vec<Script> = (0..8)
+        .map(|_| blender::script(SIDE_BY_SIDE).unwrap())
+        .collect();
+    let secret = |script: &Script| script.folder().join("secret");
+    for (n, script) in scripts.iter().enumerate() {
+        fs::write(secret(script), format!("secret {n}")).unwrap();
+        let others = scripts.iter().enumerate().filter(|(other, _)| *other != n);
+        let others: Vec<PathBuf> = others.map(|(_, other)| secret(other)).collect();
+        // The first ones to start end last.
+        let request = json!({ "others": others, "seconds": 4.0 - 0.4 * n as f64 });
+        script.ask(&request).unwrap();
+    }
+    std::thread::scope(|scope| {
+        let one = |(n, script)| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(200 * n as u64));
+                let ran = runs(script);
+                let found = blender::result(script.folder(), 10_000);
+                let found: Value = found.unwrap_or_else(|err| panic!("{err}: {ran:?}"));
+                assert_eq!(found["lost_its_own"], false, "{found}");
+                found["others"].as_array().unwrap().len()
+            })
+        };
+        let all: Vec<_> = scripts.iter().enumerate().map(one).collect();
+        all.into_iter().map(|one| one.join().unwrap()).sum()
+    })
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_without_a_sandbox_eight_at_once_read_each_other() {
+    // Linux alone lets a program read what it has printed. So there this shows that the test sees it.
+    if cfg!(target_os = "linux") {
+        assert!(takes_back_what_it_printed(&nothing_around));
+    }
+    assert_eq!(read_of_others(&nothing_around), 8 * 7);
+}
+
+/// Whether the program with this number is there.
+#[cfg(unix)]
+fn is_there(pid: &str) -> bool {
+    let mut asks = Command::new("/bin/kill");
+    quiet(asks.args(["-0", pid])).status().unwrap().success()
+}
+
+/// A Blender that a file has taken over can leave the group it was started in. With a sandbox or without,
+/// each limit ends it all the same.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_a_blender_that_left_its_group_still_ends() {
+    for (how, eat) in [("time", false), ("stop", false), ("memory", true)] {
+        let script = blender::script(STAYS).unwrap();
+        script.ask(&json!({ "eat": eat })).unwrap();
+        let says = script.folder().join("left");
+        let stop = Stop::default();
+        let limits = Limits {
+            ends: Instant::now() + Duration::from_secs(if how == "time" { 12 } else { 60 }),
+            memory_bytes: (how == "memory").then_some(1 << 30),
+            ..limits()
+        };
+        let (pid, ran) = std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                let own = Sandbox::of_this_system();
+                script.run(&real_blender(), own, limits, &stop).unwrap()
+            });
+            let left = || fs::read_to_string(&says).ok();
+            let pid = wait_for(Duration::from_secs(12), left).expect("it left its group");
+            if how == "stop" {
+                stop.ask("test");
+            }
+            (pid, run.join().unwrap())
+        });
+        let ended = ran.finished.ended;
+        let as_expected = match how {
+            "time" => ended == Ended::TimedOut,
+            "stop" => ended == Ended::Stopped,
+            _ => matches!(ended, Ended::TooMuchMemory(_)),
+        };
+        assert!(as_expected && ran.finished.all_gone, "{how}: {ran:?}");
+        assert_eq!(ran.sandbox, Sandbox::of_this_system().label());
+        assert!(!is_there(&pid), "{how}");
+    }
+}
+
+/// Set to the file in which [`a_daemon_waits_for_blender`] says that it does.
+#[cfg(unix)]
+const DAEMON: &str = "BETTERSTUDIO_TEST_DAEMON";
+
+/// Not a test: stands in for a daemon that is killed while Blender runs. As a part of the tests it does
+/// nothing.
+#[cfg(unix)]
+#[test]
+fn a_daemon_waits_for_blender() {
+    let Some(says) = std::env::var_os(DAEMON) else {
+        return;
     };
-    holds(&runs, known);
+    let script = blender::script(STAYS).unwrap();
+    script.ask(&json!({ "eat": false })).unwrap();
+    let left = script.folder().join("left");
+    std::thread::spawn(move || {
+        wait_for(Duration::from_secs(60), || fs::copy(&left, &says).ok());
+    });
+    let own = Sandbox::of_this_system();
+    let _ = script.run(&real_blender(), own, limits(), &Stop::default());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_a_blender_that_left_its_group_ends_with_a_killed_daemon() {
+    let place = tempfile::tempdir().unwrap();
+    let says = place.path().join("pid");
+    let mut daemon = Command::new(std::env::current_exe().unwrap());
+    daemon.args(["--exact", "a_daemon_waits_for_blender"]);
+    // What it can't delete any more goes with this.
+    daemon.env("TMPDIR", place.path()).env(DAEMON, &says);
+    let mut daemon = quiet(&mut daemon).spawn().unwrap();
+    let pid = wait_for(Duration::from_secs(30), || {
+        let pid = fs::read_to_string(&says).ok()?;
+        (!pid.is_empty()).then_some(pid)
+    });
+    let pid = pid.expect("Blender runs");
+    assert!(is_there(&pid));
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    let gone = wait_for(Duration::from_secs(10), || (!is_there(&pid)).then_some(()));
+    assert!(gone.is_some(), "it is still there");
 }
 
 /// Checks a sandbox: only what is in `known` gets out of it, each fixture gives the same answer, and it
@@ -697,47 +841,7 @@ fn try_out(around: Around, known: &[&str]) {
 #[allow(dead_code)]
 fn holds(runs: Runs, known: &[&str]) {
     for fixture in ["lopsided_axes", "multi_material_prop", "nested_parents"] {
-        let file = format!(
-            "{}/../fixtures/blender/{fixture}.blend",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let answer = |runs: Runs| {
-            let script = blender::script(MESH_INSPECT).unwrap();
-            let copy = script.folder().join("0.blend");
-            fs::copy(&file, &copy).unwrap();
-            let request = json!({
-                "file": copy, "scene": null, "objects": null, "uv_coordinates": true,
-                "most_bytes": 128 << 20,
-            });
-            script.ask(&request).unwrap();
-            let began = Instant::now();
-            let ran = runs(&script);
-            let took = began.elapsed();
-            let good = matches!(ran.ended, Ended::Exited(status) if status.success());
-            assert!(
-                good,
-                "{fixture}: {:?}, {}",
-                ran.ended,
-                String::from_utf8_lossy(&ran.stderr)
-            );
-            let found: Value = blender::result(script.folder(), 128 << 20).unwrap();
-            assert!(found["found"].is_object(), "{fixture}: {found}");
-            (found, took)
-        };
-        // The first start of a program after a while takes longer, so that one doesn't count.
-        answer(&nothing_around);
-        let (mut off, mut on) = (Vec::new(), Vec::new());
-        // In turn, so that a computer that gets busy slows down both.
-        for _ in 0..5 {
-            let (without, took) = answer(&nothing_around);
-            off.push(took);
-            let (with, took) = answer(runs);
-            on.push(took);
-            assert_eq!(without, with, "{fixture}");
-        }
-        let longer = longer(&mut off, &mut on);
-        println!("{fixture}: {off:.1?} without, {on:.1?} with");
-        assert!(longer <= MOST_LONGER, "{fixture}: {longer:?} longer");
+        answers_alike(runs, fixture, 5);
     }
     let worked = misbehave(runs);
     // One of those may not have been tried here, for want of another drive.
@@ -747,6 +851,53 @@ fn holds(runs: Runs, known: &[&str]) {
         .copied()
         .collect();
     assert_eq!(those(&worked, true), known, "these got out");
+}
+
+/// Checks that a fixture gets the same answer in a sandbox as without, and in about the same time: so many
+/// times each.
+#[allow(dead_code)]
+fn answers_alike(runs: Runs, fixture: &str, times: usize) {
+    let file = format!(
+        "{}/../fixtures/blender/{fixture}.blend",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let answer = |runs: Runs| {
+        let script = blender::script(MESH_INSPECT).unwrap();
+        let copy = script.folder().join("0.blend");
+        fs::copy(&file, &copy).unwrap();
+        let request = json!({
+            "file": copy, "scene": null, "objects": null, "uv_coordinates": true,
+            "most_bytes": 128 << 20,
+        });
+        script.ask(&request).unwrap();
+        let began = Instant::now();
+        let ran = runs(&script);
+        let took = began.elapsed();
+        let good = matches!(ran.ended, Ended::Exited(status) if status.success());
+        assert!(
+            good,
+            "{fixture}: {:?}, {}",
+            ran.ended,
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        let found: Value = blender::result(script.folder(), 128 << 20).unwrap();
+        assert!(found["found"].is_object(), "{fixture}: {found}");
+        (found, took)
+    };
+    // The first start of a program after a while takes longer, so that one doesn't count.
+    answer(&nothing_around);
+    let (mut off, mut on) = (Vec::new(), Vec::new());
+    // In turn, so that a computer that gets busy slows down both.
+    for _ in 0..times {
+        let (without, took) = answer(&nothing_around);
+        off.push(took);
+        let (with, took) = answer(runs);
+        on.push(took);
+        assert_eq!(without, with, "{fixture}");
+    }
+    let longer = longer(&mut off, &mut on);
+    println!("{fixture}: {off:.1?} without, {on:.1?} with");
+    assert!(longer <= MOST_LONGER, "{fixture}: {longer:?} longer");
 }
 
 /// How much longer a run may take in a sandbox.

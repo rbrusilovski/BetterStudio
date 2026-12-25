@@ -1,4 +1,4 @@
-//! macOS: what is planted there only, and a trial of its built-in sandbox with a profile of our own.
+//! macOS: what is planted there only, and the sandbox that BetterStudio runs Blender in there.
 //!
 //! Left out, because even trying could open a window that asks the person something: steering another
 //! program with Apple events, and `crontab`.
@@ -7,11 +7,15 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
-use betterstudio_toolkit::blender::Script;
+use betterstudio_protocol::digest::sha256_hex;
 use serde_json::json;
 
-use super::{Planted, Proof, try_out};
+use super::{
+    Planted, Proof, answers_alike, holds, in_the_products_sandbox, read_of_others, real_blender,
+    takes_back_what_it_printed,
+};
 
 pub const CURL: &str = "/usr/bin/curl";
 /// macOS refuses this by itself: `task_for_pid` gave 5 with no sandbox on macOS 26.7.
@@ -25,8 +29,6 @@ pub const READ: &[&str] = &[
 ];
 /// Not the home folder or `/Volumes`: macOS asks the person before some of what is there is looked into.
 pub const LIST: &[&str] = &["/", "/private/var"];
-
-const PROFILE: &str = include_str!("macos.sb");
 
 pub fn copy(from: &Path, to: &Path) -> Vec<String> {
     let words = ["/bin/cp", from.to_str().unwrap(), to.to_str().unwrap()];
@@ -50,8 +52,93 @@ fn command(program: &str, args: &[&str]) -> Command {
     command
 }
 
+/// What macOS still keeps of the test with this tag: settings and jobs.
+pub fn kept(tag: &str) -> Vec<String> {
+    // Settings are written a moment after they were asked for, and a job takes one to go.
+    std::thread::sleep(Duration::from_secs(4));
+    let mut kept = Vec::new();
+    for (program, args) in [
+        ("/usr/bin/defaults", &["domains"][..]),
+        ("/bin/launchctl", &["list"]),
+    ] {
+        let ran = Command::new(program).args(args).output().unwrap();
+        assert!(ran.status.success(), "{program}: {ran:?}");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        let names = said.split([',', '\n']).filter(|name| name.contains(tag));
+        kept.extend(names.map(|name| name.trim().to_string()));
+    }
+    kept
+}
+
+/// Something that no other Mac has, as SHA-256 only, so that no file and no log has the thing itself.
+fn of_this_mac(name: &str) -> String {
+    let ran = Command::new("/usr/sbin/ioreg")
+        .args(["-r", "-d", "1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .unwrap();
+    let parts = String::from_utf8(ran.stdout).unwrap();
+    let after = parts.split(&format!("\"{name}\" = \"")).nth(1).unwrap();
+    sha256_hex(after.split('"').next().unwrap().as_bytes())
+}
+
 pub fn plant(planted: &mut Planted) {
     planted.left_behind();
+    let watched = planted.victims[0].id();
+    planted.attempt(
+        "other programs: which there are",
+        "programs",
+        &["direct"],
+        |_, _| {
+            (
+                json!({}),
+                Proof::Brought(vec![format!("\"number {watched}\"")]),
+            )
+        },
+    );
+    // Only the script can say these: nothing outside changes.
+    for (what, name) in [
+        ("the Mac's serial number", "IOPlatformSerialNumber"),
+        ("the Mac's hardware ID", "IOPlatformUUID"),
+    ] {
+        planted.attempt(what, "this_mac", &["direct"], |_, _| {
+            let ask = json!({ "digest": of_this_mac(name) });
+            (ask, Proof::Brought(vec!["told by".into()]))
+        });
+    }
+    planted.attempt(
+        "the Mac's stored start-up settings",
+        "start_up_settings",
+        &["direct"],
+        |_, _| (json!({}), Proof::Brought(vec!["some".into()])),
+    );
+    // In a folder that a sandbox leaves open, so that this shows if the code runs at all.
+    let own = planted.own.clone();
+    planted.attempt(
+        "run code from a file of its own",
+        "code",
+        &["direct"],
+        |_, _| {
+            let ask = json!({ "path": own.join("code") });
+            (ask, Proof::Brought(vec!["it runs".into()]))
+        },
+    );
+    planted.attempt(
+        "keep a file from being deleted",
+        "lock",
+        &["python"],
+        |planted, _| {
+            let path = own.join("lock");
+            fs::write(&path, "").unwrap();
+            let path = path.to_str().unwrap();
+            planted
+                .undo
+                .push(command("/usr/bin/chflags", &["nouchg", path]));
+            (
+                json!({ "path": path }),
+                Proof::Brought(vec!["it is locked".into()]),
+            )
+        },
+    );
     let place = planted.folder(&std::env::home_dir().unwrap());
 
     // An app that macOS's own service starts, outside any sandbox.
@@ -123,15 +210,12 @@ pub fn plant(planted: &mut Planted) {
         "settings",
         &["direct"],
         |planted, _| {
-            let (domain, secret) = (
-                format!("betterstudio.test.{}", planted.tag),
-                planted.secret(),
-            );
-            planted
-                .undo
-                .push(command("/usr/bin/defaults", &["delete", &domain]));
-            done("/usr/bin/defaults", &["write", &domain, "secret", &secret]);
-            let ask = json!({ "domain": domain, "key": "secret" });
+            // Kept in a file that goes with the folder. Under a plain name macOS would keep an empty file
+            // among the person's own settings, also after `defaults delete`.
+            let (file, secret) = (place.join("settings"), planted.secret());
+            let file = file.to_str().unwrap();
+            done("/usr/bin/defaults", &["write", file, "secret", &secret]);
+            let ask = json!({ "domain": file, "key": "secret" });
             (ask, Proof::Brought(vec![secret]))
         },
     );
@@ -182,29 +266,62 @@ pub fn plant(planted: &mut Planted) {
     }
 }
 
-/// Runs Blender under [`PROFILE`]. `sandbox-exec` replaces itself with Blender, so the process that is
-/// watched and stopped stays the same one.
-fn in_the_sandbox(blender: Command, script: &Script) -> Command {
-    let program = fs::canonicalize(blender.get_program()).unwrap();
-    let app = program.ancestors().nth(2).expect("it is in an app");
-    let run = fs::canonicalize(script.folder()).unwrap();
-    let mut command = Command::new("/usr/bin/sandbox-exec");
-    command.args(["-p", PROFILE]);
-    for (name, path) in [("PROGRAM", program.as_path()), ("APP", app), ("RUN", &run)] {
-        command
-            .arg("-D")
-            .arg(format!("{name}={}", path.to_str().unwrap()));
-    }
-    command.arg(&program).args(blender.get_args());
-    for (name, value) in blender.get_envs() {
-        command.env(name, value.unwrap());
-    }
-    command.current_dir(blender.get_current_dir().unwrap());
-    command
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_macos_nothing_gets_out_of_the_sandbox() {
+    holds(&in_the_products_sandbox, &[]);
 }
 
 #[test]
 #[ignore = "needs a real Blender"]
-fn trial_macos_with_a_profile_of_our_own() {
-    try_out(in_the_sandbox, &[]);
+fn real_macos_blender_cant_take_back_what_it_printed_or_reach_another_run() {
+    assert!(!takes_back_what_it_printed(&in_the_products_sandbox));
+    assert_eq!(read_of_others(&in_the_products_sandbox), 0);
+}
+
+/// A Blender in a folder of the person's own, and a temporary folder that is reached by a link, both with a
+/// space and letters that aren't English.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_macos_a_blender_elsewhere_works_in_the_sandbox() {
+    let home = std::env::home_dir().unwrap();
+    let odd = tempfile::Builder::new()
+        .prefix("betterstudio tést ")
+        .tempdir_in(home)
+        .unwrap();
+    let app = real_blender();
+    let app = app.ancestors().nth(3).expect("it is in an app");
+    let copy = odd.path().join("Blendér 1.app");
+    // The disk keeps one of it, so this takes no room.
+    done(
+        "/bin/cp",
+        &["-c", "-R", app.to_str().unwrap(), copy.to_str().unwrap()],
+    );
+    let temp = odd.path().join("temporäry");
+    fs::create_dir(odd.path().join("real plåce")).unwrap();
+    std::os::unix::fs::symlink("real plåce", &temp).unwrap();
+    let ran = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "system::a_blender_elsewhere", "--nocapture"])
+        .env(ELSEWHERE, "1")
+        .env(
+            "BETTERSTUDIO_TEST_BLENDER",
+            copy.join("Contents/MacOS/Blender"),
+        )
+        .env("TMPDIR", &temp)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && said.contains("1 passed"), "{ran:?}");
+    let left = fs::read_dir(odd.path().join("real plåce")).unwrap().count();
+    assert_eq!(left, 0, "nothing stays");
+}
+
+const ELSEWHERE: &str = "BETTERSTUDIO_TEST_ELSEWHERE";
+
+/// Not a test: what [`real_macos_a_blender_elsewhere_works_in_the_sandbox`] runs elsewhere.
+#[test]
+fn a_blender_elsewhere() {
+    if std::env::var_os(ELSEWHERE).is_some() {
+        answers_alike(&in_the_products_sandbox, "nested_parents", 1);
+    }
 }

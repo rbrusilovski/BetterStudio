@@ -13,6 +13,7 @@
 mod access;
 mod apart;
 mod judge;
+mod old_names;
 mod script;
 
 use std::collections::HashMap;
@@ -211,12 +212,18 @@ pub enum Reason {
     NotCreatable,
     /// Outdated: it has Roblox's `Deprecated` tag.
     Deprecated,
+    /// Outdated: an old name that Studio still takes, seen in real Studio. The reference only has
+    /// today's.
+    OldName,
     /// Unsure: the text doesn't say what this is a member of.
     UnknownType,
     /// Unsure: no member has this name, but it can be a child of the object.
     MaybeChild,
     /// Unsure: classes below this one have it, and the object can be of one of those.
     MaybeSubclass,
+    /// Unsure: only the first letter is small, so it can be an old name. Whether Studio takes it wasn't
+    /// tried, or only classes below this one have today's name.
+    MaybeOldName,
     /// Unsure: the name is only there once the script runs.
     BuiltName,
     /// Unsure: a method called with `.`, and nobody can say whether its first argument is what it is
@@ -258,10 +265,11 @@ impl Reason {
             | Self::NotForScripts
             | Self::ReadOnly
             | Self::NotCreatable => Verdict::Mistake,
-            Self::Deprecated => Verdict::Outdated,
+            Self::Deprecated | Self::OldName => Verdict::Outdated,
             Self::UnknownType
             | Self::MaybeChild
             | Self::MaybeSubclass
+            | Self::MaybeOldName
             | Self::BuiltName
             | Self::MaybeWrongSign
             | Self::TypeOrValue
@@ -672,8 +680,14 @@ impl Reference {
                     }
                     Reason::OnlyMentioned => {
                         told.link = Some(whole.into());
-                        "Roblox's reference uses this name itself, but has no entry that says \
-                         what it is."
+                        "Roblox's reference or Studio itself uses this name, but the reference has \
+                         no entry that says what it is."
+                    }
+                    // Only for a method that Studio has and the reference doesn't.
+                    Reason::WrongSign => {
+                        told.link = Some(whole.into());
+                        "This method needs what it is called on: with `:`, or as its first argument \
+                         after `.`."
                     }
                     Reason::OnAList => {
                         told.link = Some(whole.into());
@@ -693,7 +707,7 @@ impl Reference {
                 told.link = Some(self.link(*of)?);
             }
             About::Entry(at) => self.tell_entry(found.why, *at, &mut told)?,
-            About::Use { of, sets } if found.reason == Reason::Deprecated => {
+            About::Use { of, sets } if found.reason.verdict() == Verdict::Outdated => {
                 self.tell_entry(found.reason, *of, &mut told)?;
                 let against = access::against(&self.snapshot, names, *of, *sets, kind)?;
                 if let Some(against) = against {
@@ -736,6 +750,24 @@ impl Reference {
                     ),
                 });
             }
+            About::OldName {
+                class,
+                asked,
+                of,
+                sets,
+            } => {
+                self.tell_use(*of, *sets, kind, &mut told)?;
+                let why = std::mem::take(&mut told.says);
+                let against = access::against(&self.snapshot, names, *of, *sets, kind)?;
+                let is = match against.map(|against| against.reason.verdict()) {
+                    Some(Verdict::Mistake) => "isn't",
+                    _ => "may not be",
+                };
+                told.link = Some(self.link(*class)?);
+                self.tell_missing(found.reason, Some(*class), asked, &mut told);
+                told.says
+                    .push_str(&format!(" And today's name {is} right here either: {why}"));
+            }
         }
         if found.reason == Reason::WrittenType {
             told.says.push_str(
@@ -754,6 +786,22 @@ impl Reference {
         let kind = names.get(at).kind.replace('_', " ");
         told.link = Some(self.link(at)?);
         told.says = match reason {
+            Reason::OldName => {
+                let mut says = format!(
+                    "This is an old name of the {kind} `{ask}`. Studio still takes it, but Roblox's \
+                     reference only has today's name."
+                );
+                let instead = match judge::is_deprecated(&self.snapshot, names, at)? {
+                    true => {
+                        self.tell_entry(Reason::Deprecated, at, told)?;
+                        says = format!("{says} {}", told.says);
+                        told.right_name.take()
+                    }
+                    false => None,
+                };
+                told.right_name = instead.or(Some(ask));
+                says
+            }
             Reason::Deprecated => {
                 told.roblox_says = self.message(at)?;
                 if let Some(message) = &told.roblox_says {
@@ -927,6 +975,19 @@ impl Reference {
                 owner.as_deref().unwrap_or("this"),
                 some(&labels(&resolved.on_subclasses))
             ),
+            Reason::MaybeOldName => {
+                let mut today = labels(&resolved.on_subclasses);
+                if today.is_empty() {
+                    let hits: Vec<At> = resolved.hits.iter().map(|hit| hit.at).collect();
+                    today = labels(&hits);
+                }
+                format!(
+                    "Not in Roblox's reference for this build: {has_none}. With a big first letter \
+                     there is {}. Studio still takes many old names like this one, but it isn't \
+                     known whether it does here.",
+                    some(&today)
+                )
+            }
             Reason::NotSetHere => {
                 "Nothing in this script sets this global, and Roblox's reference \
                                    for this build has none with this name."
@@ -948,7 +1009,7 @@ impl Reference {
             }
             _ => format!("Not in Roblox's reference for this build: {has_none}."),
         };
-        if reason == Reason::MaybeSubclass {
+        if [Reason::MaybeSubclass, Reason::MaybeOldName].contains(&reason) {
             return;
         }
         // On a known type only its own names help, and elsewhere only types and globals.
@@ -1075,7 +1136,8 @@ fn says_not_allowed(ask: &str, sets: bool, script: KnownKind, against: &Against)
             };
             format!(
                 "By Roblox's reference `{ask}` needs the capability `{mark}`, which plugins have \
-                 and a game's scripts don't. It doesn't say whether only reading it is an error.\
+                 and a game's scripts don't. Such a script can still get hold of it, and nobody \
+                 knows whether it is of any use there.\
                  {for_a_plugins}"
             )
         }

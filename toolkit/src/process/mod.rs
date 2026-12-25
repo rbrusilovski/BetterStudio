@@ -10,8 +10,9 @@
 //! job, and on macOS and Linux a small guard process in the group sees its pipe close.
 //!
 //! **What this can't promise.** On macOS and Linux a program can leave its group on purpose
-//! (`setsid`, `setpgid`), and then it isn't found. The programs run here are BetterStudio's own
-//! choice, and none of them does that. On Windows nothing can leave the job.
+//! (`setsid`, `setpgid`). The one that was run is still ended, but not one that it started and that left. The
+//! programs run here are BetterStudio's own choice, and none of them does that. A Blender that a file has
+//! taken over could, but in macOS's sandbox it can't start another. On Windows nothing can leave the job.
 
 use std::ffi::OsString;
 use std::io::{self, Read};

@@ -69,7 +69,7 @@ const PROFILE: &str = "betterstudio.blender.";
 /// Where Windows keeps each profile's keys, the way `SetNamedSecurityInfoW` names them.
 const KEYS: &str = r"CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage\";
 
-const TRY_AGAIN: &str = "Try again; if it stays like this, tell the person: BetterStudio may need a fix \
+const TELL: &str = "Tell the person. If it stays like this, BetterStudio may need a fix \
                          for this computer";
 
 /// What holds Blender on Windows.
@@ -90,7 +90,7 @@ impl Holder for AppContainer {
     ) -> Result<Finished, NotStarted> {
         let couldnt = |what: &str| {
             let what = what.to_string();
-            move |err: io::Error| not_started(format!("{what}: {err}"), TRY_AGAIN)
+            move |err: io::Error| not_started(format!("{what}: {err}"), TELL)
         };
         let profile = Profile::new().map_err(couldnt("Windows made no profile for it"))?;
         profile.clear_what_others_left();
@@ -135,7 +135,7 @@ impl Holder for AppContainer {
                 "BetterStudio's program that starts it broke down".into(),
                 "If BetterStudio was just updated, restart its daemon: `betterstudio daemon stop`",
             )),
-            why => Err(not_started(why.into(), TRY_AGAIN)),
+            why => Err(not_started(why.into(), TELL)),
         }
     }
 }
