@@ -281,7 +281,7 @@ impl Captured {
             let error = errors::with_viewport(error, self.viewport.width, self.viewport.height);
             match self.mode {
                 Mode::Edit => error,
-                Mode::Play => errors::with_playtest(error, self.counted, self.covered),
+                Mode::Play => errors::with_playtest(error, self.counted, self.covered, self.mark),
             }
         };
         let opened = picture::open(&self.picture).map_err(|why| OperationError {
