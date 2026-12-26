@@ -59,17 +59,18 @@ const NO_DEADLINE_GIVEN: Duration = Duration::from_secs(20);
 /// build its answer once its last call ended.
 const OVERRUN_SLACK: Duration = Duration::from_millis(500);
 
-/// Test-only: the operation whose handler ran last on this thread, and how long the handler took,
-/// which is what its deadline is about (decision 0010 rule 16). The whole answer also takes the
-/// dispatcher's own time in the evidence store, which isn't part of it (decision 0012 rule 8).
+/// Test-only: the operation whose handler ran last on this thread, when the handler started and how
+/// long it took, which is what its deadline is about (decision 0010 rule 16). The whole answer also
+/// takes the dispatcher's own time in the evidence store, which isn't part of it (decision 0012
+/// rule 8).
 #[cfg(feature = "test-support")]
-pub fn last_handler() -> Option<(String, Duration)> {
+pub fn last_handler() -> Option<(String, Instant, Duration)> {
     LAST_HANDLER.with_borrow(Clone::clone)
 }
 
 #[cfg(feature = "test-support")]
 thread_local! {
-    static LAST_HANDLER: std::cell::RefCell<Option<(String, Duration)>> =
+    static LAST_HANDLER: std::cell::RefCell<Option<(String, Instant, Duration)>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -345,7 +346,7 @@ impl Dispatcher {
         }));
         let took = started.elapsed();
         #[cfg(feature = "test-support")]
-        LAST_HANDLER.set(Some((request.operation.name.to_string(), took)));
+        LAST_HANDLER.set(Some((request.operation.name.to_string(), started, took)));
         if took > allowed + OVERRUN_SLACK {
             eprintln!(
                 "betterstudio-daemon: {} overran its {} ms deadline: it took {} ms (a bug)",

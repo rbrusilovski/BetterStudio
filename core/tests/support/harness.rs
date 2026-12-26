@@ -46,7 +46,7 @@ pub const SLACK: Duration = Duration::from_secs(1);
 /// The time an operation that changes the project may take past its deadline in all, with the
 /// dispatcher's own use of the evidence store before and after its handler: what the front doors
 /// wait beyond the deadline (decisions 0010 rule 18 and 0012 rule 8).
-const FRONT_DOOR_MARGIN: Duration = Duration::from_secs(10);
+pub const FRONT_DOOR_MARGIN: Duration = Duration::from_secs(10);
 
 /// How to build a [`Harness`].
 pub struct Options<'a> {
@@ -321,7 +321,7 @@ impl Harness {
     /// come before a front door gives up (0010 rule 18).
     pub fn in_time(&self, name: &str, took: Duration, deadline: Duration) {
         let deadline = deadline.min(self.declared(name));
-        let (ran, handler) = last_handler().expect("an operation ran on this thread");
+        let (ran, _, handler) = last_handler().expect("an operation ran on this thread");
         assert_eq!(ran, name, "another operation ran since");
         assert!(
             handler <= deadline + SLACK,

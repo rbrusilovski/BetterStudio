@@ -1237,14 +1237,11 @@ async fn sync_write_a_studio_edit_during_the_wait_is_partially_applied_stale() {
     let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
     let before = current(&mut c, LOGIC).await;
     let content = edit(LOGIC_SOURCE);
+    // It stops at the edit: the client gives up after 10 s, long before a wait of 30 s ends. Less
+    // than that can be a slow disk.
     let input =
-        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content, "wait_seconds": 5 });
-    let started = std::time::Instant::now();
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content, "wait_seconds": 30 });
     let result = write(&mut c, input, Some(&before), false, None).await;
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(4),
-        "it stopped at the edit"
-    );
     assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
     assert_eq!(result.errors[0].code, ErrorCode::StaleRevision);
     assert_eq!(

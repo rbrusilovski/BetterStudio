@@ -534,8 +534,11 @@ fn r8_a_hung_studio_still_gets_the_daemons_answer_within_the_deadline() {
 /// next poll starts a new server and the change reaches `integrated`; the file is written once.
 #[test]
 fn r9_a_script_wait_survives_a_dead_server_and_writes_the_file_once() {
-    // tools/call 1-3: the write's Studio check; 4 on: the wait's polls. The 5th dies.
-    let h = scripts("normal,sync_delay_ms=1200,die_on_call=5");
+    // tools/call 1-3: the write's Studio check; 4-6: the wait's first poll. The 8th dies, in the second
+    // poll, 250 ms later: time enough for the watcher below to have seen the first write. The sync tool
+    // delivers only as a server starts, so once from each, however long a slow disk takes.
+    let h = scripts("normal,sync_never,die_on_call=8");
+
     let before = digest(&h);
     let content = format!("{LOGIC_SOURCE}-- after a dead server\n");
     let file = h.folder().join(SCRIPT);
@@ -574,15 +577,12 @@ fn r9_a_script_wait_survives_a_dead_server_and_writes_the_file_once() {
         .position(|l| l == "died")
         .expect("the fake died");
     assert!(lines[died..].iter().any(|l| l == "started"), "{lines:#?}");
-    // One write: the sync tool delivered one new text, never a second.
+    // Studio got the new text from the second server's start, and from nothing else.
     let delivered = lines
         .iter()
         .filter(|l| l.starts_with("sync delivered"))
         .count();
-    assert!(
-        delivered <= 2,
-        "start sync plus at most one delivery: {lines:#?}"
-    );
+    assert_eq!(delivered, 2, "one at each start: {lines:#?}");
     h.finish();
 }
 
