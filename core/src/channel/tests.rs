@@ -631,10 +631,39 @@ impl Handler for Block {
     }
 }
 
+/// `test.save_slowly`: says what it did, then waits at its gate, as a change does whose evidence a
+/// slow disk still saves.
+struct SaveSlowly(Arc<Gate>);
+
+impl Handler for SaveSlowly {
+    type Input = Empty;
+    type Output = ();
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "test.save_slowly",
+            ..Block(Arc::clone(&self.0)).info()
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        _: Empty,
+    ) -> Result<Outcome<()>, betterstudio_protocol::OperationError> {
+        let mut done = crate::dispatch::unreadable_request(ErrorCode::Timeout, "what it did");
+        done.operation = ctx.request().operation.clone();
+        ctx.early.offer(done);
+        self.0.enter();
+        Ok(Outcome::empty())
+    }
+}
+
 async fn blocking_server(drain_timeout: Duration) -> (TestServer, Arc<Gate>, ReleaseOnDrop) {
     let gate = Arc::new(Gate::default());
     let mut registry = Registry::builtin();
     registry.add(Block(Arc::clone(&gate)));
+    registry.add(SaveSlowly(Arc::clone(&gate)));
     let options = ChannelOptions {
         drain_timeout,
         ..ChannelOptions::default()
@@ -668,6 +697,34 @@ async fn a_request_in_flight_at_shutdown_still_gets_its_answer() {
         .unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
     assert_eq!(result.operation.name.as_str(), "test.block");
+    server.stopped().await;
+    assert_eq!(server.sessions(), 0);
+}
+
+/// A request that did its work, but isn't through with the disk when the time is nearly up, is
+/// answered with what it did (decision 0006 rule 5), and not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_still_saves_when_time_is_up_is_answered() {
+    let drain = Duration::from_secs(5);
+    let (mut server, gate, _release) = blocking_server(drain).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut saving = connect(&server, &hello(&project, AccessLevel::ReadOnly))
+        .await
+        .unwrap();
+    let request = saving.request("test.save_slowly", 1, json!({}));
+    let in_flight = tokio::spawn(async move { saving.call(&request).await });
+    gate.wait_entered().await;
+
+    let asked = std::time::Instant::now();
+    server.dispatcher.state().shutdown().request();
+    let result = tokio::time::timeout(TIMEOUT, in_flight)
+        .await
+        .expect("the request is answered")
+        .unwrap()
+        .unwrap();
+    let took = asked.elapsed();
+    assert!(took >= drain * 9 / 10, "given up on after {took:?}");
+    assert_eq!(result.errors[0].message, "what it did", "{result:?}");
     server.stopped().await;
     assert_eq!(server.sessions(), 0);
 }

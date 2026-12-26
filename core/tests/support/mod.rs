@@ -25,6 +25,11 @@ use tempfile::TempDir;
 /// The longest any single wait in these tests may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a request to a daemon that is asked to stop is waited for, and then the daemon: more than
+/// the 10 s that the daemon gives its requests (decision 0006 rule 5). The front doors wait longer
+/// still, for an operation's deadline and 10 s (decision 0010 rule 18).
+pub const STOPPING: Duration = Duration::from_secs(30);
+
 /// The daemon's exit code when another daemon already answers (decision 0006 rule 5).
 pub const EXIT_ALREADY_RUNNING: i32 = 3;
 
@@ -167,7 +172,12 @@ impl Daemon {
     /// Waits for the daemon to exit on its own, at most [`TIMEOUT`], then for its stderr to be
     /// read to the end.
     pub async fn exited(&mut self) -> ExitStatus {
-        let deadline = Instant::now() + TIMEOUT;
+        self.exited_within(TIMEOUT).await
+    }
+
+    /// As [`Daemon::exited`], waiting at most `most`.
+    pub async fn exited_within(&mut self, most: Duration) -> ExitStatus {
+        let deadline = Instant::now() + most;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 self.join_reader();
@@ -175,7 +185,7 @@ impl Daemon {
             }
             assert!(
                 Instant::now() < deadline,
-                "the daemon didn't exit within {TIMEOUT:?}: {}",
+                "the daemon didn't exit within {most:?}: {}",
                 self.stderr()
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -266,6 +276,14 @@ pub async fn connect(
     access: AccessLevel,
 ) -> Result<Client, ClientError> {
     Client::connect(&address.address, &hello(project, access), TIMEOUT).await
+}
+
+/// As [`connect`], for requests that go on while the daemon stops.
+pub async fn connect_until_stopped(address: &TestAddress, project: &TempDir) -> Client {
+    let hello = hello(project, AccessLevel::ReadWrite);
+    Client::connect(&address.address, &hello, STOPPING)
+        .await
+        .unwrap()
 }
 
 /// A control connection, as the CLI's `daemon stop` (1.4) will open one.

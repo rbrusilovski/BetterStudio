@@ -185,7 +185,7 @@ async fn stop(address: &TestAddress, daemon: &mut Daemon, log: &FakeLog) {
     let request = control.request("daemon.shutdown", 1, json!({}));
     let result = control.call(&request).await.unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
-    let status = daemon.exited().await;
+    let status = daemon.exited_within(STOPPING).await;
     assert_eq!(status.code(), Some(0), "{}", daemon.stderr());
     all_fakes_gone(log).await;
 }
@@ -488,7 +488,7 @@ async fn stopped_while_writing(
     let log = FakeLog::new();
     let fx = script_sync_fixture(true);
     let mut daemon = daemon(&address, scenario, &log, &fx).await;
-    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let mut c = connect_until_stopped(&address, &fx.project).await;
     let text = String::from_utf8(fx.read(path)).unwrap();
     let before = betterstudio_adapter_filesystem::file_revision(text.as_bytes());
     let input = json!({
@@ -500,12 +500,26 @@ async fn stopped_while_writing(
             assert!(Instant::now() < deadline, "{scenario}: {:#?}", log.lines());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let asked = Instant::now();
         stop(&address, &mut daemon, &log).await;
+        asked
     };
-    let write = write(&mut c, input, Some(before.as_str()), false, None);
-    let (result, ()) = tokio::join!(write, asked);
+    let write = async {
+        let result = write(&mut c, input, Some(before.as_str()), false, None).await;
+        (result, Instant::now())
+    };
+    let ((mut result, answered), asked) = tokio::join!(write, asked);
     let stderr = daemon.stderr();
     assert!(!stderr.contains("requests still running"), "{stderr}");
+    // A change has its evidence, unless the disk was too slow for the time a stopping daemon has.
+    // Then the answer says so, and comes no sooner than it must. The tests look at the rest.
+    if result.changes.iter().any(|c| c.state.is_applied()) && result.evidence_ids.is_empty() {
+        let took = answered.saturating_duration_since(asked);
+        assert!(took > Duration::from_secs(9), "{took:?}: {result:#?}");
+        let unsaved = result.warnings.pop().expect("a warning");
+        let said = "The evidence for this change couldn't be saved (not in the time";
+        assert!(unsaved.message.starts_with(said), "{unsaved:?}");
+    }
     (result, fx)
 }
 
