@@ -1419,14 +1419,28 @@ fn an_old_an_unchecked_and_an_undatable_snapshot_say_so() {
             assert_eq!(warning.contains(label), says == Some(label), "{warning}");
         }
 
-        // What a passed comparison will leave behind. It is no part of the content.
+        // A mark that somebody puts in the copy itself does nothing.
         let folder = place.root().read_dir().unwrap();
         let mut folder = folder.map(|entry| entry.unwrap().path());
         let manifest = folder.find(|path| path.is_dir()).unwrap().join(MANIFEST);
         let text = fs::read_to_string(&manifest).unwrap();
-        assert!(!text.contains("passed_comparison"), "{text}");
-        let passed = text.replacen('{', "{\"passed_comparison\":true,", 1);
-        fs::write(&manifest, passed).unwrap();
+        let marked = text.replacen('{', "{\"passed_comparison\":true,\"passed\":true,", 1);
+        fs::write(&manifest, marked).unwrap();
+        assert!(!used().checked);
+        fs::write(&manifest, text).unwrap();
+
+        // What a passed comparison leaves behind is beside the copy's name, and is no part of the
+        // content. One of another content does nothing.
+        let current = place.root().join("current.json");
+        let text = fs::read_to_string(&current).unwrap();
+        assert!(!text.contains("passed"), "{text}");
+        let pass = |of: &str| {
+            let passed = text.replacen('{', &format!("{{\"passed\":\"{of}\","), 1);
+            fs::write(&current, passed).unwrap();
+        };
+        pass(&"0".repeat(64));
+        assert!(!used().checked);
+        pass(&first.content_id);
         let after = used();
         assert_eq!((after.old, after.checked), (old, true));
         assert_eq!(after.content_id, first.content_id);

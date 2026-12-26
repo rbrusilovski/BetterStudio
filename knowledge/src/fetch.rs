@@ -26,8 +26,10 @@ pub const KEEP_OUT: &str = "BetterStudio knowledge snapshot: never commit, publi
 pub enum Now {
     /// It is in use: there was none, or none that could be read, to compare it with.
     InUse,
-    /// It is in use, in place of one from the same commits.
+    /// It is in use, in place of one with the same content.
     Same,
+    /// It is in use, in place of one from the same commits: only one of the two has engine data.
+    OtherEngineData,
     /// It waits. Answers still come from the one that was in use.
     Waits,
 }
@@ -152,6 +154,13 @@ fn build(
             "no source says which Studio build it is for",
         )
     })?;
+    if records.iter().all(|record| record.symbols.is_empty()) {
+        return Err(Error::new(
+            ErrorKind::Unreadable,
+            "stopped: no source has a single API name, so nothing could be looked up. Nothing was \
+             changed on this computer",
+        ));
+    }
     let one_waited = change.has(Spare::Waiting).unwrap_or_default();
     // It would be replaced anyway, and with it there would be four copies for a moment. That is
     // better than losing one, so when nobody can tell them apart all stay until the new one is there.
@@ -171,7 +180,7 @@ fn build(
     limits::check(&Snapshot::open(building.folder())?, sources)?;
     let now = becomes(place, &manifest)?;
     let old_one_deleted = match now {
-        Now::InUse | Now::Same => change.put_in_use(building)?,
+        Now::InUse | Now::Same | Now::OtherEngineData => change.put_in_use(building)?,
         Now::Waits => change.put_aside(building, Spare::Waiting)?,
     };
     Ok(Fetched {
@@ -211,10 +220,14 @@ fn becomes(place: &Place, new: &Manifest) -> Result<Now> {
         sources.map(commit).collect()
     };
     let same_files = commits(&in_use) == commits(new) && in_use.revision == new.revision;
-    // Whether the engine data is in it is what the person just chose, not an update.
-    let same = in_use.content_id == new.content_id
-        || (same_files && in_use.engine_data != new.engine_data);
-    Ok(if same { Now::Same } else { Now::Waits })
+    Ok(if in_use.content_id == new.content_id {
+        Now::Same
+    } else if same_files && in_use.engine_data != new.engine_data {
+        // That is what the person just chose, not an update.
+        Now::OtherEngineData
+    } else {
+        Now::Waits
+    })
 }
 
 /// Checks the license files and sentences as they are on the source's branch right now: a pinned

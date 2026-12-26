@@ -88,10 +88,6 @@ pub struct Manifest {
     pub database_sha256: String,
     /// The notices' SHA-256.
     pub notices_sha256: String,
-    /// Whether this computer compared it with the copy it had before, and it answered no worse.
-    /// Nothing sets this yet: stage 2G's check 3 will. A copy made from this one starts without it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub passed_comparison: bool,
 }
 
 /// How a snapshot compares with what a fetch would make now.
@@ -119,9 +115,10 @@ impl Manifest {
     }
 
     /// Whether anything vouches for its content: this build expects exactly that, or it passed the
-    /// comparison on this computer.
-    pub fn is_checked(&self) -> bool {
-        EXPECTED.contains(&self.content_id.as_str()) || self.passed_comparison
+    /// comparison on this computer ([`crate::worse`]). `passed` is the content id that did, as the
+    /// knowledge folder has it beside the copy's name. So a copy with other content can't have it.
+    pub fn is_checked(&self, passed: Option<&str>) -> bool {
+        EXPECTED.contains(&self.content_id.as_str()) || passed == Some(&*self.content_id)
     }
 
     /// Whether it is up to date, and whether its content is right too.
@@ -344,7 +341,6 @@ fn finish(db: Connection, folder: &Path, content: Content<'_>, revision: u32) ->
         engine_data: content.engine_data,
         database_sha256: String::new(),
         notices_sha256: sha256_hex(content.notices.as_bytes()),
-        passed_comparison: false,
     };
     db.close().map_err(|(_, err)| unwritable(err))?;
     let path = folder.join(DATABASE);
@@ -693,7 +689,19 @@ mod tests {
 
     #[test]
     fn a_copy_is_checked_by_its_content_or_by_a_passed_comparison() {
-        let manifest = |content_id: &str, passed_comparison| Manifest {
+        let checked = |content_id: &str, passed| manifest(content_id).is_checked(passed);
+        for expected in EXPECTED {
+            assert!(checked(expected, None));
+        }
+        let other = "0".repeat(64);
+        assert!(!checked(&other, None));
+        assert!(checked(&other, Some(&other)));
+        // One that other content passed with says nothing.
+        assert!(!checked(&other, Some(EXPECTED[0])));
+    }
+
+    fn manifest(content_id: &str) -> Manifest {
+        Manifest {
             format: FORMAT,
             revision: REVISION,
             content_id: content_id.into(),
@@ -703,13 +711,6 @@ mod tests {
             engine_data: true,
             database_sha256: String::new(),
             notices_sha256: String::new(),
-            passed_comparison,
-        };
-        for expected in EXPECTED {
-            assert!(manifest(expected, false).is_checked());
         }
-        let other = "0".repeat(64);
-        assert!(!manifest(&other, false).is_checked());
-        assert!(manifest(&other, true).is_checked());
     }
 }

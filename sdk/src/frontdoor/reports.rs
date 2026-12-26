@@ -380,12 +380,64 @@ pub struct KnowledgeChanges {
     pub pages_gone: KnowledgeList,
     /// Pages whose title or text differs.
     pub pages_changed: KnowledgeList,
+    /// Those of them that lost more than half of their text.
+    pub pages_cut: KnowledgeList,
     /// BetterStudio's listed disagreements with a page that changed anywhere, is new or is gone.
     /// Somebody has to read them again. Always all of them.
     pub disagreements: Vec<KnowledgeDisagreement>,
     /// Whether the engine data wasn't compared, because only one of the two has it. Then a
     /// name counts as deprecated only when its text says so.
     pub engine_data_not_compared: bool,
+    /// Whether the update makes answers worse by the fixed rule. Then `knowledge use` refuses it.
+    pub answers: KnowledgeAnswers,
+}
+
+/// How an update's answers compare with those of the snapshot in use: the same questions, asked of
+/// both on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeAnswers {
+    /// Whether they are worse by a fixed rule, which nothing on the command line changes. The rule
+    /// can't see everything: `false` is no promise that no answer gets worse.
+    pub worse: bool,
+    /// Why, one sentence for each part of the rule that the update breaks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+    /// Practice questions that get their right page.
+    pub right_page: KnowledgeCount,
+    /// Practice questions that the sources don't answer, and that get "nothing found".
+    pub right_nothing: KnowledgeCount,
+    /// Every practice question that only the snapshot in use gets right.
+    pub questions_lost: Vec<String>,
+    /// BetterStudio's findings and listed disagreements that come up when asked about.
+    pub findings: KnowledgeCount,
+    /// What those are about that come up only in the snapshot in use.
+    pub findings_lost: Vec<String>,
+    /// Names that are gone, without those that a person looked at and allowed.
+    pub names_lost: KnowledgeList,
+    /// How many names the snapshot in use has.
+    pub names: usize,
+    /// Pages that are gone or lost more than half of their text, without those that a person looked
+    /// at and allowed.
+    pub pages_lost: KnowledgeList,
+    /// How many pages the snapshot in use has.
+    pub pages: usize,
+    /// Of a fixed set of exact names: those that are found, and that still say what was said of them.
+    /// With `engine_data_not_compared`, only those that both can tell about, and only whether they are
+    /// found and no message newly calls them deprecated.
+    pub exact: KnowledgeCount,
+    /// The names that got worse, each with how.
+    pub exact_lost: KnowledgeList,
+}
+
+/// How many are right before an update and after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeCount {
+    /// In the snapshot in use.
+    pub before: usize,
+    /// In the update.
+    pub after: usize,
+    /// Of how many.
+    pub of: usize,
 }
 
 /// How many there are, and which.

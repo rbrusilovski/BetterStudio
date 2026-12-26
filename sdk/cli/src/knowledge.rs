@@ -18,12 +18,14 @@ use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{
     MISSING_WITHOUT_ENGINE_DATA, Manifest, Snapshot, SnapshotSource, Standing,
 };
-use betterstudio_knowledge::update::{self, Left};
+use betterstudio_knowledge::update::{self, Left, Switched};
+use betterstudio_knowledge::worse::{Count, Judged, judge};
 use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::reports::{
-    KnowledgeChanges, KnowledgeCommand, KnowledgeDisagreement, KnowledgeLeak, KnowledgeLeaksReport,
-    KnowledgeList, KnowledgeReport, KnowledgeSnapshot, KnowledgeSource,
+    KnowledgeAnswers, KnowledgeChanges, KnowledgeCommand, KnowledgeCount, KnowledgeDisagreement,
+    KnowledgeLeak, KnowledgeLeaksReport, KnowledgeList, KnowledgeReport, KnowledgeSnapshot,
+    KnowledgeSource,
 };
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 
@@ -202,8 +204,16 @@ fn what_to_do(place: &Place, which: Spare, copy: &Snapshot) -> Known<String> {
 const WAITS: &str = "\
 An update waits, and no answer comes from it yet.
   betterstudio knowledge changes --all  shows every name and page it changes
-  betterstudio knowledge use            uses it
+  betterstudio knowledge use            uses it, unless it is worse by the rule
   betterstudio knowledge discard        deletes it";
+const WORSE: &str = "\
+The update that waits makes answers worse, so `betterstudio knowledge use` refuses it, and no option \
+changes that. Tell Rik or Tay.
+  betterstudio knowledge changes --all  shows every name and page it changes
+  betterstudio knowledge discard        deletes it";
+const COMPARING: &str = "asking both copies the same questions. This takes a few seconds";
+const COMPARING_NEWER: &str = "a newer update waits, so asking it the same questions as the copy \
+     from before. This takes a few seconds";
 const STILL_OPEN: &str = "A copy that isn't kept any more is still open in another program. The \
      next of these commands that changes something deletes it.";
 
@@ -212,7 +222,7 @@ pub fn changes(out: Output, args: &ChangesArgs) -> u8 {
     let look = || {
         let place = Place::of_this_user()?;
         let mut shown = Shown::new(place, None, Vec::new());
-        shown.compare(args.all)?;
+        shown.compare(&mut || out.note(COMPARING), args.all)?;
         Ok(shown)
     };
     finish(out, look().map_err(|err| front(&err)), |shown| {
@@ -221,39 +231,89 @@ pub fn changes(out: Output, args: &ChangesArgs) -> u8 {
 }
 
 impl Shown {
-    /// Adds what the update that waits would change, and what to do with it.
-    fn compare(&mut self, all: bool) -> Known<()> {
+    /// Adds what the update that waits would change, and what to do with it. `comparing` is called
+    /// when the comparison begins, which takes seconds.
+    fn compare(&mut self, comparing: &mut dyn FnMut(), all: bool) -> Known<()> {
         self.place.check_names()?;
         let in_use = self.place.open_checked()?;
-        let waiting = self.place.open_spare(Spare::Waiting).map_err(|err| {
-            if err.kind == ErrorKind::Damaged {
-                let why = err.why.unwrap_or(err.message);
-                return Error::new(
-                    ErrorKind::Damaged,
-                    format!(
-                        "the update that waits can't be compared or used: {why}. `betterstudio \
-                         knowledge fetch` gets a new one"
-                    ),
-                );
-            }
-            err
-        })?;
+        let waiting = self
+            .place
+            .open_spare(Spare::Waiting)
+            .map_err(cant_compare)?;
         let Some(waiting) = waiting else {
             return Err(update::nothing(Spare::Waiting));
         };
-        let changes = compare(&in_use, &waiting, &Findings::ours())?;
-        self.changes_text = changes_text(&changes, all);
+        comparing();
+        let done = self.add_changes(&in_use, &waiting, all);
+        // Nothing holds the copies still meanwhile. Whatever came out, it is about copies that are no
+        // longer what they were when another command switched them or took one away.
+        match self.place.open_spare(Spare::Waiting) {
+            Ok(Some(now)) if now.manifest() == waiting.manifest() => {
+                if self.place.open()?.manifest() == in_use.manifest() {
+                    return done;
+                }
+                Err(Error::new(
+                    ErrorKind::NoOther,
+                    "another command put another copy in use meanwhile. Run `betterstudio \
+                     knowledge changes` to compare the update with that one",
+                ))
+            }
+            Ok(_) => Err(Error::new(
+                ErrorKind::NoOther,
+                "the update that waited isn't there any more: another command used it, deleted it, \
+                 fetched a new one or went back meanwhile",
+            )),
+            Err(err) => Err(cant_compare(err)),
+        }
+    }
+
+    fn add_changes(&mut self, in_use: &Snapshot, waiting: &Snapshot, all: bool) -> Known<()> {
+        let right_losses = Sources::pinned().right_losses;
+        let compared = compare(in_use, waiting, &Findings::ours()).and_then(|changes| {
+            let judged = judge(in_use, waiting, &changes, &right_losses)?;
+            Ok((changes, judged))
+        });
+        let (changes, judged) = compared.map_err(|err| {
+            // By itself `err` reads as if the one in use is damaged.
+            match update::unusable(&self.place, &Sources::pinned(), waiting) {
+                Ok(Some(why)) => cant_compare(Error {
+                    why: Some(why),
+                    ..Error::new(ErrorKind::Damaged, "")
+                }),
+                _ => err,
+            }
+        })?;
+        let worse = !judged.reasons().is_empty();
+        self.changes_text = changes_text(&changes, &judged, all);
         self.in_use = Some(changes.from.clone());
         self.waiting = Some(changes.to.clone());
-        self.changes = Some(changes_report(changes, all));
-        self.notes.extend(not_accepted(&in_use)?);
-        let what = what_to_do(&self.place, Spare::Waiting, &waiting)?;
+        self.changes = Some(changes_report(changes, judged, all));
+        self.notes.extend(not_accepted(in_use)?);
+        let mut what = what_to_do(&self.place, Spare::Waiting, waiting)?;
+        if worse && what == WAITS {
+            what = WORSE.into();
+        }
         self.notes.push(what);
         Ok(())
     }
 }
 
-fn changes_report(changes: Changes, all: bool) -> KnowledgeChanges {
+/// The update that waits is damaged.
+fn cant_compare(err: Error) -> Error {
+    if err.kind != ErrorKind::Damaged {
+        return err;
+    }
+    let why = err.why.unwrap_or(err.message);
+    Error::new(
+        ErrorKind::Damaged,
+        format!(
+            "the update that waits can't be compared or used: {why}. `betterstudio knowledge fetch` \
+             gets a new one"
+        ),
+    )
+}
+
+fn changes_report(changes: Changes, judged: Judged, all: bool) -> KnowledgeChanges {
     let list = |names: Vec<String>| KnowledgeList {
         count: names.len(),
         all: if all { names } else { Vec::new() },
@@ -266,6 +326,7 @@ fn changes_report(changes: Changes, all: bool) -> KnowledgeChanges {
         pages_added: list(changes.pages_added),
         pages_gone: list(changes.pages_gone),
         pages_changed: list(changes.pages_changed),
+        pages_cut: list(changes.pages_cut),
         disagreements: changes
             .disagreements
             .into_iter()
@@ -277,6 +338,29 @@ fn changes_report(changes: Changes, all: bool) -> KnowledgeChanges {
             })
             .collect(),
         engine_data_not_compared: changes.engine_data_differs,
+        answers: KnowledgeAnswers {
+            worse: !judged.reasons().is_empty(),
+            reasons: judged.reasons(),
+            right_page: count(judged.right_page),
+            right_nothing: count(judged.right_nothing),
+            questions_lost: judged.questions_lost,
+            findings: count(judged.ours),
+            findings_lost: judged.ours_lost,
+            names_lost: list(judged.names_lost),
+            names: judged.names,
+            pages_lost: list(judged.pages_lost),
+            pages: judged.pages,
+            exact: count(judged.exact),
+            exact_lost: list(judged.exact_lost),
+        },
+    }
+}
+
+fn count(of: Count) -> KnowledgeCount {
+    KnowledgeCount {
+        before: of.before,
+        after: of.after,
+        of: of.of,
     }
 }
 
@@ -285,7 +369,7 @@ fn changed_name(changed: &ChangedName) -> String {
 }
 
 /// The counts first. Everything that is other people's text stands behind `|`, as in a search.
-fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
+fn changes_text(changes: &Changes, judged: &Judged, all: bool) -> Vec<String> {
     let (from, to) = (&changes.from, &changes.to);
     let mut lines = vec!["What the update that waits changes:".to_string()];
     let docs = |of: &Manifest| of.sources.first().map(|docs| docs.commit_date.clone());
@@ -338,6 +422,12 @@ fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
         changes.pages_gone.len(),
         changes.pages_changed.len()
     ));
+    if !changes.pages_cut.is_empty() {
+        let cut = changes.pages_cut.len();
+        lines.push(format!(
+            "  Of those changed, {cut} lost more than half of their text"
+        ));
+    }
     lines.push(format!(
         "  Listed disagreements that somebody has to read again: {}",
         changes.disagreements.len()
@@ -355,8 +445,7 @@ fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
         let pages = listed.pages.iter();
         lines.extend(pages.map(|page| format!("      Page: {}", escape_invisible(page))));
     }
-    // Pull request 3 of 2G puts the result of its check here.
-    lines.push("  Whether it makes answers worse: nothing has checked that.".into());
+    lines.extend(answers_text(judged, changes.engine_data_differs, all));
     if all {
         let changed: Vec<String> = changes.names_changed.iter().map(changed_name).collect();
         for (what, names) in [
@@ -367,6 +456,10 @@ fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
             ("Pages added", &changes.pages_added),
             ("Pages gone", &changes.pages_gone),
             ("Pages changed", &changes.pages_changed),
+            (
+                "Pages that lost more than half their text",
+                &changes.pages_cut,
+            ),
         ] {
             if !names.is_empty() {
                 lines.push(format!("{what} ({}):", names.len()));
@@ -376,6 +469,65 @@ fn changes_text(changes: &Changes, all: bool) -> Vec<String> {
     }
     // Each is one line, so what a changed manifest says can't begin another.
     lines.iter().map(|line| escape_invisible(line)).collect()
+}
+
+/// How many of the exact names that got worse are shown without `--all`.
+const MOST_SHOWN: usize = 10;
+
+/// Whether the update makes answers worse, and all of our own words that it loses. The names and
+/// pages are in the lists of what is gone.
+fn answers_text(judged: &Judged, engine_data_differs: bool, all: bool) -> Vec<String> {
+    let reasons = judged.reasons();
+    let mut lines = Vec::new();
+    if reasons.is_empty() {
+        lines.push(
+            "  Not worse by the rule, which can't see everything: look at what changed.".into(),
+        );
+    } else {
+        lines.push("  It makes answers WORSE by the rule, so it can't be used:".into());
+        lines.extend(reasons.iter().map(|reason| format!("    - {reason}")));
+    }
+    let counted = |what: &str, of: Count| {
+        format!(
+            "    {what}: {} of {}, before {}",
+            of.after, of.of, of.before
+        )
+    };
+    lines.push(counted(
+        "Practice questions with the right page",
+        judged.right_page,
+    ));
+    lines.push(counted(
+        "Those rightly answered with nothing",
+        judged.right_nothing,
+    ));
+    let lost = |of: &String| format!("      Lost: {of}");
+    lines.extend(judged.questions_lost.iter().map(lost));
+    lines.push(counted(
+        "Our findings and disagreements that come up",
+        judged.ours,
+    ));
+    lines.extend(judged.ours_lost.iter().map(lost));
+    let exact = if engine_data_differs {
+        "Exact names found, of those that both can tell about"
+    } else {
+        "Exact names found, with what was said of them"
+    };
+    lines.push(counted(exact, judged.exact));
+    let shown = if all { usize::MAX } else { MOST_SHOWN };
+    lines.extend(judged.exact_lost.iter().take(shown).map(lost));
+    if judged.exact_lost.len() > shown {
+        let more = judged.exact_lost.len() - shown;
+        lines.push(format!("      and {more} more: `--all` has them"));
+    }
+    lines.push(format!(
+        "    Gone or cut, and not allowed by name: {} of {} names, {} of {} pages",
+        judged.names_lost.len(),
+        judged.names,
+        judged.pages_lost.len(),
+        judged.pages
+    ));
+    lines
 }
 
 /// Files that BetterStudio doesn't delete, because a person put them beside a snapshot. One can
@@ -405,11 +557,11 @@ pub fn fetch(out: Output, args: &FetchArgs) -> u8 {
         if args.with_engine_data {
             fetch::allow_engine_data(&place)?;
         }
-        let lost = names_are_lost(&place);
+        let lost = names_are_lost(&place).or_else(|| damaged_until_now(&place));
         let done = fetch::fetch(&place, &Sources::pinned(), &Curl, &mut |step| {
             out.note(step)
         })?;
-        fetched(place, done, lost)
+        fetched(out, place, done, lost)
     };
     finish(out, run().map_err(|err| front(&err)), |shown| {
         show(out, KnowledgeCommand::Fetch, shown)
@@ -426,10 +578,28 @@ fn names_are_lost(place: &Place) -> Option<String> {
     })
 }
 
-fn fetched(place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
+/// What to say when a fetch puts a new copy in place of a damaged one, which it does at once.
+fn damaged_until_now(place: &Place) -> Option<String> {
+    let err = place.open_checked().err()?;
+    let why = (err.kind == ErrorKind::Damaged).then(|| err.why.unwrap_or(err.message))?;
+    Some(format!(
+        "The copy that was in use until now couldn't be used any more, so the new one replaced it \
+         at once: {why}."
+    ))
+}
+
+fn fetched(out: Output, place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
     let mut notes: Vec<String> = lost.into_iter().collect();
-    if done.now == Now::Same {
-        notes.push("No answer changes: it is from the same commits as the one before.".into());
+    match done.now {
+        Now::Same => {
+            notes.push("No answer changes: it is from the same commits as the one before.".into())
+        }
+        Now::OtherEngineData => notes.push(
+            "It is from the same commits as the one before, so it is in use already. Only what \
+             rests on engine data changes in the answers."
+                .into(),
+        ),
+        Now::InUse | Now::Waits => {}
     }
     if done.waiting_deleted {
         notes.push("The update that waited before was deleted.".into());
@@ -446,7 +616,7 @@ fn fetched(place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
     }
     let mut shown = Shown::new(place, Some(done.manifest), notes);
     if done.now == Now::Waits {
-        shown.compare(false)?;
+        shown.compare(&mut || out.note(COMPARING), false)?;
     }
     Ok(shown)
 }
@@ -455,42 +625,59 @@ fn fetched(place: Place, done: Fetched, lost: Option<String>) -> Known<Shown> {
 pub fn use_update(out: Output) -> u8 {
     let run = || {
         let place = Place::of_this_user()?;
-        let done = update::use_update(&place, &Sources::pinned())?;
-        let mut notes = vec!["The update is in use now.".to_string()];
-        notes.push(match (done.left, &done.no_way_back) {
-            (Left::WasDamaged, _) => {
-                "The copy that was in use until now was damaged, so it was deleted.".into()
-            }
-            (_, None) => {
-                "The copy from before is kept: `betterstudio knowledge back` returns to it.".into()
-            }
-            (_, Some(why)) => format!("Nobody can go back to the copy from before: {why}."),
-        });
-        if !done.old_one_deleted {
-            notes.push(STILL_OPEN.into());
-        }
-        Ok(Shown::new(place, Some(done.now), notes))
+        let comparing = &mut || out.note(COMPARING);
+        let done = update::use_update(&place, &Sources::pinned(), comparing)?;
+        Ok(used(place, done))
     };
     finish(out, run().map_err(|err| front(&err)), |shown| {
         show(out, KnowledgeCommand::Use, shown)
     })
 }
 
+fn used(place: Place, done: Switched) -> Shown {
+    let mut notes = vec!["The update is in use now.".to_string()];
+    notes.push(match (done.left, &done.no_way_back) {
+        (Left::WasDamaged, _) => {
+            "The copy that was in use until now was damaged, so it was deleted.".into()
+        }
+        (_, None) => {
+            "The copy from before is kept: `betterstudio knowledge back` returns to it.".into()
+        }
+        (_, Some(why)) => format!("Nobody can go back to the copy from before: {why}."),
+    });
+    if !done.compared {
+        notes.push("Nothing was compared, because no copy on this computer could answer.".into());
+    }
+    if done.engine_data_not_compared {
+        notes.push(
+            "Its engine data was compared with nothing, because the copy from before has none. \
+             So this comparison doesn't make it count as checked."
+                .into(),
+        );
+    }
+    if !done.old_one_deleted {
+        notes.push(STILL_OPEN.into());
+    }
+    Shown::new(place, Some(done.now), notes)
+}
+
 /// `knowledge back`.
 pub fn back(out: Output) -> u8 {
     let run = || {
         let place = Place::of_this_user()?;
-        let done = update::go_back(&place, &Sources::pinned())?;
+        let comparing = &mut || out.note(COMPARING_NEWER);
+        let done = update::go_back(&place, &Sources::pinned(), comparing)?;
         let mut notes = vec!["The copy from before the last update is in use again.".to_string()];
         notes.push(
             match done.left {
                 Left::Waits | Left::IsBefore => {
                     "The one you went back from waits: `betterstudio knowledge use` returns to it, \
-                     and `betterstudio knowledge discard` deletes it."
+                     unless it is worse by the rule, and `betterstudio knowledge discard` deletes it."
                 }
                 Left::WaitsInstead => {
-                    "The one you went back from waits: `betterstudio knowledge use` returns to it. \
-                     An update that waited before couldn't be used, so it was deleted."
+                    "The one you went back from waits: `betterstudio knowledge use` returns to it, \
+                     unless it is worse by the rule. An update that waited before couldn't be used, \
+                     so it was deleted."
                 }
                 Left::Deleted => {
                     "The one you went back from was deleted, because a newer update waits."
@@ -1153,4 +1340,140 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
         );
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use betterstudio_knowledge::testing::World;
+
+    /// A copy in use and an update that waits.
+    fn waits() -> (tempfile::TempDir, World, Shown) {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place::at(dir.path().join("knowledge")).unwrap();
+        let mut world = World::new();
+        world.fetch(&place).unwrap();
+        world.move_to('3', "2026-02-03T00:00:00Z");
+        world.only_fetch(&place).unwrap();
+        (dir, world, Shown::new(place, None, Vec::new()))
+    }
+
+    /// The engine data a person takes back is no update, but answers change. An update that has it
+    /// while the copy in use doesn't was compared without it.
+    #[test]
+    fn engine_data_that_only_the_new_copy_has_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place::at(dir.path().join("knowledge")).unwrap();
+        let mut world = World::new();
+        let compared_with_nothing = |world: &World| {
+            let done = update::use_update(&place, &world.sources, &mut || {}).unwrap();
+            let notes = used(place.clone(), done).notes.join("\n");
+            notes.contains("Its engine data was compared with nothing")
+        };
+        world.fetch(&place).unwrap();
+        world.move_to('3', "2026-02-03T00:00:00Z");
+        world.only_fetch(&place).unwrap();
+        assert!(!compared_with_nothing(&world));
+
+        fetch::remove_engine_data(&place).unwrap();
+        fetch::allow_engine_data(&place).unwrap();
+        world.move_to('4', "2026-02-04T00:00:00Z");
+        world.only_fetch(&place).unwrap();
+        assert!(compared_with_nothing(&world));
+
+        fetch::remove_engine_data(&place).unwrap();
+        fetch::allow_engine_data(&place).unwrap();
+        for says in [
+            "Only what rests on engine data changes",
+            "No answer changes",
+        ] {
+            let done = world.only_fetch(&place).unwrap();
+            let shown = fetched(Output { json: true }, place.clone(), done, None).unwrap();
+            assert!(shown.notes.join("\n").contains(says), "{:?}", shown.notes);
+        }
+    }
+
+    /// Another command takes the update away while `changes` compares it. The copy in use is fine.
+    #[test]
+    fn an_update_that_is_gone_meanwhile_is_never_shown_as_waiting() {
+        type Take = fn(&Place, &mut World);
+        let cases: [(&str, Take); 3] = [
+            ("deleted", |place, _| {
+                update::throw_away(place).unwrap();
+            }),
+            // Its folder stays, so the comparison itself succeeds.
+            ("used", |place, world| {
+                update::use_update(place, &world.sources, &mut || {}).unwrap();
+            }),
+            ("replaced", |place, world| {
+                world.move_to('4', "2026-02-04T00:00:00Z");
+                world.only_fetch(place).unwrap();
+            }),
+        ];
+        for (what, take) in cases {
+            let (_dir, mut world, mut shown) = waits();
+            let place = shown.place.clone();
+            let err = shown
+                .compare(&mut || take(&place, &mut world), false)
+                .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::NoOther, "{what}: {err}");
+            assert!(
+                err.message.contains("isn't there any more"),
+                "{what}: {err}"
+            );
+        }
+        // At other moments of the comparison. It may also end before that.
+        for wait in [50, 150, 300, 500] {
+            let (_dir, _world, mut shown) = waits();
+            let place = shown.place.clone();
+            let done = std::thread::scope(|scope| {
+                let mut take = || {
+                    let place = &place;
+                    scope.spawn(move || {
+                        std::thread::sleep(Duration::from_millis(wait));
+                        update::throw_away(place).unwrap();
+                    });
+                };
+                shown.compare(&mut take, false)
+            });
+            if let Err(err) = done {
+                assert!(
+                    err.message.contains("isn't there any more"),
+                    "{wait}: {err}"
+                );
+            }
+        }
+    }
+
+    /// `back` leaves a good update waiting, and the copy it was compared with isn't in use any more.
+    #[test]
+    fn a_copy_that_is_not_in_use_any_more_is_never_shown_as_compared() {
+        let (_dir, mut world, mut shown) = waits();
+        let place = shown.place.clone();
+        update::use_update(&place, &world.sources, &mut || {}).unwrap();
+        world.move_to('4', "2026-02-04T00:00:00Z");
+        world.only_fetch(&place).unwrap();
+        let mut back = || {
+            update::go_back(&place, &world.sources, &mut || {}).unwrap();
+        };
+        let err = shown.compare(&mut back, false).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NoOther, "{err}");
+        assert!(err.message.contains("put another copy in use"), "{err}");
+    }
+
+    #[test]
+    fn a_fetch_says_that_it_replaced_a_damaged_copy() {
+        let (_dir, _world, shown) = waits();
+        assert_eq!(damaged_until_now(&shown.place), None);
+        for entry in std::fs::read_dir(shown.place.root()).unwrap() {
+            let notices = entry.unwrap().path().join("NOTICES.txt");
+            if notices.exists() {
+                std::fs::write(notices, "").unwrap();
+            }
+        }
+        let said = damaged_until_now(&shown.place).unwrap();
+        assert!(said.contains("the new one replaced it at once: "), "{said}");
+    }
 }

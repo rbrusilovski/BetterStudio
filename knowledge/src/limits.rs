@@ -114,7 +114,7 @@ mod tests {
         }
         world.publish();
         let fetched = world.fetch(&place);
-        let in_use = place.look(Snapshot::open).is_ok();
+        let in_use = place.open().is_ok();
         assert_eq!(fetched.is_ok(), in_use, "a refused copy was put in use");
         fetched.map_or_else(|err| err.to_string(), |_| String::new())
     }
@@ -208,7 +208,7 @@ mod tests {
             world.put("docs", &path, &text);
             world.publish();
             world.fetch(&place).unwrap();
-            let snapshot = place.look(Snapshot::open).unwrap();
+            let snapshot = place.open().unwrap();
             let names = Names::read(&snapshot).unwrap();
             search::sizes(&snapshot, &names).unwrap()["docs"]
         };

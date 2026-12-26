@@ -123,5 +123,6 @@
         { "path": "LICENSE", "sha256": "53551803e298669de282d339c7e85ae64e6fbf370d07ca08105d8e0a2d2fbf3d" }
       ]
     }
-  ]
+  ],
+  "right_losses": { "names": [], "pages": [] }
 }

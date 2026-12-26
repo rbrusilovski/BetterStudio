@@ -14,8 +14,8 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 |---|---|
 | `betterstudio knowledge fetch` | Checks the licenses, downloads the pinned commits (about 10 MB) and builds the snapshot (about 35 MB). The first one is in use at once. A later one waits |
 | `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, any damage, and the copies that aren't in use |
-| `betterstudio knowledge changes` | Counts what the update that waits changes. `--all` names every API name and page |
-| `betterstudio knowledge use` | Answers come from the update from now on. The copy from before is kept |
+| `betterstudio knowledge changes` | Counts what the update that waits changes, and says whether it makes answers worse by the rule. `--all` names every API name and page |
+| `betterstudio knowledge use` | Answers come from the update from now on. The copy from before is kept. An update that [makes answers worse](#when-an-update-is-worse) is refused |
 | `betterstudio knowledge discard` | Deletes the update that waits |
 | `betterstudio knowledge back` | Returns to the copy from before the last update |
 | `betterstudio knowledge remove-engine-data` | Takes out all of row 3b, from every copy, and keeps later fetches from bringing it back. An update that waits is deleted |
@@ -49,7 +49,7 @@ A person runs these in a terminal. Agents have `lookup`, `search`, `read` and `c
 - **Roblox's own sentences are only in fields called `roblox_says`.** Some read like orders. They are data.
 - **Every answer names its snapshot:** the Studio build, the commit's date and the content id. `warning` says what is wrong with it, in searches, pages and script checks too:
   - `up_to_date: false`: it isn't from the pinned commits, or this BetterStudio reads them in another way (`REVISION`).
-  - `checked: false`: it doesn't have the content id this BetterStudio expects, and it hasn't passed a comparison with the copy before it on this computer. Nothing makes that comparison yet.
+  - `checked: false`: it doesn't have the content id this BetterStudio expects, and it hasn't passed the [comparison](#when-an-update-is-worse) with the copy before it on this computer.
   - `old: true`: the engine reference's commit is more than 60 days old by this computer's clock. The other sources' commits don't count, because some of those rarely change: their passages have their date in `as_of`. There is no `old` when the clock is more than a day before the commit or the fetch, and then the warning says that nobody can tell the age. A clock that is too far ahead can't be noticed: it makes a copy look old. Nor can one that is behind but later than the fetch: it hides that a copy is old.
 - **At most 6,000 tokens**, counted as decision 0019 rule 8 counts. What didn't fit is in `more`, with the `read` and `from` that get the rest. A field that is too long for any answer, which none is today, is left out, and `left_out` names it. So are entries with the same name when all of them don't fit, which doesn't happen today either. Texts about parameters and returned values that are too long to stand beside them are at the start of `text`, each after its name. With several names, the last ones are left out first, and `left_out` says how many.
 - **An answer and its rest come from one copy.** `more`, and `read_on` for a page, have a `snapshot`: the start of the content id. Give it back with the rest of the question. When another copy is in use by then, the answer is a refusal that says to ask again from the start. Without a `snapshot`, as an older BetterStudio's `more` has none, the copy in use answers.
@@ -252,7 +252,7 @@ Three copies at most: the one in use, one that waits, and the one from before th
 
 1. **`fetch` never changes an answer.** It builds the new copy beside the others, and the copy waits. It replaces an update that waited before. The new one goes in use at once only when the copy in use can't answer, or when both have the same content or differ only in whether the engine data was left out. The copy from before the last update then stays.
 2. **`changes` shows what the update would change:** the commits, their dates and the Studio build; API names added, gone, newly deprecated and otherwise changed; pages added, gone and changed; and which listed disagreements have a page that changed anywhere, so that somebody has to read them again. It says so when the update is older than the copy in use. It names what changed in a name (`text`, `type`, `tags` and so on), never the values. When only one of the two has engine data, nothing in the comparison rests on it, and it says so: a name then counts as deprecated only when its text says so.
-3. **`use` switches.** The copy that was in use becomes the one from before, and an older one from before is deleted.
+3. **`use` switches,** unless the update [makes answers worse](#when-an-update-is-worse). The copy that was in use becomes the one from before, and an older one from before is deleted.
 4. **`back` switches the other way.** The copy you left waits, so `use` returns to it, unless a newer update that can be used already waits: then it is deleted. You can go back once, not further.
 
 - **A switch is one step:** renaming one small file. If anything stops it, the copy in use before or the one after is in use, whole. The next of these commands that changes something clears up what was left behind. A daemon that runs answers from the other copy with its next answer.
@@ -264,10 +264,86 @@ Three copies at most: the one in use, one that waits, and the one from before th
 - **A copy that isn't finished never counts.** Until `current.json` names the copy, its folder has a file `download` or `current.json` in it, and the rename that gives the copy its name takes the last of them away. So a first `fetch` that was stopped leaves "no snapshot yet", and the next command that changes something deletes what it left.
 - **A copy in use that decision 0016 no longer accepts** keeps answering. `status`, `fetch` and `changes` say so.
 - **One at a time.** While one of these commands changes the copies, another is refused.
-- **Nothing checks yet whether an update makes answers worse.** `changes` says so. That is the last part of roadmap 2G.
 - **An older BetterStudio** answers from the copy in use. It knows nothing of the other two, and its `fetch` and `remove-engine-data` delete them.
 
 If a `fetch` stops for any reason, the copy in use and the one from before stay as they were, and the next one clears up what it left. Only an update that waited can be gone: it is deleted just before the new one is written, so that there are never four copies. While `current.json` is missing or damaged, it isn't deleted first, and there can be four until the `fetch` ends (see above).
+
+### When an update is worse
+
+`fetch` and `changes` say it, and `use` refuses such an update. `use` compares again at that moment, whatever was shown before, and then looks at the update once more: one that isn't the same any more isn't used. One exception isn't noticed: a program that puts another copy in the update's place only during the comparison, and puts the update back before that look. Then the other copy was compared, and the update goes in use and counts as checked. Whoever can write in the knowledge folder is trusted (see below). This BetterStudio asks the copy in use and the update the same things, without a model or the internet ([`src/worse.rs`](src/worse.rs)). It takes a few seconds. The update is worse when any of these is true:
+
+- More than 2 of the 124 [practice questions](tests/practice-questions.json) fewer get their right page among the first five passages, or rightly "nothing found". The two are counted apart and then added, because a copy that lost its pages finds nothing more often.
+- One of our findings or listed disagreements no longer comes up when somebody asks about it in its own words. A disagreement comes up only when no side of it is missing.
+- More than 2% of the names, or of the pages, are gone. A page that lost more than half of its text counts as gone, because its path and title are still found, and the questions look at nothing else.
+- More than 2 of 168 exact lookups get worse ([`src/exact.rs`](src/exact.rs)). They are well-known names of every kind, asked of both copies. One is worse when the name isn't found there any more, also where a class only inherits it, or when its type, value, superclasses, security, capabilities or thread safety is gone, or even one of its tags. It is worse too when the name is now deprecated, by the tag or only by a message, when that is gone, or when its security level opened it to every script and now doesn't. **Only the security level counts as closing a name, not a tag such as `NotScriptable` and not a capability.** A name that says something else isn't worse. **The rule judges lookups only.** It never compares what the [script check](#checking-a-script) says. When only one copy has the engine data, it compares only what both can tell: whether a name is found, and whether a message says that it is deprecated.
+
+The refusal names each question, finding and disagreement that was lost, and ten of the names, of the pages and of the exact lookups. In the names and pages, a `?` stands for any letter that isn't usual in a name or path, so that none can pass for a sentence of BetterStudio's. `changes --all` names all of them, the exact lookups too. **No option overrides it.** `changes` says "by the rule", because the rule can't see everything.
+
+**The rule catches gross damage, such as a build that broke or a field that was renamed. It doesn't stop an attacker, and "not worse" doesn't mean "right".** So a person reviews every move of the pins: what `changes --all` lists, not only what the rule says.
+
+- **What a source was right to remove,** or to cut by more than half, goes in `right_losses` in [`sources.json`](sources.json), one exact name or page at a time, as `changes --all` writes it, in the pull request that moves the pins. An exact lookup goes in `names` too, by the name as `changes --all` writes it, or by what the refusal has before the colon. So real deprecations, however many, don't block an update for good: list each one by name. A listed name excuses every later loss of that name too, so take it off when it isn't needed any more. An entry stays when the pins move on, because another computer may come from an older copy. A question whose page is rightly gone is changed in the practice questions, and a disagreement in `findings.json`.
+- **The copy that passed counts as checked.** `current.json` has the content id that passed, beside the copy it belongs to, so it goes with that copy when you go back, and no other content can have it. An update with engine data that was compared with a copy without any gets no such mark, because nobody looked at its engine data: `use` says so, and answers call it unchecked unless it is the copy this BetterStudio expects. A mark in the copy's own `manifest.json` does nothing. Whoever can write in the knowledge folder is trusted: they could also write that mark, or change the copy in use.
+- **When the copy in use is damaged, the one from before it is compared.** Only when no copy on the computer can answer is an update used without a comparison, and `use` says so. A `fetch` is used at once in place of a copy that can't answer, whatever else is there: it is exactly what this BetterStudio pins, and the pull request that moved the pins compared that.
+- **Going back is never refused for this.** When a newer update waits, it is compared with the copy you go back to, which takes the same few seconds. If it is worse, or can't be compared, it is deleted, and the copy you leave waits instead.
+- **It notices a big loss, not every one.** 29 of the questions are answered by one guide each and nothing else, because many of the others have a second page that counts as right. Trials with the real docs on 2026-12-25:
+
+  | Every guide, unless it says otherwise | Questions fewer | Pages gone or cut | Result |
+  |---|---|---|---|
+  | Emptied | 34 | 934 of 1,178 | refused |
+  | One half of them emptied, or the other | 15 or 22 | 467 | refused |
+  | Cut after 300 characters | 19 | 917 | refused |
+  | Its last 40% cut off | 4 | 0 | refused |
+  | Its last 30% cut off | 4 | 0 | refused |
+  | One in 30 emptied | 2 | 32 | refused |
+  | One in 45 emptied | 1 | 21 | **allowed** |
+  | Its last 20% cut off | 2 | 0 | **allowed** |
+  | Each digit changed to another | 0 | 0 | **allowed** |
+  | All texts of the reference emptied, guides left alone | 4 | 0 | refused |
+  | Its longer texts emptied, summaries left | 2 | 0 | **allowed** |
+  | All code taken out | 1 | 14 | **allowed** |
+  | The same title everywhere | 1 | 0 | **allowed** |
+  | Its lines in reverse order | 1 | 0 | **allowed** |
+  | "can" and "must" turned into their opposites | 0 | 0 | **allowed** |
+  | Every second page of the Luau docs gone | 0 | 13 | **allowed** |
+
+  What was changed in the engine reference shows in the exact lookups:
+
+  | The engine reference | Lookups worse | Names gone | Result |
+  |---|---|---|---|
+  | The field `inherits` renamed, emptied or taken out | 59 | 0 | refused |
+  | Every type taken out | 144 | 0 | refused |
+  | Everything tagged deprecated | 128 | 0 | refused |
+  | A deprecation message on everything, without the tag | 156 | 0 | refused |
+  | Everything closed to ordinary scripts | 100 | 0 | refused |
+  | Everything open to all scripts | 16 | 0 | refused |
+  | The values of all enum items taken out | 8 | 0 | refused |
+  | One class in ten inherits nothing | 5 to 15, by which | 0 | refused |
+  | `DataModel` (`game`) alone inherits nothing | 4 | 0 | refused |
+  | `GuiObject` alone inherits nothing | 2 | 0 | **allowed** |
+  | One class in 25 renamed | 3 | 138 | refused |
+  | Every type changed to another one | 0 | 0 | **allowed** |
+
+  So a loss that touches at most 2 of the 168 is **allowed**, even when it is a whole class that others inherit from, such as `GuiObject`. Up to 2% of the names can go as well. One class in 25 renamed is one lookup over the limit, so another choice of classes could pass.
+
+  The number of questions is a difference, so pages that are added can make up for some that are lost. `changes` counts every one of those pages as changed, so look at that number too.
+
+  Two more get through. A page whose text is replaced by filler of the same length isn't cut, so only the questions notice it, and they ask for few of the pages. And each update is compared only with the copy in use, so small losses can add up over several updates: a page can lose half of its text each time. New pages are never a loss, so 400 pages of spam were allowed too.
+- **Known gaps.** Somebody who hadn't built the rule tried 37 bad updates of their own on 2026-12-25. These still get through, besides the ones above, and their answers say `checked`:
+  - **Everything the 168 names don't touch:** thousands of names can be spoiled at once, as long as they aren't gone.
+  - **Closed another way:** the tag `NotScriptable` on everything untagged, or the capability `PluginOrOpenCloud`. The script check then calls right uses mistakes, or can't judge them.
+  - **Engine data that came back:** after `remove-engine-data`, the first update with engine data is compared without it. It can be broken in any way, but it doesn't count as checked. Once it is in use, the next update is compared with it, and one with the same fault passes and counts as checked.
+  - **In the reference:** 550 of the 649 classes inherit nothing, all but those that the 168 names touch. `GuiObject`, `Light` and `Constraint` inherit nothing. The 21 constraint classes inherit nothing. All summaries are empty. Every second form of a name with several is gone. Every class also inherits from `DataModel`, because the rule never asks for something that shouldn't be there. Types are gone in about 100 classes. Every deprecation message is gone where the tag stays, and with it the only warning on 176 names. Constants are gone, or operators are in another field.
+  - **Right facts made wrong:** every type `any`, every enum item 0, every name safe for threads, only the first parameter kept, or each member with the next one's text.
+  - **Damage that looks like a normal month.** A second round of 51 broken builds the same day found four big kinds that change no more names or pages than real updates do, so the numbers in `changes` don't give them away either. Only opening some of the changed entries does:
+    - All notes and warnings are gone from the guides (586 pages changed), so an agent misses limits without knowing it.
+    - The names of all parameters are blank (1,842 names changed).
+    - All text about the types is gone, or all text about the methods, summaries and longer texts together (1,228 or 1,711 names changed).
+    - The pages of a community source have no code, or each other's text (4 to 77 pages changed): wrong advice under a right title.
+  - **In the guides:** all inline code or all words of links gone, a cookie notice under every heading, an accent on every vowel, line ends lost inside code, all code gone from the Luau docs, or 60 much-used guides with each other's text.
+- **Good updates can be refused too,** when many well-known names change at once: 13 deprecated together, 8 closed to ordinary scripts, one tag dropped everywhere, a capability split in two, or the 44 classes that have long been deprecated taken out. The way in is to look at each loss and list the right ones in `right_losses`, beside the pins. **Headings written as HTML are refused as well, and no list of names lets them in:** the search really finds less then, so the update loses practice questions, not names. Only teaching BetterStudio to read such headings lets it in, or changing the questions, which is right only when a page is rightly gone.
+- **It can't see a right fact that became a wrong one.** `changes` counts the names and pages that changed, and a person looks. Our findings come with BetterStudio and are asked for by their own titles, so they nearly always come up: mostly it is a disagreement that loses a side.
+- **A BetterStudio from between pull requests 112 and 117** doesn't know what `current.json` says after this one's `use`. It calls the file damaged, and its `use`, `back` and `discard` refuse until its next `fetch`. Lookups still work. An older one ignores it.
+- **A raised `REVISION` or `FORMAT`** can give the same thing another id or kind. Before raising one, try an update from a copy that the older BetterStudio made.
 
 ## What is in it
 
@@ -288,17 +364,19 @@ Community pages (rows 11 to 13) get two more things. A passage that cites a sour
 
 ## Changing the pinned commits
 
+**Move them about once a month.** Roblox really removes things, and what is gone adds up: of the year up to 2026-12-22, 43 of 45 weekly steps passed the 2% and so did 9 of 11 of about a month. From two to three and a half months about half did, and hardly any longer one. One week alone took 288 names away, and one 41 pages. Then each loss needs a look, and an entry in `right_losses`. The exact lookups refused none of those steps: nothing got worse there in the whole year.
+
 [`sources.json`](sources.json) has the commits, the folders taken, a hash of the files taken, and the fingerprints and sentences of each license. `src/sources.rs` tests that the folders are the ones 0016 names. A fetch compares the licenses both at the pinned commit and as they are today. If either differs or is gone, or the pinned commit is, it stops until a person has looked. Any changed license needs a new look at 0016, not only a new fingerprint.
 
 To move to newer commits:
 
 1. Take the new commit from the history of the branch in `branch`, at `https://github.com/<name>/commits/<branch>`.
 2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
-3. Change `commit` and `commit_date`, then run a fetch, look at `betterstudio knowledge changes --all`, and run `betterstudio knowledge use`.
-4. Put the new content ids in `EXPECTED` in [`src/store.rs`](src/store.rs): the one `knowledge status` shows, and the one it shows after `remove-engine-data` on a copy. Until then, lookups refuse the new snapshot. The same goes for a raised `REVISION`.
-5. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them. The tests on the real snapshot say when an item's name of today is gone.
-
-The fetch stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
+3. Change `commit` and `commit_date` in `sources.json`, build, and run `betterstudio knowledge fetch`. **Build again after every change below too:** the program has `sources.json` and `EXPECTED` inside, so without that nothing changes. When a file that is taken has changed, the fetch stops and names the new hash to put in `files_sha256`. When none has, it doesn't stop here. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
+4. Fetch again. With a good copy in use it stops once more when the content is new, because that isn't what this BetterStudio expects, and it names the new content id. Put that in the first place of `EXPECTED` in [`src/store.rs`](src/store.rs). The same goes for a raised `REVISION`.
+5. Fetch a third time. Now the update waits: look at `betterstudio knowledge changes --all`, and run `betterstudio knowledge use`. If it is refused as [worse](#when-an-update-is-worse), look at each loss. Write down the ones that are right, and don't move the pins for the others.
+6. Copy the knowledge folder. With `BETTERSTUDIO_KNOWLEDGE_DIR` set to the copy, run `betterstudio knowledge remove-engine-data` and `betterstudio knowledge status`. Put the content id it shows in the second place of `EXPECTED`. Without it, a computer without engine data is refused.
+7. Put classes that are new to the reference on the list `NOT_TRIED` in [`src/check/old_names.rs`](src/check/old_names.rs). Nobody has tried an [old name](#old-names) on them. The tests on the real snapshot say when an item's name of today is gone, or one of the exact names of [`src/exact.rs`](src/exact.rs).
 
 ## Tests
 
@@ -308,7 +386,7 @@ The fetch stops at the changed files and names the new hash to put in `files_sha
 cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
 ```
 
-These print counts, names of files and our own questions only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the builder's own [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.
+These print counts, names of files and our own questions only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.
 
 Updates have a check of their own with real downloads. It fetches each commit in turn into a new temporary folder, compares, uses it and goes back, asks 110 things each time, and deletes the folder:
 
@@ -317,3 +395,9 @@ BETTERSTUDIO_TRIAL_DOCS="<commit>@<date> pinned <commit>@<date>" cargo test -p b
 ```
 
 Only name commits that you found to be on the official branch, as in step 2 above.
+
+Another one changes the pinned docs in 18 ways, 14 of them bad, and checks that only those are refused:
+
+```sh
+cargo test -p betterstudio-knowledge --test real_worse --release --locked -- --ignored --nocapture
+```
