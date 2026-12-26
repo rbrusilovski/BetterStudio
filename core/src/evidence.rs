@@ -120,7 +120,8 @@ struct Made {
 /// Gives each applied or `unknown` change in `result` its evidence record, checks that each
 /// `verified` change has a passing one, runs [`finalize`] and saves the records (module docs),
 /// with the deletion of the change's running note, `begun`, in the same transaction. With nothing
-/// to record, it deletes the note ([`finish`]). The returned result always passes `validate()`.
+/// to record, it deletes the note ([`finish`]). Before it uses the store it offers the result as it
+/// is without its evidence ([`crate::early`]). The returned result always passes `validate()`.
 pub(crate) fn attach(
     ctx: &Context<'_>,
     mut result: OperationResult,
@@ -147,8 +148,12 @@ pub(crate) fn attach(
             drafts.is_empty(),
             "drafts with nothing to record: {drafts:?}"
         );
+        let result = finalize(result);
+        if begun.is_some() {
+            ctx.early.offer(result.clone());
+        }
         finish(ctx, begun);
-        return finalize(result);
+        return result;
     }
 
     let mut drafts: Vec<Option<EvidenceDraft>> = drafts.into_iter().map(Some).collect();
@@ -209,9 +214,40 @@ pub(crate) fn attach(
     batch.finished = begun
         .and_then(|begun| begun.id)
         .filter(|_| !batch.records.is_empty());
+    ctx.early
+        .offer(unsaved(checked.clone(), &made, &NOT_SAVED_YET));
+    #[cfg(feature = "test-support")]
+    test_slow_disk::wait(ctx.daemon().shutdown());
     match store.record(&batch) {
         Ok(()) => checked,
         Err(err) => unsaved(checked, &made, &err),
+    }
+}
+
+/// Test-only (the `test-support` feature; never in a shipped daemon): a disk that is too slow for a
+/// stopping daemon. With `BETTERSTUDIO_TEST_SAVES_AFTER_STOP_MS` set, a change's evidence is only
+/// saved that long after the daemon was asked to stop.
+#[cfg(feature = "test-support")]
+mod test_slow_disk {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use crate::state::ShutdownFlag;
+
+    pub(super) fn wait(shutdown: &ShutdownFlag) {
+        let set = std::env::var("BETTERSTUDIO_TEST_SAVES_AFTER_STOP_MS").ok();
+        let Some(after) = set.and_then(|ms| ms.parse().ok()) else {
+            return;
+        };
+        let (asked, stop) = mpsc::channel();
+        shutdown.on_request(move || {
+            let _ = asked.send(Instant::now());
+        });
+        if let Ok(asked) = stop.recv() {
+            let until = asked + Duration::from_millis(after);
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            eprintln!("betterstudio-daemon: test slow disk: saves now");
+        }
     }
 }
 
@@ -669,11 +705,16 @@ fn capped(check: &EvidenceCheck) -> EvidenceCheck {
     }
 }
 
-/// `result` when its records couldn't be saved (decision 0012 rule 7): no evidence IDs, every
+/// Why a result has no evidence when a stopping daemon had to answer while it was being saved. The
+/// daemon goes on with that until it exits, so whether it is saved in the end isn't known here.
+const NOT_SAVED_YET: &str = "not in the time a stopping daemon has; if it still was saved after \
+                             this answer, evidence.list shows it";
+
+/// `result` when its records couldn't be saved (decision 0012 rule 7), because of `why`: no evidence IDs, every
 /// `verified` is `synced` in `changes` and where the output repeats it, and a warning says why,
 /// adding that the change was made only when something was applied. The status, revisions and
 /// acknowledgement stay; no change is refused for this.
-fn unsaved(mut result: OperationResult, made: &[Made], err: &StoreError) -> OperationResult {
+fn unsaved(mut result: OperationResult, made: &[Made], why: &dyn fmt::Display) -> OperationResult {
     result.evidence_ids.clear();
     for change in &mut result.changes {
         change.evidence_ids.clear();
@@ -703,7 +744,7 @@ fn unsaved(mut result: OperationResult, made: &[Made], err: &StoreError) -> Oper
     };
     result.warnings.push(Warning {
         message: format!(
-            "The evidence for this change couldn't be saved ({err}), so nothing here is reported \
+            "The evidence for this change couldn't be saved ({why}), so nothing here is reported \
              as verified.{made_it}"
         ),
         resource: None,

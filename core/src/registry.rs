@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::dispatch::schema_mismatch;
+use crate::early::EarlyAnswer;
 use crate::evidence::EvidenceDraft;
 use crate::paths::{ProjectRoots, ScopedPath};
 use crate::permissions;
@@ -173,6 +174,8 @@ pub struct Context<'a> {
     pub(crate) stop: &'a Stop,
     /// Whether the change of a tool that changes something is on its way.
     pub(crate) gate: &'a ChangeGate,
+    /// What a stopping daemon says if this request's own answer doesn't come in time.
+    pub(crate) early: &'a EarlyAnswer,
 }
 
 impl Context<'_> {
@@ -223,6 +226,7 @@ impl Context<'_> {
             registry: self.registry,
             stop: self.stop,
             gate: self.gate,
+            early: self.early,
         })
     }
 

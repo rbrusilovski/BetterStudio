@@ -110,7 +110,7 @@ async fn shutdown(address: &TestAddress, daemon: &mut Daemon) {
     let request = control.request("daemon.shutdown", 1, json!({}));
     let result = control.call(&request).await.unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
-    let status = daemon.exited().await;
+    let status = daemon.exited_within(STOPPING).await;
     assert_eq!(status.code(), Some(0), "{}", daemon.stderr());
 }
 
@@ -936,7 +936,7 @@ async fn stopped_during(
     let log = FakeLog::new();
     let mut daemon = daemon(&address, scenario, &log).await;
     let project = project_dir(AccessLevel::ReadWrite);
-    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    let mut c = connect_until_stopped(&address, &project).await;
     if read_first {
         revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
     }

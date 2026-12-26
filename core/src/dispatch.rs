@@ -22,6 +22,7 @@ use betterstudio_protocol::{
 use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
 
+use crate::early::EarlyAnswer;
 use crate::permissions;
 use crate::registry::{Caller, Context, Lookup, Outcome, Registry};
 use crate::session::{ControlConnection, Session, SessionTable};
@@ -131,18 +132,38 @@ impl Dispatcher {
     /// As [`Dispatcher::handle`], for a request that `stop` can end early if it runs a tool
     /// (decision 0017). Any other request runs to its end.
     pub fn handle_until(&self, session: &Session, bytes: &[u8], stop: &Stop) -> OperationResult {
-        self.handle_tool(session, bytes, stop, &ChangeGate::default())
+        let (gate, early) = (ChangeGate::default(), EarlyAnswer::default());
+        self.handle_tool(session, bytes, stop, &gate, &early)
     }
 
-    /// As [`Dispatcher::handle_until`], for the channel, which may give the run up at `gate`.
+    /// As [`Dispatcher::handle_until`], for the channel, which may give the run up at `gate`, and
+    /// may give what `early` offers in place of the result ([`Dispatcher::given_early`]).
     pub(crate) fn handle_tool(
         &self,
         session: &Session,
         bytes: &[u8],
         stop: &Stop,
         gate: &ChangeGate,
+        early: &EarlyAnswer,
     ) -> OperationResult {
-        let mut result = self.answer(Caller::Session(session), bytes, stop, gate);
+        let result = self.answer(Caller::Session(session), bytes, stop, gate, early);
+        self.fitted(result, gate)
+    }
+
+    /// The answer to a request whose own a stopping daemon can't wait for any longer.
+    pub(crate) fn given_early(
+        &self,
+        result: OperationResult,
+        gate: &ChangeGate,
+    ) -> OperationResult {
+        eprintln!(
+            "betterstudio-daemon: {} was answered while it still waited for the disk: the time was up",
+            result.operation.name
+        );
+        self.fitted(self.with_slow_servers(result), gate)
+    }
+
+    fn fitted(&self, mut result: OperationResult, gate: &ChangeGate) -> OperationResult {
         gate.label_errors(&mut result);
         match self.registry.descriptor(&result.operation) {
             Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
@@ -170,7 +191,8 @@ impl Dispatcher {
     /// key. Otherwise as [`Dispatcher::handle`].
     pub fn handle_control(&self, control: &ControlConnection, bytes: &[u8]) -> OperationResult {
         let (stop, gate) = (Stop::default(), ChangeGate::default());
-        self.answer(Caller::Control(control), bytes, &stop, &gate)
+        let early = EarlyAnswer::default();
+        self.answer(Caller::Control(control), bytes, &stop, &gate, &early)
     }
 
     /// The final answer to one request. An operation doesn't wait past its deadline for a Studio
@@ -183,8 +205,9 @@ impl Dispatcher {
         bytes: &[u8],
         stop: &Stop,
         gate: &ChangeGate,
+        early: &EarlyAnswer,
     ) -> OperationResult {
-        self.with_slow_servers(self.run(caller, bytes, stop, gate))
+        self.with_slow_servers(self.run(caller, bytes, stop, gate, early))
     }
 
     /// The answer to a tool's run once nobody waits for its own any longer.
@@ -206,6 +229,7 @@ impl Dispatcher {
         bytes: &[u8],
         stop: &Stop,
         gate: &ChangeGate,
+        early: &EarlyAnswer,
     ) -> OperationResult {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return failure(
@@ -312,6 +336,7 @@ impl Dispatcher {
             registry: &self.registry,
             stop,
             gate,
+            early,
         };
         // A real run of a changing operation that can report a change leaves a running note first,
         // so a change cut off by a crash still leaves a record (decision 0012 rule 12); if it can't
@@ -320,10 +345,12 @@ impl Dispatcher {
         // for `sync.status` or `evidence.list`, which say so. Both happen before the handler
         // starts, so their time isn't part of the deadline. A panic in either (a bug) is caught,
         // each on its own: the key is still finished below, and this change keeps its note's ID.
-        let begun = if operation.descriptor().side_effects == SideEffects::ChangesProject
+        // Until the handler starts, a stopping daemon can still refuse the request (0006 rule 5).
+        let noted = operation.descriptor().side_effects == SideEffects::ChangesProject
             && operation.reports_changes()
-            && !request.dry_run
-        {
+            && !request.dry_run;
+        let begun = if noted {
+            early.offer(fail(never_started(&request.operation)));
             if let Some(project) = ctx.project() {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
                     crate::evidence::settle_cut_off(ctx.daemon(), project)
@@ -342,6 +369,9 @@ impl Dispatcher {
         let started = Instant::now();
         let allowed = self.deadline_of(operation.descriptor());
         let ran = catch_unwind(AssertUnwindSafe(|| {
+            if !early.start() {
+                return Err(never_started(&request.operation));
+            }
             crate::deadline::within(started + allowed, || prepared(&ctx))
         }));
         let took = started.elapsed();
@@ -371,8 +401,12 @@ impl Dispatcher {
             Ok(Ok(Ok(result))) => result,
             Ok(Err(err)) => {
                 // A handler's error is a result with no change (0005): its note goes.
+                let failed = fail(err);
+                if noted {
+                    early.offer(failed.clone());
+                }
                 crate::evidence::finish(&ctx, begun.as_ref());
-                fail(err)
+                failed
             }
             // The key is kept (its error isn't retriable): the handler may have changed something
             // before it, or recording its evidence, stopped, so a retry with the key gets this
@@ -384,6 +418,9 @@ impl Dispatcher {
                     "the operation stopped unexpectedly (a bug in BetterStudio); it may have \
                      made changes before it stopped, so read back before retrying",
                 ));
+                if noted {
+                    early.offer(failed.clone());
+                }
                 failed.evidence_ids = begun
                     .as_ref()
                     .and_then(|begun| {
@@ -439,6 +476,23 @@ impl ToolCall {
         };
         self.gate.label_errors(&mut result);
         result
+    }
+}
+
+/// The refusal of a change that hadn't started when a stopping daemon had no time left: what an edit
+/// that wasn't sent in time says too (decision 0006 rule 5).
+fn never_started(operation: &Operation) -> OperationError {
+    OperationError {
+        details: Some(json!({ "reason": tools::DAEMON_STOPPING })),
+        retriable: true,
+        ..error(
+            ErrorCode::CapabilityUnavailable,
+            &format!(
+                "The BetterStudio daemon is stopping, and {} hadn't started yet, so it changed \
+                 nothing and won't; start the daemon again, then send it again.",
+                operation.name
+            ),
+        )
     }
 }
 
@@ -2557,6 +2611,96 @@ mod tests {
                 && message.ends_with("), so nothing here is reported as verified."),
             "nothing was applied, so it doesn't say the change was made: {message}"
         );
+    }
+
+    /// What a stopping daemon says of `request` if the disk is too slow for its own answer: the
+    /// last thing on offer. With its own answer.
+    fn with_early(h: &Harness, request: Value) -> (OperationResult, OperationResult) {
+        let early = EarlyAnswer::default();
+        let bytes = request.to_string();
+        let (stop, gate) = (Stop::default(), ChangeGate::default());
+        let own = (h.dispatcher).handle_tool(&h.session, bytes.as_bytes(), &stop, &gate, &early);
+        (taken(&early), own)
+    }
+
+    /// What is on offer, waiting for it if nothing is yet.
+    fn taken(early: &EarlyAnswer) -> OperationResult {
+        let started = Instant::now();
+        loop {
+            if let Some(result) = early.take() {
+                assert_eq!(result.validate(), Ok(()), "{result:#?}");
+                return result;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "no offer came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Decision 0006 rule 5: a stopping daemon tells what a change did even if its evidence can't
+    /// be saved in time, as decision 0012 rule 7 has it: nothing is `verified` without a record.
+    #[test]
+    fn an_early_answer_says_what_was_done_without_its_evidence() {
+        let h = harness();
+        let input = json!({
+            "changes": [{ "path": "src/a.luau", "state": "verified" }],
+            "drafts": [{ "change": "src/a.luau", "kind": "readback", "result": "pass" }],
+            "readback": true
+        });
+        let (early, own) = with_early(&h, h.request("test.scripted", json!({ "input": input })));
+        assert_eq!(own.evidence_ids.len(), 1, "{own:#?}");
+        assert_eq!(early.status, Status::Succeeded, "{early:#?}");
+        assert_eq!(early.changes[0].state, ChangeState::Synced);
+        assert!(early.changes[0].evidence_ids.is_empty(), "{early:#?}");
+        assert!(early.evidence_ids.is_empty(), "{early:#?}");
+        let states = |result: &OperationResult| result.output.clone().unwrap()["states"].clone();
+        assert_eq!(states(&early), json!(["synced"]));
+        assert_eq!(states(&own), json!(["verified"]));
+        assert_eq!(early.warnings.len(), 1, "{early:#?}");
+        let message = &early.warnings[0].message;
+        assert!(
+            message.starts_with("The evidence for this change couldn't be saved (not in the time")
+                && message.ends_with("The change itself was made."),
+            "{message}"
+        );
+
+        // A handler that failed changed nothing, and that is all there is to say.
+        let refused = json!({ "input": { "path": "../outside.luau" } });
+        let (early, own) = with_early(&h, h.request("test.hold", refused));
+        assert_eq!(own.status, Status::Failed, "{own:#?}");
+        assert_eq!(early, own);
+    }
+
+    /// Once the client was told that nothing was changed, nothing is.
+    #[test]
+    fn a_change_refused_before_it_started_never_starts() {
+        let h = harness();
+        h.scripted(json!({ "changes": [{ "path": "src/b.luau", "state": "synced" }] }));
+        let holder = lock_store(&h);
+        let early = EarlyAnswer::default();
+        let request = h.request("test.write", json!({ "input": { "path": "src/a.luau" } }));
+        let (stop, gate) = (Stop::default(), ChangeGate::default());
+        let (told, own) = std::thread::scope(|scope| {
+            let told = scope.spawn(|| {
+                let told = taken(&early);
+                // Until now the running note waited for the store.
+                drop(holder);
+                told
+            });
+            let bytes = request.to_string();
+            let own =
+                (h.dispatcher).handle_tool(&h.session, bytes.as_bytes(), &stop, &gate, &early);
+            (told.join().unwrap(), own)
+        });
+        assert_eq!(h.writes(), 0, "it never started");
+        assert_eq!(told, own);
+        assert_eq!(told.status, Status::Failed);
+        assert!(told.changes.is_empty(), "{told:#?}");
+        let error = &told.errors[0];
+        assert_eq!(error.code, ErrorCode::CapabilityUnavailable);
+        assert!(error.retriable);
+        assert_eq!(error.details, Some(json!({ "reason": "daemon_stopping" })));
+        assert!(error.message.contains("changed nothing"), "{error:?}");
+        assert!(notes(&h).is_empty(), "its running note went");
     }
 
     #[test]

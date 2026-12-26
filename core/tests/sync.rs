@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use betterstudio_core::channel::DRAIN_TIMEOUT;
 use betterstudio_protocol::{
     AccessLevel, Acknowledgement, ChangeKind, ChangeState, ConflictReason, ConflictReport,
     ErrorCode, IdempotencyKey, NextOperation, OperationResult, Revision, Status,
@@ -185,7 +186,7 @@ async fn stop(address: &TestAddress, daemon: &mut Daemon, log: &FakeLog) {
     let request = control.request("daemon.shutdown", 1, json!({}));
     let result = control.call(&request).await.unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
-    let status = daemon.exited().await;
+    let status = daemon.exited_within(STOPPING).await;
     assert_eq!(status.code(), Some(0), "{}", daemon.stderr());
     all_fakes_gone(log).await;
 }
@@ -488,7 +489,7 @@ async fn stopped_while_writing(
     let log = FakeLog::new();
     let fx = script_sync_fixture(true);
     let mut daemon = daemon(&address, scenario, &log, &fx).await;
-    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let mut c = connect_until_stopped(&address, &fx.project).await;
     let text = String::from_utf8(fx.read(path)).unwrap();
     let before = betterstudio_adapter_filesystem::file_revision(text.as_bytes());
     let input = json!({
@@ -500,12 +501,26 @@ async fn stopped_while_writing(
             assert!(Instant::now() < deadline, "{scenario}: {:#?}", log.lines());
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let asked = Instant::now();
         stop(&address, &mut daemon, &log).await;
+        asked
     };
-    let write = write(&mut c, input, Some(before.as_str()), false, None);
-    let (result, ()) = tokio::join!(write, asked);
+    let write = async {
+        let result = write(&mut c, input, Some(before.as_str()), false, None).await;
+        (result, Instant::now())
+    };
+    let ((mut result, answered), asked) = tokio::join!(write, asked);
     let stderr = daemon.stderr();
     assert!(!stderr.contains("requests still running"), "{stderr}");
+    // A change has its evidence, unless the disk was too slow for the time a stopping daemon has.
+    // Then the answer says so, and comes no sooner than it must. The tests look at the rest.
+    if result.changes.iter().any(|c| c.state.is_applied()) && result.evidence_ids.is_empty() {
+        let took = answered.saturating_duration_since(asked);
+        assert!(took >= DRAIN_TIMEOUT, "{took:?}: {result:#?}");
+        let unsaved = result.warnings.pop().expect("a warning");
+        let said = "The evidence for this change couldn't be saved (not in the time";
+        assert!(unsaved.message.starts_with(said), "{unsaved:?}");
+    }
     (result, fx)
 }
 
@@ -664,6 +679,53 @@ async fn sync_write_a_stopping_daemon_still_waits_for_studio() {
             "{error:#?}"
         );
     }
+}
+
+/// A stopping daemon that could still save a change's evidence tells its client that the file is
+/// written once the 10 s are up, also if it exits right after that, and then goes on saving for a
+/// second. The client keeps its connection open, as the MCP server does.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_answers_and_goes_on_saving() {
+    // Whether the daemon still gets to save the evidence `after` ms after the stop.
+    let saves = |after: u64| async move {
+        let address = TestAddress::new();
+        let log = FakeLog::new();
+        let fx = script_sync_fixture(true);
+        let ms = after.to_string();
+        let slow = [("BETTERSTUDIO_TEST_SAVES_AFTER_STOP_MS", ms.as_str())];
+        let mut daemon = daemon_with(&address, "normal", &log, &fx, &slow).await;
+        let mut c = connect_until_stopped(&address, &fx.project).await;
+        let text = String::from_utf8(fx.read(EXTRA)).unwrap();
+        let before = betterstudio_adapter_filesystem::file_revision(text.as_bytes());
+        let input = json!({
+            "studio_id": STUDIO, "path": EXTRA, "content": edit(&text), "wait_seconds": 0
+        });
+        let write = write(&mut c, input, Some(before.as_str()), false, None);
+        let stopped = async {
+            let deadline = Instant::now() + TIMEOUT;
+            while !is_written(&fx, EXTRA) {
+                assert!(Instant::now() < deadline, "{:#?}", log.lines());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            stop(&address, &mut daemon, &log).await;
+        };
+        let (result, ()) = tokio::join!(write, stopped);
+        assert_eq!(result.changes[0].state, ChangeState::Written);
+        assert_eq!(result.evidence_ids, [], "{result:#?}");
+        let said = "The evidence for this change couldn't be saved (not in the time";
+        let unsaved = |w: &betterstudio_protocol::Warning| w.message.starts_with(said);
+        assert!(result.warnings.iter().any(unsaved), "{result:#?}");
+        daemon.stderr().contains("test slow disk: saves now")
+    };
+    // The first exits as soon as the client was told. The second only gets to save if the whole
+    // second is left. A machine that stands still can take that away once, but not three times.
+    for _ in 0..3 {
+        let (_, saved) = tokio::join!(saves(10_020), saves(10_750));
+        if saved {
+            return;
+        }
+    }
+    panic!("a stopping daemon doesn't go on saving for a second");
 }
 
 /// The revision `sync.check` reports for `path`.

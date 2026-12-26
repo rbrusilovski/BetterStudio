@@ -170,6 +170,16 @@ impl Listener {
     }
 }
 
+/// A client's connection.
+pub(super) type Stream = UnixStream;
+
+/// Returns once closing `stream`, or exiting, can't lose what was written to it. On Unix it is in the
+/// client's own buffer by then, where it stays until the client reads it.
+pub(super) async fn delivered(_: &Stream) {}
+
+/// Gives up on a client that doesn't read: there is nothing left to undo on Unix.
+pub(super) fn cut_off(_: &Stream) {}
+
 impl Drop for Listener {
     fn drop(&mut self) {
         self.inner = None;
