@@ -358,8 +358,8 @@ fn an_import_that_runs_out_of_time_adds_nothing() {
     s.h.finish();
 }
 
-/// Decision 0017: `cancelled`, soon, while it waits for the edit turn and while it prepares. That the
-/// answer comes within 5 s even from a disk that is slow is the channel's work (its `tests/cancel.rs`).
+/// Decision 0017: `cancelled`, soon, while it waits for the edit turn and while it prepares. The
+/// decision's 5 s for the whole answer are kept by the channel, which this test doesn't go through.
 #[test]
 fn a_cancelled_import_says_so_soon_and_adds_nothing() {
     let s = Setup::new();
