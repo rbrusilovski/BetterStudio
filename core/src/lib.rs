@@ -27,6 +27,7 @@ pub mod channel;
 pub mod daemon;
 pub mod deadline;
 pub mod dispatch;
+mod early;
 pub mod evidence;
 pub mod ops;
 pub mod paths;

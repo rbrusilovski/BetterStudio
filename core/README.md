@@ -46,6 +46,14 @@ A connection may open with a `control_hello` instead (`channel-control-hello.sch
 - from a `read_write` project session only while it is the only session open on the daemon (sessions of every project count). Otherwise it gets `permission_denied` saying how many other sessions are open, with `retriable: true`, and the daemon keeps running;
 - never from a `read_only` session.
 
+**Answers while it stops.** Requests in flight have 10 s. A change also has to save its running note before and its evidence after, which on a slow disk can take longer than that. So a change that still waits for the disk when the 10 s are up is answered with what is true then (`early.rs`):
+
+- Its work is done, but its evidence isn't saved: the finished result, as for any evidence that couldn't be saved (decision 0012 rule 7), with nothing `verified` and a warning.
+- It hadn't started: `failed`, `capability_unavailable`, reason `daemon_stopping`, `retriable`. It then never starts.
+- Its own work still goes on: nobody can say what became of it. The connection closes without an answer, and the front doors say that the outcome is unknown.
+
+The rest of the stop doesn't wait for that. Saving goes on for up to 11 s after the stop, answered or not. A client that is told something and doesn't read it is waited for at the very end, for 0.5 s at most; those come off the 1 s that work which still goes on then has.
+
 The "only session" check and the stop happen under the session table's lock, and once the daemon is stopping it refuses every new `hello` and `control_hello` (`not_connected`), so two sessions can't both find themselves alone. This guards against accidents, such as one agent stopping the daemon under another; it isn't a defence against attacks: any process of the same OS user can open a control connection or kill the daemon.
 
 ## Operations

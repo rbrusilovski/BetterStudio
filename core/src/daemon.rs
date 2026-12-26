@@ -35,12 +35,17 @@ pub fn run() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let code = runtime.block_on(serve());
-    // `serve` has already waited up to the drain timeout for in-flight requests. A handler
-    // still running now is stuck on a blocking thread that dropping the runtime would wait for
-    // without end, so give it at most a short grace and exit (decision 0006 rule 5).
-    runtime.shutdown_timeout(EXIT_GRACE);
+    let (code, talked_on) = runtime.block_on(serve());
+    end(runtime, talked_on);
     code
+}
+
+/// Waits for blocking work that is still running, for [`EXIT_GRACE`] at most, of which `talked_on`
+/// is over already. `serve` has given in-flight requests the drain timeout before that. A handler
+/// still running now is stuck on a blocking thread that dropping the runtime would wait for without
+/// end (decision 0006 rule 5), or saves evidence on a slow disk.
+fn end(runtime: tokio::runtime::Runtime, talked_on: Duration) {
+    runtime.shutdown_timeout(EXIT_GRACE.saturating_sub(talked_on));
 }
 
 /// How long the runtime waits, after the drain, for blocking work that is still running.
@@ -58,12 +63,13 @@ pub fn registry() -> Registry {
     registry
 }
 
-async fn serve() -> ExitCode {
+/// Its exit code, and what [`channel::serve`] returned.
+async fn serve() -> (ExitCode, Duration) {
     let address = match channel::daemon_address() {
         Ok(address) => address,
         Err(err) => {
             log(&format!("couldn't work out the address: {err}"));
-            return ExitCode::from(err.exit_code());
+            return (ExitCode::from(err.exit_code()), Duration::ZERO);
         }
     };
     let shown = show_address(&address);
@@ -71,7 +77,7 @@ async fn serve() -> ExitCode {
         Ok(listener) => listener,
         Err(err) => {
             log(&format!("couldn't listen on {shown}: {err}"));
-            return ExitCode::from(err.exit_code());
+            return (ExitCode::from(err.exit_code()), Duration::ZERO);
         }
     };
 
@@ -89,9 +95,9 @@ async fn serve() -> ExitCode {
     dispatcher.state().shutdown().on_request(|| log("stopping"));
 
     log(&format!("{DAEMON_VERSION} listening on {shown}"));
-    channel::serve(listener, dispatcher, ChannelOptions::default()).await;
+    let talked_on = channel::serve(listener, dispatcher, ChannelOptions::default()).await;
     log("stopped");
-    ExitCode::SUCCESS
+    (ExitCode::SUCCESS, talked_on)
 }
 
 /// Waits for Ctrl-C, or SIGTERM on Unix, and names it.
@@ -138,4 +144,34 @@ fn show_address(address: &Address) -> String {
         "the default address"
     };
     format!("{text} (from {source})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// How long [`end`] takes while something is stuck, when `talked_on` is over already.
+    fn end_takes(talked_on: Duration) -> Duration {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (_stuck, forever) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || forever.recv());
+        let started = Instant::now();
+        end(runtime, talked_on);
+        started.elapsed()
+    }
+
+    /// Evidence that a slow disk still saves has a whole second when the time of in-flight requests
+    /// is up, or what clients left of it: no less, or it is lost, and no more, or a stop takes
+    /// longer.
+    #[test]
+    fn what_goes_on_has_what_is_left_of_a_second() {
+        let second = Duration::from_secs(1);
+        assert!(end_takes(Duration::ZERO) >= second);
+        assert!(end_takes(second / 2) >= second / 2);
+        // A machine that stands still can make one of these late, but not three.
+        let soon = |talked_on, most| (0..3).any(|_| end_takes(talked_on) < most);
+        assert!(soon(second, second / 2));
+        assert!(soon(Duration::ZERO, second * 3 / 2));
+    }
 }

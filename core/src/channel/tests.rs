@@ -27,7 +27,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) struct TestServer {
     pub(crate) address: Address,
     pub(crate) dispatcher: Arc<Dispatcher>,
-    task: Option<JoinHandle<()>>,
+    task: Option<JoinHandle<Duration>>,
     _dir: Option<TempDir>,
 }
 
@@ -59,13 +59,13 @@ impl TestServer {
         self.task.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    /// Waits for the server to stop on its own, at most [`TIMEOUT`].
-    pub(crate) async fn stopped(&mut self) {
+    /// Waits for the server to stop on its own, at most [`TIMEOUT`]. What `serve` returned.
+    pub(crate) async fn stopped(&mut self) -> Duration {
         let task = self.task.take().expect("still running");
         tokio::time::timeout(TIMEOUT, task)
             .await
             .expect("the server stops")
-            .unwrap();
+            .unwrap()
     }
 
     fn sessions(&self) -> usize {
@@ -631,14 +631,83 @@ impl Handler for Block {
     }
 }
 
+/// `test.change`: as `test.block`, but it can change something and gives its caller time to stop the
+/// daemon while it works.
+struct SlowChange(Arc<Gate>);
+
+impl Handler for SlowChange {
+    type Input = Empty;
+    type Output = ();
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "test.change",
+            side_effects: betterstudio_protocol::SideEffects::ChangesProject,
+            ..Block(Arc::clone(&self.0)).info()
+        }
+    }
+
+    fn run(
+        &self,
+        _: &Context<'_>,
+        _: Empty,
+    ) -> Result<Outcome<()>, betterstudio_protocol::OperationError> {
+        self.0.enter();
+        Ok(Outcome::empty())
+    }
+}
+
+/// `test.save_slowly`: says what it did, then waits at its gate, as a change does whose evidence a
+/// slow disk still saves.
+struct SaveSlowly(Arc<Gate>);
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Did {
+    /// How many bytes the output of its early answer has.
+    #[serde(default)]
+    bytes: usize,
+}
+
+impl Handler for SaveSlowly {
+    type Input = Did;
+    type Output = ();
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "test.save_slowly",
+            ..Block(Arc::clone(&self.0)).info()
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        did: Did,
+    ) -> Result<Outcome<()>, betterstudio_protocol::OperationError> {
+        let mut done = crate::dispatch::unreadable_request(ErrorCode::Timeout, "what it did");
+        done.operation = ctx.request().operation.clone();
+        done.output = Some(json!("a".repeat(did.bytes)));
+        ctx.early.offer(done);
+        self.0.enter();
+        Ok(Outcome::empty())
+    }
+}
+
 async fn blocking_server(drain_timeout: Duration) -> (TestServer, Arc<Gate>, ReleaseOnDrop) {
-    let gate = Arc::new(Gate::default());
-    let mut registry = Registry::builtin();
-    registry.add(Block(Arc::clone(&gate)));
     let options = ChannelOptions {
         drain_timeout,
         ..ChannelOptions::default()
     };
+    blocking_server_with(options).await
+}
+
+async fn blocking_server_with(options: ChannelOptions) -> (TestServer, Arc<Gate>, ReleaseOnDrop) {
+    let gate = Arc::new(Gate::default());
+    let mut registry = Registry::builtin();
+    registry.add(Block(Arc::clone(&gate)));
+    registry.add(SaveSlowly(Arc::clone(&gate)));
+    registry.add(SlowChange(Arc::clone(&gate)));
     let server = TestServer::start_with(registry, options).await;
     let release = ReleaseOnDrop(Arc::clone(&gate));
     (server, gate, release)
@@ -670,6 +739,138 @@ async fn a_request_in_flight_at_shutdown_still_gets_its_answer() {
     assert_eq!(result.operation.name.as_str(), "test.block");
     server.stopped().await;
     assert_eq!(server.sessions(), 0);
+}
+
+/// A server whose requests have 1 s once it stops, and whose clients then have longer than any test
+/// waits to read what they are told: a test that ends has seen that nobody waited for that.
+fn patient() -> ChannelOptions {
+    ChannelOptions {
+        drain_timeout: Duration::from_secs(1),
+        last_words: TIMEOUT * 3,
+        ..ChannelOptions::default()
+    }
+}
+
+/// A request that did its work, but isn't through with the disk when the time is up, is answered with
+/// what it did (decision 0006 rule 5), and not before: until then its evidence may still be saved.
+/// A client that keeps its connection open, as the MCP server does, makes the stop no longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_still_saves_when_time_is_up_is_answered() {
+    let stopped_after_the_answer = || async {
+        let options = patient();
+        let (mut server, gate, _release) = blocking_server_with(options).await;
+        let project = project_dir(AccessLevel::ReadWrite);
+        let mut saving = connect(&server, &hello(&project, AccessLevel::ReadOnly))
+            .await
+            .unwrap();
+        let request = saving.request("test.save_slowly", 1, json!({}));
+        let in_flight = tokio::spawn(async move { (saving.call(&request).await, saving) });
+        gate.wait_entered().await;
+
+        let asked = std::time::Instant::now();
+        server.dispatcher.state().shutdown().request();
+        let (result, _still_open) = tokio::time::timeout(TIMEOUT, in_flight)
+            .await
+            .expect("the request is answered")
+            .unwrap();
+        let result = result.unwrap();
+        let took = asked.elapsed();
+        assert!(took >= options.drain_timeout, "given up on after {took:?}");
+        assert_eq!(result.errors[0].message, "what it did", "{result:?}");
+        let talked_on = server.stopped().await;
+        assert_eq!(server.sessions(), 0);
+        talked_on
+    };
+    // A machine that stands still can make it slow once, but not three times.
+    for _ in 0..3 {
+        if stopped_after_the_answer().await < Duration::from_millis(300) {
+            return;
+        }
+    }
+    panic!("the daemon waits for a client that has its answer to close its connection");
+}
+
+/// The answer that comes when the time is up reaches a client that reads it late, and that sent more
+/// which nobody read, although the daemon closes the connection as soon as it can.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_reads_late_still_gets_what_it_is_told_when_time_is_up() {
+    let (server, gate, _release) = blocking_server_with(patient()).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut late = connect(&server, &hello(&project, AccessLevel::ReadOnly))
+        .await
+        .unwrap();
+    let request = late.request("test.save_slowly", 1, json!({}));
+    let request = serde_json::to_vec(&request).unwrap();
+    late.connection().send_frame(&request).await.unwrap();
+    gate.wait_entered().await;
+    late.connection().send_frame(&request).await.unwrap();
+
+    server.dispatcher.state().shutdown().request();
+    // On Unix the daemon is through by then. On Windows it waits until the client has read.
+    tokio::time::sleep(patient().drain_timeout + Duration::from_millis(500)).await;
+    let answer = late.connection().read_frame().await.expect("the answer");
+    let answer: OperationResult = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer.errors[0].message, "what it did", "{answer:?}");
+}
+
+/// A client that doesn't read what it is told holds up neither the end of Studio's server nor that of
+/// the socket file, and `serve` says how long it was waited for: that comes off the time that work
+/// which still goes on then has, so the stop takes no longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_doesnt_read_holds_up_only_the_very_end() {
+    let (mut server, gate, _release) = blocking_server_with(patient()).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut deaf = connect(&server, &hello(&project, AccessLevel::ReadOnly))
+        .await
+        .unwrap();
+    // More than a connection holds.
+    let request = deaf.request("test.save_slowly", 1, json!({ "bytes": 8 * 1024 * 1024 }));
+    let bytes = serde_json::to_vec(&request).unwrap();
+    deaf.connection().send_frame(&bytes).await.unwrap();
+    gate.wait_entered().await;
+
+    server.dispatcher.state().shutdown().request();
+    tokio::time::sleep(patient().drain_timeout).await;
+    #[cfg(unix)]
+    if let Address::Socket(path) = &server.address {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        // The last thing that a stop does for others, after it ended Studio's server.
+        while std::path::Path::new(path).exists() {
+            assert!(std::time::Instant::now() < deadline, "the socket file");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    let waited = Duration::from_millis(300);
+    tokio::time::sleep(waited).await;
+    assert!(!server.has_stopped(), "the client can still read");
+    drop(deaf);
+    let talked_on = server.stopped().await;
+    assert!(talked_on >= waited / 2, "{talked_on:?}");
+}
+
+/// While an operation works, nobody can say what became of it: never that it hadn't started. So its
+/// client gets no answer, also if it could have been told that a moment before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_still_works_when_time_is_up_is_never_called_unstarted() {
+    let (mut server, gate, _release) = blocking_server(Duration::from_millis(300)).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut stuck = connect(&server, &hello(&project, AccessLevel::ReadWrite))
+        .await
+        .unwrap();
+    let request = stuck.request("test.change", 1, json!({}));
+    let in_flight = tokio::spawn(async move { stuck.call(&request).await });
+    gate.wait_entered().await;
+
+    server.dispatcher.state().shutdown().request();
+    server.stopped().await;
+    let answer = tokio::time::timeout(TIMEOUT, in_flight)
+        .await
+        .expect("the client sees the connection close")
+        .unwrap();
+    assert!(
+        matches!(answer, Err(ClientError::Closed | ClientError::Io(_))),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
