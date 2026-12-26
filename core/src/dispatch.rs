@@ -157,7 +157,7 @@ impl Dispatcher {
         gate: &ChangeGate,
     ) -> OperationResult {
         eprintln!(
-            "betterstudio-daemon: stopping before the disk had saved all that {} needed saved",
+            "betterstudio-daemon: {} was answered before all it saves was saved: the time was up",
             result.operation.name
         );
         self.fitted(self.with_slow_servers(result), gate)
@@ -2623,15 +2623,17 @@ mod tests {
         (taken(&early), own)
     }
 
+    /// What is on offer, waiting for it if nothing is yet.
     fn taken(early: &EarlyAnswer) -> OperationResult {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let taken = async { tokio::time::timeout(Duration::from_secs(20), early.take()).await };
-        let result = runtime.block_on(taken).expect("an answer was on offer");
-        assert_eq!(result.validate(), Ok(()), "{result:#?}");
-        result
+        let started = Instant::now();
+        loop {
+            if let Some(result) = early.take() {
+                assert_eq!(result.validate(), Ok(()), "{result:#?}");
+                return result;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "no offer came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Decision 0006 rule 5: a stopping daemon tells what a change did even if its evidence can't

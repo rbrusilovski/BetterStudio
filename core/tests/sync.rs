@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use betterstudio_core::channel::DRAIN_TIMEOUT;
 use betterstudio_protocol::{
     AccessLevel, Acknowledgement, ChangeKind, ChangeState, ConflictReason, ConflictReport,
     ErrorCode, IdempotencyKey, NextOperation, OperationResult, Revision, Status,
@@ -515,7 +516,7 @@ async fn stopped_while_writing(
     // Then the answer says so, and comes no sooner than it must. The tests look at the rest.
     if result.changes.iter().any(|c| c.state.is_applied()) && result.evidence_ids.is_empty() {
         let took = answered.saturating_duration_since(asked);
-        assert!(took > Duration::from_secs(9), "{took:?}: {result:#?}");
+        assert!(took >= DRAIN_TIMEOUT, "{took:?}: {result:#?}");
         let unsaved = result.warnings.pop().expect("a warning");
         let said = "The evidence for this change couldn't be saved (not in the time";
         assert!(unsaved.message.starts_with(said), "{unsaved:?}");

@@ -10,18 +10,11 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use betterstudio_protocol::OperationResult;
-use tokio::sync::Notify;
 
 /// What can be said of one request right now, if its own answer doesn't come in time. Its clones
 /// are the same one: the run offers, and the channel takes.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EarlyAnswer(Arc<Inner>);
-
-#[derive(Debug, Default)]
-struct Inner {
-    state: Mutex<State>,
-    offered: Notify,
-}
+pub(crate) struct EarlyAnswer(Arc<Mutex<State>>);
 
 #[derive(Debug, Default)]
 struct State {
@@ -33,7 +26,6 @@ impl EarlyAnswer {
     /// Puts `result` on offer, in place of what was.
     pub(crate) fn offer(&self, result: OperationResult) {
         self.state().offer = Some(result);
-        self.0.offered.notify_one();
     }
 
     /// Takes the offer back, because the operation starts now. `false` if it was given already:
@@ -44,21 +36,15 @@ impl EarlyAnswer {
         !state.taken
     }
 
-    /// Waits until there is an offer, and gives it.
-    pub(crate) async fn take(&self) -> OperationResult {
-        loop {
-            {
-                let mut state = self.state();
-                if let Some(result) = state.offer.take() {
-                    state.taken = true;
-                    return result;
-                }
-            }
-            self.0.offered.notified().await;
-        }
+    /// What is on offer now, to be given to the client.
+    pub(crate) fn take(&self) -> Option<OperationResult> {
+        let mut state = self.state();
+        let offer = state.offer.take();
+        state.taken |= offer.is_some();
+        offer
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

@@ -35,11 +35,12 @@ pub fn run() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let code = runtime.block_on(serve());
+    let (code, talked_on) = runtime.block_on(serve());
     // `serve` has already waited up to the drain timeout for in-flight requests. A handler
     // still running now is stuck on a blocking thread that dropping the runtime would wait for
     // without end, so give it at most a short grace and exit (decision 0006 rule 5).
-    runtime.shutdown_timeout(EXIT_GRACE);
+    // What `serve` took to say its last words is part of that grace, and work went on meanwhile.
+    runtime.shutdown_timeout(EXIT_GRACE.saturating_sub(talked_on));
     code
 }
 
@@ -58,12 +59,13 @@ pub fn registry() -> Registry {
     registry
 }
 
-async fn serve() -> ExitCode {
+/// Its exit code, and what [`channel::serve`] returned.
+async fn serve() -> (ExitCode, Duration) {
     let address = match channel::daemon_address() {
         Ok(address) => address,
         Err(err) => {
             log(&format!("couldn't work out the address: {err}"));
-            return ExitCode::from(err.exit_code());
+            return (ExitCode::from(err.exit_code()), Duration::ZERO);
         }
     };
     let shown = show_address(&address);
@@ -71,7 +73,7 @@ async fn serve() -> ExitCode {
         Ok(listener) => listener,
         Err(err) => {
             log(&format!("couldn't listen on {shown}: {err}"));
-            return ExitCode::from(err.exit_code());
+            return (ExitCode::from(err.exit_code()), Duration::ZERO);
         }
     };
 
@@ -89,9 +91,9 @@ async fn serve() -> ExitCode {
     dispatcher.state().shutdown().on_request(|| log("stopping"));
 
     log(&format!("{DAEMON_VERSION} listening on {shown}"));
-    channel::serve(listener, dispatcher, ChannelOptions::default()).await;
+    let talked_on = channel::serve(listener, dispatcher, ChannelOptions::default()).await;
     log("stopped");
-    ExitCode::SUCCESS
+    (ExitCode::SUCCESS, talked_on)
 }
 
 /// Waits for Ctrl-C, or SIGTERM on Unix, and names it.

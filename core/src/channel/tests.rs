@@ -27,7 +27,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) struct TestServer {
     pub(crate) address: Address,
     pub(crate) dispatcher: Arc<Dispatcher>,
-    task: Option<JoinHandle<()>>,
+    task: Option<JoinHandle<Duration>>,
     _dir: Option<TempDir>,
 }
 
@@ -59,13 +59,13 @@ impl TestServer {
         self.task.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    /// Waits for the server to stop on its own, at most [`TIMEOUT`].
-    pub(crate) async fn stopped(&mut self) {
+    /// Waits for the server to stop on its own, at most [`TIMEOUT`]. What `serve` returned.
+    pub(crate) async fn stopped(&mut self) -> Duration {
         let task = self.task.take().expect("still running");
         tokio::time::timeout(TIMEOUT, task)
             .await
             .expect("the server stops")
-            .unwrap();
+            .unwrap()
     }
 
     fn sessions(&self) -> usize {
@@ -631,6 +631,32 @@ impl Handler for Block {
     }
 }
 
+/// `test.change`: as `test.block`, but it can change something and gives its caller time to stop the
+/// daemon while it works.
+struct SlowChange(Arc<Gate>);
+
+impl Handler for SlowChange {
+    type Input = Empty;
+    type Output = ();
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "test.change",
+            side_effects: betterstudio_protocol::SideEffects::ChangesProject,
+            ..Block(Arc::clone(&self.0)).info()
+        }
+    }
+
+    fn run(
+        &self,
+        _: &Context<'_>,
+        _: Empty,
+    ) -> Result<Outcome<()>, betterstudio_protocol::OperationError> {
+        self.0.enter();
+        Ok(Outcome::empty())
+    }
+}
+
 /// `test.save_slowly`: says what it did, then waits at its gate, as a change does whose evidence a
 /// slow disk still saves.
 struct SaveSlowly(Arc<Gate>);
@@ -664,6 +690,7 @@ async fn blocking_server(drain_timeout: Duration) -> (TestServer, Arc<Gate>, Rel
     let mut registry = Registry::builtin();
     registry.add(Block(Arc::clone(&gate)));
     registry.add(SaveSlowly(Arc::clone(&gate)));
+    registry.add(SlowChange(Arc::clone(&gate)));
     let options = ChannelOptions {
         drain_timeout,
         ..ChannelOptions::default()
@@ -701,32 +728,60 @@ async fn a_request_in_flight_at_shutdown_still_gets_its_answer() {
     assert_eq!(server.sessions(), 0);
 }
 
-/// A request that did its work, but isn't through with the disk when the time is nearly up, is
-/// answered with what it did (decision 0006 rule 5), and not before.
+/// A request that did its work, but isn't through with the disk when the time is up, is answered with
+/// what it did (decision 0006 rule 5), and not before: until then its evidence may still be saved.
+/// What goes on after that isn't left less time because a client was told: `serve` says how long
+/// that took.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_still_saves_when_time_is_up_is_answered() {
-    let drain = Duration::from_secs(5);
+    let drain = Duration::from_secs(1);
     let (mut server, gate, _release) = blocking_server(drain).await;
     let project = project_dir(AccessLevel::ReadWrite);
     let mut saving = connect(&server, &hello(&project, AccessLevel::ReadOnly))
         .await
         .unwrap();
     let request = saving.request("test.save_slowly", 1, json!({}));
-    let in_flight = tokio::spawn(async move { saving.call(&request).await });
+    let in_flight = tokio::spawn(async move { (saving.call(&request).await, saving) });
     gate.wait_entered().await;
 
     let asked = std::time::Instant::now();
     server.dispatcher.state().shutdown().request();
-    let result = tokio::time::timeout(TIMEOUT, in_flight)
+    let (result, _still_open) = tokio::time::timeout(TIMEOUT, in_flight)
         .await
         .expect("the request is answered")
-        .unwrap()
         .unwrap();
+    let result = result.unwrap();
     let took = asked.elapsed();
-    assert!(took >= drain * 9 / 10, "given up on after {took:?}");
+    assert!(took >= drain, "given up on after {took:?}");
     assert_eq!(result.errors[0].message, "what it did", "{result:?}");
-    server.stopped().await;
+    // The client doesn't close its end, so the daemon gives it all the time there is.
+    assert!(server.stopped().await >= super::LAST_WORDS);
     assert_eq!(server.sessions(), 0);
+}
+
+/// While an operation works, nobody can say what became of it: never that it hadn't started. So its
+/// client gets no answer, also if it could have been told that a moment before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_still_works_when_time_is_up_is_never_called_unstarted() {
+    let (mut server, gate, _release) = blocking_server(Duration::from_millis(300)).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut stuck = connect(&server, &hello(&project, AccessLevel::ReadWrite))
+        .await
+        .unwrap();
+    let request = stuck.request("test.change", 1, json!({}));
+    let in_flight = tokio::spawn(async move { stuck.call(&request).await });
+    gate.wait_entered().await;
+
+    server.dispatcher.state().shutdown().request();
+    server.stopped().await;
+    let answer = tokio::time::timeout(TIMEOUT, in_flight)
+        .await
+        .expect("the client sees the connection close")
+        .unwrap();
+    assert!(
+        matches!(answer, Err(ClientError::Closed | ClientError::Io(_))),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
