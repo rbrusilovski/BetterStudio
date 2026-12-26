@@ -157,7 +157,7 @@ impl Dispatcher {
         gate: &ChangeGate,
     ) -> OperationResult {
         eprintln!(
-            "betterstudio-daemon: {} was answered before all it saves was saved: the time was up",
+            "betterstudio-daemon: {} was answered while it still waited for the disk: the time was up",
             result.operation.name
         );
         self.fitted(self.with_slow_servers(result), gate)

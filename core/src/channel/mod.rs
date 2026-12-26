@@ -29,7 +29,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
@@ -50,7 +50,7 @@ use crate::early::EarlyAnswer;
 use crate::project::Project;
 use crate::session::{ClientInfo, ControlConnection, Session, SessionTable, stopping_error};
 use crate::state::DAEMON_VERSION;
-use crate::tools::{CANCEL_REQUESTED, DAEMON_STOPPING, STOP_SECONDS};
+use crate::tools::{CANCEL_REQUESTED, ChangeGate, DAEMON_STOPPING, STOP_SECONDS};
 
 #[cfg(unix)]
 pub mod unix;
@@ -59,8 +59,12 @@ pub mod windows;
 
 #[cfg(unix)]
 pub use unix::Listener;
+#[cfg(unix)]
+use unix::{Stream, cut_off, delivered};
 #[cfg(windows)]
 pub use windows::Listener;
+#[cfg(windows)]
+use windows::{Stream, cut_off, delivered};
 
 /// How long the daemon waits for in-flight requests when it stops (decision 0006 rule 5).
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -70,9 +74,9 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// before it sees the connection close.
 const LINGER: Duration = Duration::from_secs(1);
 
-/// How long the daemon takes at most, once the time of in-flight requests is up, to tell their
-/// clients what can be told then ([`crate::early`]).
-const LAST_WORDS: Duration = Duration::from_millis(500);
+/// How long a client may take, once the time of in-flight requests is up, to take in what can be told
+/// of its own then ([`crate::early`]). One that reads takes it at once.
+pub const LAST_WORDS: Duration = Duration::from_millis(500);
 
 /// How many bytes one read takes from a connection.
 const READ_CHUNK: usize = 64 * 1024;
@@ -87,6 +91,8 @@ pub struct ChannelOptions {
     pub max_frame_bytes: usize,
     /// How long in-flight requests may run once the daemon is stopping: [`DRAIN_TIMEOUT`].
     pub drain_timeout: Duration,
+    /// How long a client may take to read what it is told after that: [`LAST_WORDS`].
+    pub last_words: Duration,
     /// How long a new connection may take to send its hello: [`HELLO_TIMEOUT`].
     pub hello_timeout: Duration,
 }
@@ -96,6 +102,7 @@ impl Default for ChannelOptions {
         Self {
             max_frame_bytes: MAX_FRAME_BYTES,
             drain_timeout: DRAIN_TIMEOUT,
+            last_words: LAST_WORDS,
             hello_timeout: HELLO_TIMEOUT,
         }
     }
@@ -196,9 +203,12 @@ pub async fn bind(address: &Address) -> Result<Listener, BindError> {
 
 /// Runs the daemon on `listener` until the dispatcher's shutdown flag is set, then stops as
 /// decision 0006 rule 5 says: stop accepting, let in-flight requests finish for up to
-/// `options.drain_timeout`, end every session, remove the socket file. Returns how long after that
-/// time it still talked to clients, at most [`LAST_WORDS`]: what then waits for work that goes on
-/// waits that much less, so that a stop takes no longer for it.
+/// `options.drain_timeout`, end every session, remove the socket file.
+///
+/// Clients that are told something once that time is up ([`time_is_up`]) hold none of this up. Only
+/// at the end is one that hasn't read it yet waited for, for `options.last_words` at most. Returns
+/// how long that took, so that whoever then waits for work that still goes on can wait that much
+/// less: work that goes on for that long anyway makes a stop as long as without such a client.
 pub async fn serve(
     mut listener: Listener,
     dispatcher: Arc<Dispatcher>,
@@ -243,18 +253,8 @@ pub async fn serve(
         while connections.join_next().await.is_some() {}
     })
     .await;
-    let mut talked_on = Duration::ZERO;
-    if drained.is_err() {
-        // Now the connections say what they can ([`time_is_up`]).
-        let time_was_up = Instant::now();
-        let _ = tokio::time::timeout(LAST_WORDS, async {
-            while connections.join_next().await.is_some() {}
-        })
-        .await;
-        talked_on = time_was_up.elapsed();
-        connections.shutdown().await;
-    }
-    // Every connection closed its own session; this catches any left by a bug.
+    // Every connection closes its own session; this doesn't wait for one that is about to, and catches
+    // any left by a bug.
     close_all(dispatcher.state().sessions());
     // Studio's MCP server, if one was started: stdin closed, killed if it doesn't exit, and the
     // exit confirmed before the socket goes (decision 0003 rule 4, 0007 rule 1). A studio call
@@ -285,7 +285,17 @@ pub async fn serve(
         }
     }
     drop(listener);
-    talked_on
+    if drained.is_ok() {
+        return Duration::ZERO;
+    }
+    // Every connection ends by itself when the time is up, unless it has something left to say.
+    let all_else_done = Instant::now();
+    let _ = tokio::time::timeout(options.last_words, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+    connections.shutdown().await;
+    all_else_done.elapsed()
 }
 
 /// When the daemon was told to stop, once it was.
@@ -297,18 +307,27 @@ async fn stopped(stop: &mut StopSignal) {
     let _ = stop.wait_for(Option::is_some).await;
 }
 
-/// What `early` offers when the time of a stopping daemon's requests, `drain`, is up. `None` if the
-/// operation itself still works then: only it can say what it did.
-async fn time_is_up(
-    mut stop: StopSignal,
-    drain: Duration,
-    early: &EarlyAnswer,
-) -> Option<OperationResult> {
+/// Returns when the time that a stopping daemon's requests have, `drain`, is up.
+async fn time_is_up(mut stop: StopSignal, drain: Duration) {
     let since = stop.wait_for(Option::is_some).await.map(|since| *since);
     if let Ok(Some(since)) = since {
         tokio::time::sleep_until(since + drain).await;
     }
-    early.take()
+}
+
+/// A connection's request that runs right now, if one does: what can be said of it early, and its
+/// gate.
+#[derive(Default)]
+struct Running(Mutex<Option<(EarlyAnswer, ChangeGate)>>);
+
+impl Running {
+    fn set(&self, request: Option<(EarlyAnswer, ChangeGate)>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = request;
+    }
+
+    fn take(&self) -> Option<(EarlyAnswer, ChangeGate)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 fn close_all(sessions: &SessionTable) {
@@ -548,20 +567,60 @@ async fn linger<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) {
     .await;
 }
 
-/// One connection: the handshake, then requests until it closes or the daemon stops.
-async fn connection<S>(
-    mut stream: S,
+/// One connection, until it closes or the daemon stops. Once the time of a stopping daemon's requests
+/// is up it ends wherever it is: its client then hears what can be said of its running request
+/// ([`crate::early`]), or nothing if the operation itself still works, since only it can say what it
+/// did.
+async fn connection(
+    mut stream: Stream,
     dispatcher: Arc<Dispatcher>,
+    stop: StopSignal,
+    options: ChannelOptions,
+) {
+    let running = Running::default();
+    let over = time_is_up(stop.clone(), options.drain_timeout);
+    tokio::select! {
+        biased;
+        () = converse(&mut stream, &dispatcher, stop, options, &running) => return,
+        () = over => {}
+    }
+    let Some((early, gate)) = running.take() else {
+        return;
+    };
+    let Some(result) = early.take() else {
+        eprintln!(
+            "betterstudio-daemon: requests still running after {} s were stopped",
+            options.drain_timeout.as_secs()
+        );
+        return;
+    };
+    let result = dispatcher.given_early(result, &gate);
+    // The daemon may exit next, so this doesn't leave the answer to the background, nor does it wait
+    // for the client to close: that would hold the stop up for as long as the client stays.
+    let told = tokio::time::timeout(options.last_words, async {
+        if write_frame(&mut stream, &result).await {
+            delivered(&stream).await;
+        }
+    })
+    .await;
+    if told.is_err() {
+        cut_off(&stream);
+    }
+}
+
+/// A connection's handshake, then its requests until it closes or the daemon stops.
+async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    dispatcher: &Arc<Dispatcher>,
     mut stop: StopSignal,
     options: ChannelOptions,
-) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+    running: &Running,
+) {
     let mut reader = FrameReader::new(options.max_frame_bytes);
     let first = tokio::select! {
         biased;
         _ = stopped(&mut stop) => return,
-        frame = tokio::time::timeout(options.hello_timeout, reader.next(&mut stream)) => frame,
+        frame = tokio::time::timeout(options.hello_timeout, reader.next(stream)) => frame,
     };
     let Ok(first) = first else {
         let refusal = refused(error(
@@ -588,7 +647,7 @@ async fn connection<S>(
     };
 
     let opened = {
-        let dispatcher = Arc::clone(&dispatcher);
+        let dispatcher = Arc::clone(dispatcher);
         tokio::task::spawn_blocking(move || handshake(&dispatcher, &frame)).await
     };
     let opened = match opened {
@@ -621,7 +680,7 @@ async fn connection<S>(
             });
             let guard = SessionGuard {
                 session,
-                dispatcher: Arc::clone(&dispatcher),
+                dispatcher: Arc::clone(dispatcher),
             };
             (Peer::Session(guard), welcome)
         }
@@ -636,31 +695,23 @@ async fn connection<S>(
             (Peer::Control(control), welcome)
         }
     };
-    if !write_frame(&mut stream, &welcome).await {
+    if !write_frame(stream, &welcome).await {
         return;
     }
 
     let mut inbox = Inbox::new(reader, options.max_frame_bytes);
-    let mut answered_early = false;
     loop {
         // A request that was running when the daemon began to stop has had its answer; stop
         // before reading another.
-        let stopping = *stop.borrow();
-        if let Some(since) = stopping {
+        if stop.borrow().is_some() {
             drop(peer);
-            if answered_early {
-                linger(stream).await;
-            } else {
-                // The client's time to read isn't a reason to stop any later.
-                let _ =
-                    tokio::time::timeout_at(since + options.drain_timeout, linger(stream)).await;
-            }
+            linger(stream).await;
             return;
         }
         let next = tokio::select! {
             biased;
             _ = stopped(&mut stop) => None,
-            frame = inbox.next(&mut stream) => Some(frame),
+            frame = inbox.next(stream) => Some(frame),
         };
         let Some(next) = next else {
             drop(peer);
@@ -676,13 +727,13 @@ async fn connection<S>(
                     && let Peer::Session(guard) = &peer
                 {
                     // Run the request to its end without waiting, and close the connection now.
-                    let dispatcher = Arc::clone(&dispatcher);
+                    let dispatcher = Arc::clone(dispatcher);
                     let session = Arc::clone(&guard.session);
                     tokio::task::spawn_blocking(move || dispatcher.handle(&session, &frame));
                     return;
                 }
                 let ran = {
-                    let dispatcher = Arc::clone(&dispatcher);
+                    let dispatcher = Arc::clone(dispatcher);
                     match &peer {
                         Peer::Session(guard) => {
                             let session = Arc::clone(&guard.session);
@@ -690,45 +741,29 @@ async fn connection<S>(
                             let asked = halt.clone();
                             let gate = tool.as_ref().map(|t| t.gate.clone()).unwrap_or_default();
                             let early = EarlyAnswer::default();
-                            let late = time_is_up(stop.clone(), options.drain_timeout, &early);
+                            running.set(Some((early.clone(), gate.clone())));
                             let runner = Arc::clone(&dispatcher);
-                            let (gated, offers) = (gate.clone(), early.clone());
                             let run = tokio::task::spawn_blocking(move || {
-                                runner.handle_tool(&session, &frame, &asked, &gated, &offers)
+                                runner.handle_tool(&session, &frame, &asked, &gate, &early)
                             });
-                            let own = async {
-                                match tool {
-                                    Some(call) => {
-                                        run_tool(
-                                            &mut stream,
-                                            &mut inbox,
-                                            &mut stop,
-                                            &dispatcher,
-                                            call,
-                                            &halt,
-                                            run,
-                                        )
-                                        .await
-                                    }
-                                    None => run.await,
+                            let ran = match tool {
+                                Some(call) => {
+                                    run_tool(
+                                        stream,
+                                        &mut inbox,
+                                        &mut stop,
+                                        &dispatcher,
+                                        call,
+                                        &halt,
+                                        run,
+                                    )
+                                    .await
                                 }
+                                None => run.await,
                             };
-                            tokio::select! {
-                                biased;
-                                ran = own => ran,
-                                early = late => {
-                                    let Some(early) = early else {
-                                        eprintln!(
-                                            "betterstudio-daemon: requests still running after {} \
-                                             s were stopped",
-                                            options.drain_timeout.as_secs()
-                                        );
-                                        return;
-                                    };
-                                    answered_early = true;
-                                    Ok(dispatcher.given_early(early, &gate))
-                                }
-                            }
+                            // It has its own answer now, and the client may already hear it.
+                            running.set(None);
+                            ran
                         }
                         Peer::Control(control) => {
                             let control = Arc::clone(control);
@@ -752,7 +787,7 @@ async fn connection<S>(
                     // never written.
                     return;
                 }
-                if !write_frame(&mut stream, &result).await {
+                if !write_frame(stream, &result).await {
                     return;
                 }
             }

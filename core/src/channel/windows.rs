@@ -17,6 +17,7 @@
 use std::ffi::{OsStr, c_void};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsHandle;
 use std::ptr;
 use std::time::Duration;
 
@@ -187,6 +188,26 @@ impl Listener {
     pub fn name(&self) -> &str {
         &self.name
     }
+}
+
+/// A client's connection.
+pub(super) type Stream = NamedPipeServer;
+
+/// Returns once closing `stream`, or exiting, can't lose what was written to it: once the client has
+/// read it all, or has gone. A pipe's last write finishes in the background, and ends with the
+/// process.
+pub(super) async fn delivered(stream: &Stream) {
+    // A second handle to the same pipe, because the wait blocks its thread. [`cut_off`] ends it.
+    if let Ok(pipe) = stream.as_handle().try_clone_to_owned() {
+        let flushed = move || std::fs::File::from(pipe).sync_all();
+        let _ = tokio::task::spawn_blocking(flushed).await;
+    }
+}
+
+/// Gives up on a client that doesn't read, and on what it hasn't read, which ends [`delivered`]'s
+/// wait. Otherwise the daemon would wait for that thread when it exits.
+pub(super) fn cut_off(stream: &Stream) {
+    let _ = stream.disconnect();
 }
 
 /// How long the daemon keeps trying to open a pipe whose every instance is busy before it takes

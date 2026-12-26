@@ -216,9 +216,38 @@ pub(crate) fn attach(
         .filter(|_| !batch.records.is_empty());
     ctx.early
         .offer(unsaved(checked.clone(), &made, &NOT_SAVED_YET));
+    #[cfg(feature = "test-support")]
+    test_slow_disk::wait(ctx.daemon().shutdown());
     match store.record(&batch) {
         Ok(()) => checked,
         Err(err) => unsaved(checked, &made, &err),
+    }
+}
+
+/// Test-only (the `test-support` feature; never in a shipped daemon): a disk that is too slow for a
+/// stopping daemon. With `BETTERSTUDIO_TEST_SAVES_AFTER_STOP_MS` set, a change's evidence is only
+/// saved that long after the daemon was asked to stop.
+#[cfg(feature = "test-support")]
+mod test_slow_disk {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    use crate::state::ShutdownFlag;
+
+    pub(super) fn wait(shutdown: &ShutdownFlag) {
+        let set = std::env::var("BETTERSTUDIO_TEST_SAVES_AFTER_STOP_MS").ok();
+        let Some(after) = set.and_then(|ms| ms.parse().ok()) else {
+            return;
+        };
+        let (asked, stop) = mpsc::channel();
+        shutdown.on_request(move || {
+            let _ = asked.send(Instant::now());
+        });
+        if let Ok(asked) = stop.recv() {
+            let until = asked + Duration::from_millis(after);
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            eprintln!("betterstudio-daemon: test slow disk: saves now");
+        }
     }
 }
 

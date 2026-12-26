@@ -52,7 +52,7 @@ A connection may open with a `control_hello` instead (`channel-control-hello.sch
 - It hadn't started: `failed`, `capability_unavailable`, reason `daemon_stopping`, `retriable`. It then never starts.
 - Its own work still goes on: nobody can say what became of it. The connection closes without an answer, and the front doors say that the outcome is unknown.
 
-Telling them takes 0.5 s at most, which comes off the 1 s the daemon then gives work that still goes on. So saving goes on for up to 11 s after the stop, answered or not.
+The rest of the stop doesn't wait for that. Saving goes on for up to 11 s after the stop, answered or not. A client that is told something and doesn't read it is waited for at the very end, for 0.5 s at most; those come off the 1 s that work which still goes on then has.
 
 The "only session" check and the stop happen under the session table's lock, and once the daemon is stopping it refuses every new `hello` and `control_hello` (`not_connected`), so two sessions can't both find themselves alone. This guards against accidents, such as one agent stopping the daemon under another; it isn't a defence against attacks: any process of the same OS user can open a control connection or kill the daemon.
 
