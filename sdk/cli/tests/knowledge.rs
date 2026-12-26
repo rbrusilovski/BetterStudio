@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use betterstudio_knowledge::fetch::allow_engine_data;
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::testing::{PAGE, World};
 use serde_json::{Value, json};
@@ -224,7 +225,7 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
     world.put(
         "docs",
         "content/en-us/whirring.md",
-        "# Whirring\n\nIt stopped.\n",
+        &PAGE.replace("Widgets", "Gadgets"),
     );
     world.move_to('3', "2026-02-03T00:00:00Z");
     world.only_fetch(&setup.place()).unwrap();
@@ -253,7 +254,7 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
         "Example/docs: from 111111111111 (2026-01-02) to 333333333333 (2026-02-03)",
         "Names: 2 added, 0 gone, 0 newly deprecated, 0 otherwise changed",
         "Pages: 0 added, 0 gone, 1 changed",
-        "nothing has checked that",
+        "Not worse by the rule, which can't see everything",
         "  | docs:content/en-us/whirring.md",
         "  | Odd.An update is in use now",
         "betterstudio knowledge use",
@@ -283,6 +284,140 @@ fn an_update_that_waits_is_shown_compared_and_thrown_away() {
     let notes = thrown["notes"].as_array().unwrap();
     assert_eq!(notes.len(), 1, "nothing of it is left on disk: {notes:?}");
     assert_eq!(setup.json(&["status"]).1, before);
+}
+
+/// Roadmap 2G, check 3. That `use` refuses it is in `knowledge/tests/worse.rs`: here, where these
+/// made-up sources come from would stop it before.
+#[test]
+fn an_update_that_makes_answers_worse_is_never_offered() {
+    let setup = Setup::new();
+    let mut world = World::new();
+    let question = "How do I use a proximity prompt?";
+    let page = |of: &str| format!("# {of}\n\n{of}\n");
+    let path = "content/en-us/ui/proximity-prompts.md";
+    world.put("docs", path, &page(question));
+    world.publish();
+    world.fetch(&setup.place()).unwrap();
+    world.remove("docs", path);
+    world.move_to('3', "2026-02-03T00:00:00Z");
+    world.only_fetch(&setup.place()).unwrap();
+
+    let (exit, shown) = setup.json(&["changes"]);
+    assert_eq!(exit, 0, "{shown}");
+    let answers = &shown["changes"]["answers"];
+    assert_eq!(answers["worse"], true);
+    assert_eq!(
+        answers["reasons"],
+        json!([
+            "1 of 3 pages are gone or lost more than half of their text, and at most 2% may be"
+        ])
+    );
+    let right_page = json!({"before": 1, "after": 0, "of": 94});
+    assert_eq!(answers["right_page"], right_page);
+    assert_eq!(answers["questions_lost"], json!([question]));
+    assert_eq!(answers["pages_lost"], json!({"count": 1}));
+    let (_, all) = setup.json(&["changes", "--all"]);
+    let lost = json!({"count": 1, "all": [format!("docs:{path}")]});
+    assert_eq!(all["changes"]["answers"]["pages_lost"], lost);
+
+    let output = setup.command(&["changes"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    for said in [
+        "It makes answers WORSE by the rule, so it can't be used:",
+        "    - 1 of 3 pages are gone",
+        "Practice questions with the right page: 0 of 94, before 1",
+        &format!("      Lost: {question}"),
+        "0 of 10 names, 1 of 3 pages",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    assert!(!text.contains("knowledge use  "), "{text}");
+}
+
+/// The names that the comparison looks up: the report has all that got worse, and a person sees ten.
+#[test]
+fn exact_names_that_get_worse_are_counted_and_listed() {
+    const NAMES: [&str; 12] = [
+        "Part.Position",
+        "Part.Anchored",
+        "Part.Name",
+        "Part.Destroy",
+        "Humanoid.ClassName",
+        "Humanoid.WalkSpeed",
+        "Humanoid.MoveTo",
+        "Humanoid.Died",
+        "Player.ChildAdded",
+        "Player.UserId",
+        "Player.CharacterAdded",
+        "Player.GetRankInGroup",
+    ];
+    let put = |world: &mut World, tags: &str| {
+        for class in ["Part", "Humanoid", "Player"] {
+            let mut text = format!("name: {class}\ntype: class\nsummary: ''\nproperties:\n");
+            for name in NAMES.iter().filter(|name| name.starts_with(class)) {
+                text += &format!("  - name: {name}\n    summary: ''\n    tags: [{tags}]\n");
+            }
+            let path = format!("content/en-us/reference/engine/classes/{class}.yaml");
+            world.put("docs", &path, &text);
+        }
+    };
+    let setup = Setup::new();
+    let mut world = World::new();
+    put(&mut world, "");
+    world.publish();
+    world.fetch(&setup.place()).unwrap();
+    put(&mut world, "Deprecated");
+    world.move_to('3', "2026-02-03T00:00:00Z");
+    world.only_fetch(&setup.place()).unwrap();
+
+    let (exit, shown) = setup.json(&["changes"]);
+    assert_eq!(exit, 0, "{shown}");
+    let answers = &shown["changes"]["answers"];
+    assert_eq!(answers["exact_lost"], json!({"count": 12}));
+    let of = &answers["exact"]["of"];
+    let (before, after) = (&answers["exact"]["before"], &answers["exact"]["after"]);
+    assert_eq!(before.as_u64(), after.as_u64().map(|after| after + 12));
+    assert!(before.as_u64() < of.as_u64(), "{answers}");
+    let (_, all) = setup.json(&["changes", "--all"]);
+    let lost = &all["changes"]["answers"]["exact_lost"]["all"];
+    let says = NAMES.map(|name| format!("{name}: is deprecated there"));
+    let mut lost: Vec<&str> = (lost.as_array().unwrap().iter())
+        .map(|of| of.as_str().unwrap())
+        .collect();
+    lost.sort_unstable();
+    let mut sorted: Vec<&str> = says.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    assert_eq!(lost, sorted);
+
+    let text = |args: &[&str]| {
+        let output = setup.command(args).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let short = text(&["changes"]);
+    let counts =
+        format!("Exact names found, with what was said of them: {after} of {of}, before {before}");
+    for said in [counts.as_str(), "      and 2 more: `--all` has them"] {
+        assert!(short.contains(said), "{said:?} isn't in:\n{short}");
+    }
+    assert_eq!(short.matches("Lost: ").count(), 10, "{short}");
+    let long = text(&["changes", "--all"]);
+    assert_eq!(long.matches("Lost: ").count(), 12, "{long}");
+
+    // An update with engine data, and a copy in use without: only what both can tell is counted.
+    setup.json(&["remove-engine-data"]);
+    allow_engine_data(&setup.place()).unwrap();
+    world.move_to('4', "2026-02-04T00:00:00Z");
+    world.only_fetch(&setup.place()).unwrap();
+    let (_, shown) = setup.json(&["changes"]);
+    assert_eq!(shown["changes"]["engine_data_not_compared"], true);
+    assert!(shown["changes"]["answers"]["exact"]["of"].as_u64() <= of.as_u64());
+    let mixed = text(&["changes"]);
+    for said in [
+        "so it wasn't compared",
+        "Exact names found, of those that both can tell about: ",
+    ] {
+        assert!(mixed.contains(said), "{said:?} isn't in:\n{mixed}");
+    }
 }
 
 /// A manifest that somebody changed can't move the terminal's text or begin a line, and `status` says

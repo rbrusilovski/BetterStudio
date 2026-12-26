@@ -327,9 +327,9 @@ pub enum KnowledgeCommand {
     /// one differs, the new one waits: see `knowledge changes`, then `knowledge use` or
     /// `knowledge discard`. It replaces an update that waited before.
     Fetch(FetchArgs),
-    /// [changes something] Use the update that waits, in one step. It is checked again first. The
-    /// snapshot in use until now is kept, and `knowledge back` returns to it. An older one is
-    /// deleted.
+    /// [changes something] Use the update that waits, in one step. It is checked again first,
+    /// and refused when it is worse by a fixed rule than the snapshot in use, which no option
+    /// changes. That one is kept, and `knowledge back` returns to it. An older one is deleted.
     Use,
     /// [changes something] Delete the update that waits. The snapshot in use stays.
     Discard,

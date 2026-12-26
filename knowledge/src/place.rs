@@ -60,6 +60,9 @@ const CLUTTER: [&str; 3] = [".DS_Store", "desktop.ini", "Thumbs.db"];
 #[derive(Serialize, Deserialize)]
 struct Current {
     snapshot: String,
+    /// As in [`Kept`].
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    passed: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     before: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -75,6 +78,11 @@ struct Current {
 struct Kept {
     snapshot: String,
     manifest_sha256: String,
+    /// The content id with which it passed the comparison on this computer, if it did
+    /// ([`crate::worse`]). It stands here and not in the copy, so that a copy gets it in the same step
+    /// that puts it in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passed: Option<String>,
 }
 
 impl Kept {
@@ -96,6 +104,8 @@ pub enum Spare {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Copies {
     in_use: Option<Uuid>,
+    /// As in [`Kept`], of the one in use.
+    passed: Option<String>,
     before: Option<Kept>,
     waiting: Option<Kept>,
     /// Something stands where another copy should be named, and nobody can tell which one.
@@ -203,26 +213,33 @@ impl Place {
     /// Opens the snapshot in use. A fetch that replaces it at this very moment only means looking
     /// again.
     pub fn open(&self) -> Result<Snapshot> {
-        self.look(Snapshot::open)
+        self.look(|folder, _| Snapshot::open(folder))
     }
 
     /// Opens the snapshot in use and checks that nothing in it is damaged.
     pub fn open_checked(&self) -> Result<Snapshot> {
-        self.look(|folder| {
+        self.look(|folder, _| {
             let snapshot = Snapshot::open(folder)?;
             snapshot.verify()?;
             Ok(snapshot)
         })
     }
 
-    /// Opens the snapshot in use with `open`, looking again if a fetch replaces it meanwhile.
-    pub(crate) fn look<T>(&self, mut open: impl FnMut(&Path) -> Result<T>) -> Result<T> {
+    /// Opens the snapshot in use with `open`, looking again if a fetch replaces it meanwhile. `open`
+    /// also gets the content id that passed the comparison, for [`Manifest::is_checked`].
+    ///
+    /// [`Manifest::is_checked`]: crate::store::Manifest::is_checked
+    pub(crate) fn look<T>(
+        &self,
+        mut open: impl FnMut(&Path, Option<&str>) -> Result<T>,
+    ) -> Result<T> {
         let mut last = None;
         for _ in 0..5 {
-            let Some(id) = self.current()? else {
+            let copies = self.copies()?;
+            let Some(id) = copies.in_use else {
                 return Err(no_snapshot());
             };
-            match open(&self.snapshot(id)) {
+            match open(&self.snapshot(id), copies.passed.as_deref()) {
                 Ok(opened) => return Ok(opened),
                 Err(err) if self.current()? == Some(id) => return Err(err),
                 Err(err) => last = Some(err),
@@ -364,6 +381,7 @@ impl Place {
         let (before, waiting) = (kept(read.before), kept(read.waiting));
         Ok(Copies {
             in_use: Some(in_use),
+            passed: read.passed.as_str().map(String::from),
             before,
             waiting,
             unclear,
@@ -568,6 +586,8 @@ impl Change<'_> {
         };
         let to = Copies {
             in_use: Some(built.id),
+            // It says for which content, so it can't count for any other.
+            passed: was.passed,
             before: was.before,
             ..Copies::default()
         };
@@ -582,6 +602,7 @@ impl Change<'_> {
         let kept = Some(Kept {
             snapshot: built.id.to_string(),
             manifest_sha256: file_sha256(&built.folder.join(MANIFEST))?,
+            passed: None,
         });
         let mut to = self.place.copies()?;
         match which {
@@ -603,17 +624,20 @@ impl Change<'_> {
     /// Uses the copy that `which` says. The one in use so far takes the other's place: it is the
     /// one before after an update, and waits after going back, unless `newer_waits`. It is deleted
     /// instead when it is damaged, which `in_use` being `None` says. Otherwise that is the hash of
-    /// its manifest.
+    /// its manifest. `passed` is the content id of the copy to use, when it just passed the
+    /// comparison. One that passed it before keeps that.
     pub fn use_spare(
         &self,
         which: Spare,
         in_use: Option<String>,
         newer_waits: bool,
+        passed: Option<String>,
     ) -> Result<bool> {
         let was = self.place.copies()?;
         let left = in_use.zip(was.in_use).map(|(manifest_sha256, id)| Kept {
             snapshot: id.to_string(),
             manifest_sha256,
+            passed: was.passed.clone(),
         });
         let (before, waiting) = match which {
             Spare::Waiting => (left.or(was.before.clone()), None),
@@ -622,6 +646,7 @@ impl Change<'_> {
         };
         let to = Copies {
             in_use: was.spare(which).and_then(Kept::id),
+            passed: passed.or_else(|| was.spare(which)?.passed.clone()),
             before,
             waiting,
             unclear: false,
@@ -671,6 +696,7 @@ impl Change<'_> {
         let value = |kept: &Option<Kept>| serde_json::json!(kept.as_ref().filter(is_there));
         let current = Current {
             snapshot: id.to_string(),
+            passed: serde_json::json!(to.passed),
             before: value(&to.before),
             waiting: value(&to.waiting),
             unknown: serde_json::Map::new(),

@@ -7,13 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterstudio_knowledge::archive;
 use betterstudio_knowledge::check::{Finding, KnownKind, Reason, Verdict};
+use betterstudio_knowledge::compare::compare;
 use betterstudio_knowledge::download::{Curl, Download as _};
 use betterstudio_knowledge::leaks::Index;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Query, Reader, Reference, Status};
 use betterstudio_knowledge::place::Place;
-use betterstudio_knowledge::search::{Fits, Found, Question, SearchAnswer, Side};
-use betterstudio_knowledge::sources::Sources;
+use betterstudio_knowledge::search::{Findings, Fits, Found, Question, SearchAnswer, Side};
+use betterstudio_knowledge::sources::{RightLosses, Sources};
 use betterstudio_knowledge::store::{DATABASE, EngineData, Snapshot};
+use betterstudio_knowledge::worse::judge;
 use betterstudio_skill_package::tokens;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
@@ -37,6 +39,18 @@ fn strings(db: &Connection, sql: &str) -> Vec<String> {
     let mut statement = db.prepare(sql).unwrap();
     let rows = statement.query_map([], |row| row.get(0)).unwrap();
     rows.map(Result::unwrap).collect()
+}
+
+/// What an update is asked about has to be right in today's copy, or a loss there isn't noticed.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn every_exact_name_is_found() {
+    let (_place, snapshot, _db) = snapshot();
+    let changes = compare(&snapshot, &snapshot, &Findings::ours()).unwrap();
+    let judged = judge(&snapshot, &snapshot, &changes, &RightLosses::default()).unwrap();
+    println!("{:?}", judged.exact);
+    assert_eq!(judged.exact.before, judged.exact.of);
+    assert_eq!(judged.reasons(), [""; 0]);
 }
 
 /// Checks 1 and 2.
@@ -712,7 +726,12 @@ fn practice_questions_find_their_page_or_nothing() {
     let (place, ..) = snapshot();
     let reader = Reader::default();
     let all: Value = serde_json::from_str(include_str!("practice-questions.json")).unwrap();
-    for (set, least_found, least_empty, most_found) in [("tuned", 34, 5, 6), ("fresh", 17, 5, 1)] {
+    let sets = [
+        ("tuned", 34, 5, 6),
+        ("fresh", 17, 5, 1),
+        ("guides", 27, 0, 0),
+    ];
+    for (set, least_found, least_empty, most_found) in sets {
         let (mut found, mut answerable) = (0, 0);
         // For what the sources don't answer: how often it says so, says `weak`, and gives pages.
         let (mut empty, mut weak, mut wrong) = (0, 0, 0);

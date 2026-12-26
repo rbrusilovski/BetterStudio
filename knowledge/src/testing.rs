@@ -287,6 +287,12 @@ impl World {
         self.files.insert((repo.into(), path.into()), text.into());
     }
 
+    /// Deletes one file.
+    pub fn remove(&mut self, repo: &str, path: &str) {
+        let gone = self.files.remove(&(repo.into(), path.into()));
+        assert!(gone.is_some(), "there is no {path}");
+    }
+
     /// Puts every file on the made-up internet and pins it.
     pub fn publish(&mut self) {
         self.publish_without_pinning();
@@ -324,7 +330,7 @@ impl World {
     pub fn fetch(&self, place: &Place) -> Result<Fetched> {
         let mut fetched = self.only_fetch(place)?;
         if fetched.now == Now::Waits {
-            let switched = use_update(place, &self.sources)?;
+            let switched = use_update(place, &self.sources, &mut || {})?;
             fetched.old_one_deleted &= switched.old_one_deleted;
             fetched.now = Now::InUse;
         }

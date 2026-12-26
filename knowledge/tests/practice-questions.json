@@ -1,5 +1,5 @@
 {
-  "note": "Practice questions, written by the builder of the search. The first version was tuned on the ones in `tuned`: 37 of 45 pages found, and of 20 questions without an answer 17 got `nothing_found` and 3 `found`. The version of 2026-12-24 wasn't tuned on any of these: 36 of 45, and of the 20, 7 got `nothing_found`, 8 `weak` and 5 `found`. On `fresh` it found 19 of 20, and of the 10 without an answer, 7 got `nothing_found` and 3 `weak`. They only show whether a change makes things worse. None is a scored question (benchmarks/roblox-answers). An empty list means that the sources have no answer. Otherwise one of the first five passages must have one of these in its page or title.",
+  "note": "Practice questions, written by the builder of the search. The first version was tuned on the ones in `tuned`: 37 of 45 pages found, and of 20 questions without an answer 17 got `nothing_found` and 3 `found`. The version of 2026-12-24 wasn't tuned on any of these: 36 of 45, and of the 20, 7 got `nothing_found`, 8 `weak` and 5 `found`. On `fresh` it found 19 of 20, and of the 10 without an answer, 7 got `nothing_found` and 3 `weak`. They only show whether a change makes things worse. `guides` is by someone else, for the comparison of two copies (src/worse.rs): only one of Roblox's guides answers each. Each was kept only if the search found its page, so 29 of 29 on 2026-12-25 says nothing about how good the search is. None is a scored question (benchmarks/roblox-answers). An empty list means that the sources have no answer. Otherwise one of the first five passages must have one of these in its page or title.",
   "tuned": [
     ["Which CollectionService method gives you every instance that has a certain tag?", ["CollectionService"]],
     ["Which service, and which of its events, tells you that a player has joined?", ["classes/Players.yaml"]],
@@ -98,5 +98,36 @@
     ["How do I use Humanoid:MakeInvisibleForever() to hide a player?", []],
     ["Will it rain in Santa Barbara tomorrow?", []],
     ["What did Studio build 0.999 change?", []]
+  ],
+  "guides": [
+    ["Roblox changed the genre of my game and I disagree. How do I appeal that?", ["creator-docs:content/en-us/production/publishing/experience-genres.md"]],
+    ["How do I hand over a game I own to my group?", ["creator-docs:content/en-us/projects/game-ownership-transfer.md"]],
+    ["My servers run out of memory and crash. Where do I find a snapshot of what was filling the memory?", ["creator-docs:content/en-us/production/analytics/crashes.md"]],
+    ["How slow must an assembly move before the physics engine lets it fall asleep?", ["creator-docs:content/en-us/physics/sleep-system.md"]],
+    ["What do the error statuses on the dashboard for badge requests mean?", ["creator-docs:content/en-us/production/publishing/badge-observability.md"]],
+    ["How do I put my own words under the picture in the Photo Booth module?", ["creator-docs:content/en-us/resources/modules/photo-booth.md"]],
+    ["What does the computePath label mean in a MicroProfiler capture?", ["creator-docs:content/en-us/performance-optimization/microprofiler/tag-table.md"]],
+    ["How do I make a volcano that erupts with lava, embers and smoke?", ["creator-docs:content/en-us/tutorials/use-case-tutorials/vfx/create-volcanoes.md"]],
+    ["How do I invite someone to translate my game, and where do they do the work?", ["creator-docs:content/en-us/production/localization/work-with-translators.md"]],
+    ["What happens to people who already pay for a private server when I change its price?", ["creator-docs:content/en-us/production/monetization/private-servers.md"]],
+    ["What does it cost to create a group?", ["creator-docs:content/en-us/projects/groups.md"]],
+    ["How do I build a ferris wheel that turns under its own power?", ["creator-docs:content/en-us/tutorials/use-case-tutorials/physics/build-a-ferris-wheel.md"]],
+    ["How do I show my own window instead of the default one in the Scavenger Hunt module?", ["creator-docs:content/en-us/resources/modules/scavenger-hunt.md"]],
+    ["How do I change which keyboard key stands for which gamepad button in the Controller Emulator?", ["creator-docs:content/en-us/studio/controller-emulator.md"]],
+    ["In Unity I add a Rigidbody and a Collider to an object. Do I need something like that for a part in Roblox?", ["creator-docs:content/en-us/unity.md"]],
+    ["Where do I click to try my matchmaking weights on mock servers before I use them for real?", ["creator-docs:content/en-us/matchmaking/customize-matchmaking.md"]],
+    ["One of my Quick Words was not approved, with the reason Conversational. What does that mean?", ["creator-docs:content/en-us/chat/quick-words.md"]],
+    ["If my teammate reimports the same model on another computer, does Studio already know the file path?", ["creator-docs:content/en-us/art/modeling/reimport.md"]],
+    ["What is the locale ID for Filipino in a localization table?", ["creator-docs:content/en-us/production/localization/language-codes.md"]],
+    ["Where on my Mac does Studio put the recovery file when my place is too big to save?", ["creator-docs:content/en-us/projects/place-files.md"]],
+    ["What is the difference between Min, Center and Max in the Align tool?", ["creator-docs:content/en-us/studio/align-tool.md"]],
+    ["The picture of my hat looks wrong after I used the Custom Thumbnail Tool. How do I fix it?", ["creator-docs:content/en-us/marketplace/custom-thumbnails.md"]],
+    ["What does Auto Quality Mode do when people play my game on a Quest headset?", ["creator-docs:content/en-us/production/publishing/vr-guidelines.md"]],
+    ["How do I write a skill that teaches Assistant my own naming rules?", ["creator-docs:content/en-us/assistant/skills.md"]],
+    ["How do I swap the textures on the makeup template head for my own in Blender?", ["creator-docs:content/en-us/avatar/makeup/reassign-textures.md"]],
+    ["Why does an avatar background look different in the 3D viewer than on a profile page?", ["creator-docs:content/en-us/avatar/backgrounds/index.md"]],
+    ["Can a script in my live game call an ephemeral method?", ["creator-docs:content/en-us/scripting/ephemeral-apis.md"]],
+    ["Can I apply again if the Community Safety Council turned me down?", ["creator-docs:content/en-us/creator-programs/safety-council.md"]],
+    ["How do I register an ability that I made myself with the Character Controller Library?", ["creator-docs:content/en-us/characters/character-controller-library/custom-abilities.md"]]
   ]
 }

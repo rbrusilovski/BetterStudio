@@ -6,11 +6,14 @@
 
 use std::fs;
 
+use crate::compare::compare;
 use crate::error::{Error, ErrorKind, Result};
 use crate::place::{Place, Spare, no_snapshot};
+use crate::search::Findings;
 use crate::sources::Sources;
 use crate::store::{Manifest, NOTICES, REVISION, Snapshot, Standing, unreadable};
 use crate::terms::refused_since;
+use crate::worse::{Judged, judge};
 
 /// What became of the copy that was in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,20 +39,32 @@ pub struct Switched {
     pub left: Left,
     /// Why nobody can go back to the one that was, when an update is used and that is so.
     pub no_way_back: Option<String>,
+    /// Whether the update was compared with the copy that was in use, or with the one before it when
+    /// that one couldn't answer, and passed. False when no copy could, and after going back.
+    pub compared: bool,
+    /// Whether the update has engine data that was compared with nothing, because the copy it was
+    /// compared with has none. Then this comparison doesn't make it count as checked.
+    pub engine_data_not_compared: bool,
     /// Whether what isn't kept is gone from the disk. One still open on Windows is deleted later.
     pub old_one_deleted: bool,
 }
 
-/// Puts the update that waits in use. `accepted` is what decision 0016 accepts today: the sources
-/// this build pins.
-pub fn use_update(place: &Place, accepted: &Sources) -> Result<Switched> {
-    switch(place, accepted, Spare::Waiting)
+/// Puts the update that waits in use, unless it makes answers worse ([`crate::worse`]). `accepted`
+/// is what decision 0016 accepts today, and what an update may lose: the sources this build pins.
+/// `comparing` is called when the comparison begins, which takes seconds.
+pub fn use_update(
+    place: &Place,
+    accepted: &Sources,
+    comparing: &mut dyn FnMut(),
+) -> Result<Switched> {
+    switch(place, accepted, Spare::Waiting, comparing)
 }
 
 /// Puts the copy from before the last update back in use, exactly as it was. The one in use then
-/// waits, unless something newer does.
-pub fn go_back(place: &Place, accepted: &Sources) -> Result<Switched> {
-    switch(place, accepted, Spare::Before)
+/// waits, unless something newer does. `comparing` is as in [`use_update`]: something newer is
+/// compared too.
+pub fn go_back(place: &Place, accepted: &Sources, comparing: &mut dyn FnMut()) -> Result<Switched> {
+    switch(place, accepted, Spare::Before, comparing)
 }
 
 /// Deletes the update that waits, damaged or not. Returns whether nothing of it is left on disk.
@@ -92,7 +107,12 @@ pub fn nothing(which: Spare) -> Error {
     Error::new(ErrorKind::NoOther, message)
 }
 
-fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
+fn switch(
+    place: &Place,
+    accepted: &Sources,
+    which: Spare,
+    comparing: &mut dyn FnMut(),
+) -> Result<Switched> {
     let change = place.change()?;
     place.check_names()?;
     let refused = |why: String| {
@@ -123,28 +143,59 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
     if let Some(why) = unusable(place, accepted, &next)? {
         return Err(refused(why));
     }
-    // Pull request 3 of 2G: an update (`Spare::Waiting`) that makes answers worse is refused here,
-    // with what it lost, and `knowledge changes` shows the same result before.
-    let now = next.manifest().clone();
-    drop(next);
     let was = match place.open_checked() {
         Ok(was) => Some(was),
         // Nobody could go back to it, so an earlier one that can still be read isn't given up.
         Err(err) if err.kind == ErrorKind::Damaged => None,
         Err(err) => return Err(err),
     };
+    // Without a copy that answers, there are no answers that this one could make worse. The one from
+    // before still has some when the one in use is damaged.
+    let mut compared = None;
+    let mut engine_data_not_compared = false;
+    if which == Spare::Waiting {
+        let in_use = was.as_ref().filter(|copy| answers(copy));
+        let before = match in_use {
+            Some(_) => None,
+            None => opened(place, Spare::Before)?.filter(answers),
+        };
+        if let Some(old) = in_use.or(before.as_ref()) {
+            comparing();
+            engine_data_not_compared = next.manifest().engine_data && !old.manifest().engine_data;
+            compared = Some(judged(accepted, old, &next));
+        }
+    }
     let no_way_back = match &was {
         Some(was) if which == Spare::Waiting => unusable(place, accepted, was)?,
         _ => None,
     };
-    // One that can't be used is no reason to give up a copy that can.
-    let newer_waits = which == Spare::Before
-        && match place.open_spare(Spare::Waiting) {
-            Ok(Some(newer)) => unusable(place, accepted, &newer)?.is_none(),
-            Ok(None) => false,
-            Err(err) if err.kind == ErrorKind::Damaged => false,
-            Err(err) => return Err(err),
-        };
+    // One that can't be used, or compared, is no reason to give up a copy that can.
+    let mut newer_waits = false;
+    if which == Spare::Before
+        && let Ok(Some(newer)) = place.open_spare(Spare::Waiting)
+        && let Ok(None) = unusable(place, accepted, &newer)
+    {
+        comparing();
+        let judged = judged(accepted, &next, &newer);
+        newer_waits = judged.is_ok_and(|judged| judged.refusal().is_none())
+            && matches!(changed_since(place, Spare::Waiting, &newer), Ok(None));
+    }
+    // Comparing takes seconds, and others can write to the disk meanwhile. What isn't the same any
+    // more doesn't go in use, and what is wrong with it now explains why comparing it failed. A swap
+    // that was put back before this isn't noticed (README, "When an update is worse").
+    if let Some(why) = changed_since(place, which, &next)? {
+        return Err(refused(why));
+    }
+    let compared = compared.transpose()?;
+    if let Some(why) = compared.as_ref().and_then(Judged::refusal) {
+        return Err(worse(&why, was.is_some()));
+    }
+    let compared = compared.is_some();
+    let passed = compared && !engine_data_not_compared;
+    let passed = passed.then(|| next.manifest().content_id.clone());
+    // Windows deletes no file that is open.
+    let now = next.manifest().clone();
+    drop(next);
     let was = was.map(|was| was.manifest_sha256().to_string());
     let left = match which {
         _ if was.is_none() => Left::WasDamaged,
@@ -153,13 +204,65 @@ fn switch(place: &Place, accepted: &Sources, which: Spare) -> Result<Switched> {
         Spare::Before if change.has(Spare::Waiting)? => Left::WaitsInstead,
         Spare::Before => Left::Waits,
     };
-    let old_one_deleted = change.use_spare(which, was, newer_waits)?;
+    let old_one_deleted = change.use_spare(which, was, newer_waits, passed)?;
     Ok(Switched {
         now,
         left,
         no_way_back,
+        compared,
+        engine_data_not_compared,
         old_one_deleted,
     })
+}
+
+/// A copy that isn't in use, unless it is damaged.
+fn opened(place: &Place, which: Spare) -> Result<Option<Snapshot>> {
+    match place.open_spare(which) {
+        Err(err) if err.kind == ErrorKind::Damaged => Ok(None),
+        copy => copy,
+    }
+}
+
+/// Why `copy`, which isn't in use, is no longer what it was when it was opened, if so.
+fn changed_since(place: &Place, which: Spare, copy: &Snapshot) -> Result<Option<String>> {
+    match place.open_spare(which) {
+        Ok(Some(now)) if now.manifest_sha256() == copy.manifest_sha256() => Ok(None),
+        Ok(_) => Ok(Some("another copy took its place meanwhile".into())),
+        Err(err) if err.kind == ErrorKind::Damaged => Ok(Some(err.why.unwrap_or(err.message))),
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether anything can be looked up in a copy that isn't damaged.
+fn answers(copy: &Snapshot) -> bool {
+    copy.manifest().standing() != Standing::Wrong && copy.manifest().symbols > 0
+}
+
+/// How the answers of `new` compare with those of `old`.
+fn judged(accepted: &Sources, old: &Snapshot, new: &Snapshot) -> Result<Judged> {
+    let changes = compare(old, new, &Findings::ours())?;
+    judge(old, new, &changes, &accepted.right_losses)
+}
+
+/// The update that waits makes answers worse than the copy in use, or than the one before it when
+/// that one is damaged. What to do goes first: the losses can be many.
+fn worse(why: &str, in_use_is_whole: bool) -> Error {
+    let first = if in_use_is_whole {
+        "No option uses it anyway. The copy in use wasn't changed. `betterstudio knowledge changes \
+         --all` names everything that is gone"
+    } else {
+        "The copy in use is damaged, so it was compared with the one from before, and `betterstudio \
+         knowledge back` returns to that one. This command has no option that uses the update \
+         anyway. `betterstudio knowledge fetch` replaces a damaged copy at once, with what this \
+         BetterStudio pins"
+    };
+    Error::new(
+        ErrorKind::Refused,
+        format!(
+            "the update that waits wasn't used, because it makes answers worse. Tell Rik or \
+             Tay. {first}. `betterstudio knowledge discard` deletes the update. What is worse: {why}"
+        ),
+    )
 }
 
 /// Why a copy that isn't damaged still can't be put in use, if so.
@@ -173,6 +276,9 @@ pub fn unusable(place: &Place, accepted: &Sources, copy: &Snapshot) -> Result<Op
     }
     if manifest.standing() == Standing::Wrong {
         return Ok(Some("it isn't what its commits give".into()));
+    }
+    if manifest.symbols == 0 {
+        return Ok(Some("it doesn't have a single API name".into()));
     }
     if manifest.engine_data && place.engine_data_refused() {
         return Ok(Some(
