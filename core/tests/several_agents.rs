@@ -16,13 +16,16 @@ use std::sync::Arc;
 use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
+use betterstudio_core::dispatch::last_handler;
 use betterstudio_core::session::Session;
 use betterstudio_protocol::{
     ChangeState, ConflictReason, ConflictReport, ErrorCode, EvidenceResult, NextOperation,
     OperationResult, Revision, Status,
 };
 use serde_json::{Value, json};
-use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, STUDIO};
+use support::harness::{
+    FRONT_DOOR_MARGIN, Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, STUDIO,
+};
 
 /// The line the fake logs for each write template it gets, and when it answers a held one.
 const TEMPLATE: &str = "luau set_properties";
@@ -808,10 +811,12 @@ fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
     } else {
         SCRIPT.to_string()
     };
-    let ((held, _), (refused, took)) = std::thread::scope(|s| {
+    let ((held, _), (refused, handler, answer)) = std::thread::scope(|s| {
         let refused = s.spawn(|| {
             logged(&h, "tools/call script_read", 1);
-            b.write_script(&spelled, "-- B\n", Some(LOGIC_SOURCE), 0)
+            let (refused, answer) = b.write_script(&spelled, "-- B\n", Some(LOGIC_SOURCE), 0);
+            let (_, _, handler) = last_handler().expect("its handler ran");
+            (refused, handler, answer)
         });
         let held = a.write_script(SCRIPT, "-- A\n", Some(LOGIC_SOURCE), 0);
         (held, refused.join().unwrap())
@@ -823,8 +828,16 @@ fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
         error.retriable && refused.changes.is_empty(),
         "{refused:#?}"
     );
-    assert!(took >= Duration::from_secs(2), "a third of 6 s: {took:?}");
-    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert!(
+        handler >= Duration::from_secs(2),
+        "a third of 6 s: {handler:?}"
+    );
+    assert!(handler < Duration::from_secs(6), "{handler:?}");
+    // The whole answer has the evidence store's time too, which a slow disk makes long (0012 rule 8).
+    assert!(
+        answer < Duration::from_secs(6) + FRONT_DOOR_MARGIN,
+        "{answer:?}"
+    );
     assert_eq!(held.changes[0].state, ChangeState::Written, "{held:#?}");
     assert_eq!(on_disk(&h, SCRIPT), "-- A\n");
     h.finish();
