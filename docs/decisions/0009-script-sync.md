@@ -16,7 +16,7 @@
 
 Roadmap 1.6 asks for "Rojo or Script Sync plus Git, tracking written, synced, integrated and verified as different states (§23)." This record says how BetterStudio tracks a script from a file on disk to Studio: which tool moves it, how the file-to-script mapping is found, what a file revision is, what each state means for a script, how a write checks for conflicts, how long it waits, what Git adds, and which operations an agent calls.
 
-Spec sentences it answers ([the spec](../../BetterStudio_AI_Capability_Platform.md)):
+Spec sentences it answers ([the spec](../build/spec/build-spec.md)):
 
 - **§23, authority:** "Declare authority for each domain: local scripts may be authoritative through the project's configured sync tool; Studio-authored instances may be authoritative in the place." "Use documented and currently verified Studio interfaces, Script Sync or Rojo where compatible with the project, and Git for filesystem revisions."
 - **§23, the transaction:** "A synchronization transaction has a baseline revision, affected resources, ownership rules, expected values, change plan, application result and destination readback. Check conflicts before mutation. Record a new revision only when the destination acknowledges the change or independent inspection confirms it."

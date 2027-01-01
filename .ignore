@@ -1,0 +1,8 @@
+# What `rg` and coding agents skip when they search. Git doesn't read this file.
+# To search these too: rg --no-ignore
+!docs/build/
+Cargo.lock
+package-lock.json
+# Roblox's own tool lists, about 100 KB each, kept as they came
+adapters/studio/tests/fixtures/tools/*.json
+roadmap/plans/**/tools-list.json

@@ -234,7 +234,7 @@ License files, all live. Each has the full MIT text, starting:
 
 ## 14. Our own findings
 
-[Spec §16](../../BetterStudio_AI_Capability_Platform.md#16-source-ingestion-and-knowledge-quality) names them as a source:
+[Spec §16](../build/spec/build-spec.md#16-source-ingestion-and-knowledge-quality) names them as a source:
 
 > internally reproduced findings
 

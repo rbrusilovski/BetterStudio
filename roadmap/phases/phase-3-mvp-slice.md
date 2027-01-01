@@ -2,7 +2,7 @@
 
 - **Directives:** Directives 004 and 005 · the MVP slice
 - **Unlocks when:** every pivotal item in Phase 2 is Complete
-- **Spec sections:** §14.03, §17, §17.1, §27.1 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Spec sections:** §14.03, §17, §17.1, §27.1 in [the spec](../../docs/build/spec/build-spec.md)
 - **Stages:** 7 (6 pivotal)
 
 ## Goal

@@ -3,7 +3,7 @@
 - **Owner:** Rik (work done by Rik's agents)
 - **Roadmap IDs:** `1.1` Request and result schemas (Pivotal, Shared)
 - **Phase file:** [`roadmap/phases/phase-1-core-service.md`](../../phases/phase-1-core-service.md)
-- **Spec sections:** §13.3 (request and result fields), §13.6 (validate inputs, partial effects), §23 (revisions, the four sync states, the five failure kinds), §24 (evidence IDs), §26 (one source of truth for schemas) of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
+- **Spec sections:** §13.3 (request and result fields), §13.6 (validate inputs, partial effects), §23 (revisions, the four sync states, the five failure kinds), §24 (evidence IDs), §26 (one source of truth for schemas) of [the spec](../../../docs/build/spec/build-spec.md)
 - **Decisions that bind this work:** [0003](../../../docs/decisions/0003-core-service-stack.md) rule 5 (Rust types with `serde` and `schemars` are the source; generated files are never edited by hand) and rule 8 (revision IDs stay unambiguous across restarts); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rule 3 (crates, splitting inside a §26 folder) and rule 4 (registry, drift check, kebab-case names)
 - **Created:** 2026-12-14
 - **How it runs:** a boss Claude Code session starts one worker subagent for the build stages, reviews its work against the checklist in [`boss/BOSS.md`](boss/BOSS.md), then opens the PR and runs the review itself. Nothing needs Studio, so the whole plan can run in a cloud session.

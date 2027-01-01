@@ -2,7 +2,7 @@
 
 - **Directives:** Prep work, no directive
 - **Unlocks when:** Always available
-- **Spec sections to read first:** §15, §26, §27.1 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Spec sections to read first:** §15, §26, §27.1 in [the spec](../../docs/build/spec/build-spec.md)
 - **Subphases:** 7 (6 pivotal)
 
 ## Goal

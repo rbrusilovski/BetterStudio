@@ -2,7 +2,7 @@
 
 - **Directives:** Directive 010 (basic checks already ship with earlier phases)
 - **Unlocks when:** every pivotal item in Phase 3 is Complete. If stage 3G shows BetterStudio losing to plain Studio, it also waits for Rik's decision
-- **Spec sections:** §24, §24.1 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Spec sections:** §24, §24.1 in [the spec](../../docs/build/spec/build-spec.md)
 - **Stages:** 7 (3 pivotal)
 
 ## Goal

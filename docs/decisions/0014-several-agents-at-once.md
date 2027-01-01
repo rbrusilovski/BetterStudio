@@ -10,7 +10,7 @@
 
 Roadmap 1.10: "Serialize conflicting live edits from multiple connected agents while letting reads run in parallel."
 
-[The spec](../../BetterStudio_AI_Capability_Platform.md), §23: "Multiple external agents may connect to the same local service. Give each a session ID, scope and baseline. Serialise conflicting live-editor operations; permit parallel read-only operations and isolated filesystem work. Use worktrees or supported separate test environments for competing changes. Do not introduce a complex production scheduler before basic conflict handling works."
+[The spec](../build/spec/build-spec.md), §23: "Multiple external agents may connect to the same local service. Give each a session ID, scope and baseline. Serialise conflicting live-editor operations; permit parallel read-only operations and isolated filesystem work. Use worktrees or supported separate test environments for competing changes. Do not introduce a complex production scheduler before basic conflict handling works."
 
 0003 rule 7 already says that the daemon owns "the queue that serialises writes from several agents". Earlier records leave building it to 1.10 by name: 0006 rule 11, 0007 rule 13, 0008 rule 15, 0009 rule 16 ("several agents writing at once beyond the per-project write lock"), 0010 rule 24 and 0011 rule 17 ("who goes first").
 

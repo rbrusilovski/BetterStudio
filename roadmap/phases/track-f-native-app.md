@@ -2,7 +2,7 @@
 
 - **Directives:** Separate track · directive 000 · companion design bible
 - **Unlocks when:** Always available (separate track; nothing in phases 0–7 depends on it)
-- **Spec sections:** §25 in [the spec](../../BetterStudio_AI_Capability_Platform.md). The companion design bible the spec names (`BetterStudio_Project_Design_Bible.md`) hasn't been written yet.
+- **Spec sections:** §25 in [the spec](../../docs/build/spec/build-spec.md). The companion design bible the spec names (`BetterStudio_Project_Design_Bible.md`) hasn't been written yet.
 - **Stages:** 4 (1 pivotal)
 
 ## Goal

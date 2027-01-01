@@ -2,7 +2,7 @@
 
 - **Directives:** Directives 004 (finish), 008 and 007
 - **Unlocks when:** every pivotal item in Phase 4 is Complete
-- **Spec sections:** §14 (all skill specs), §15 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Spec sections:** §14 (all skill specs), §15 in [the spec](../../docs/build/spec/build-spec.md)
 - **Stages:** 13 (6 pivotal)
 
 ## Goal
