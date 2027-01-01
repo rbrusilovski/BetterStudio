@@ -36,10 +36,10 @@ Phases run in order. [How a phase unlocks](../../roadmap/ROADMAP.md#how-a-phase-
 
 | Phase | Pivotal stages, in order | Waits for Rik |
 | --- | --- | --- |
-| [Phase 4](../../roadmap/phases/phase-4-verification.md) | 4A and 4B side by side, then 4C | To start, if 3G shows BetterStudio losing |
+| [Phase 4](../../roadmap/phases/phase-4-verification.md) | 4A and 4B side by side (4B can't finish before 4A), then 4C | To start, if 3G shows BetterStudio losing |
 | [Phase 5](../../roadmap/phases/phase-5-skill-library.md) | 5A, 5B, 5D and 5M side by side, 5C after 5B, then 5E | The real project and the budget for 5E |
 | [Phase 6](../../roadmap/phases/phase-6-directives-threejs.md) | 6A and 6C side by side, 6B after 6A, 6D after both 6A and 6C | The budget, and running someone else's game |
-| [Phase 7](../../roadmap/phases/phase-7-proof-release.md) | 7A and 7B side by side, 7C after 7A, then 7G | The budget, and publishing anything |
+| [Phase 7](../../roadmap/phases/phase-7-proof-release.md) | 7A and 7B side by side, 7C after 7A, then 7G | Clean computers and a newcomer for 7A, paying for a signing certificate, the budget, and publishing anything |
 | [Track F](../../roadmap/phases/track-f-native-app.md) | FA at any time. Nothing else in the track starts before FA is accepted | The phase file says |
 
 What only Rik or Tay can do is on each stage's own entry. Every upload to Roblox needs Rik's yes, each time, for a named file.
@@ -50,17 +50,17 @@ Ideas and traps, not requirements.
 
 **3A and 3B, if side by side**
 
-- Both add to the tool list that an agent loads when it connects, which has a size target ([decision 0019](../decisions/0019-skill-package-and-lock.md)). Settle how much each may add first.
+- Both add to the tool list that an agent loads when it connects, which has a target of 5,000 tokens and is close to it ([decision 0019](../decisions/0019-skill-package-and-lock.md)). Settle first how much each may add.
 
 **3A**
 
-- Studio refuses a script answer of 200,000 characters or more (seen on macOS, 2026-12-24).
+- Studio refuses a script answer of 200,000 characters or more (seen on Rik's Mac, 2026-12-24; no decision records it yet).
 
 **3B**
 
 - In the one real import so far, the file's plain colors didn't arrive: white and light grey both came in as the same darker grey. A local build ([decision 0018](../decisions/0018-local-model-build.md)) does show them, so the two routes can look different.
 - Not tried yet: an imported picture in a playtest, whether a second import of the same file gets the same asset IDs, and pictures kept outside the `.glb`.
-- A Blender tool that needs a temporary folder has to use the run's own folder. On Windows, Blender can only read in the one Windows gives it ([`toolkit/README.md`](../../toolkit/README.md)).
+- A Blender tool that needs a temporary folder has to use the run's own folder. On Windows, Blender can read the temporary folder that Windows gives it, but can't write there ([`toolkit/README.md`](../../toolkit/README.md)).
 
 **3C**
 
@@ -68,7 +68,7 @@ Ideas and traps, not requirements.
 
 **3E**
 
-- It can't use anything from Phase 4. `studio.run_tests` already runs tests on the server inside a playtest. What's missing is a request sent from the player's side.
+- It can't use anything from Phase 4. `studio.run_tests` runs the fixture place's own server tests in a playtest, and only in a `fixture-run-*` copy ([decision 0013](../decisions/0013-second-agent-client.md)). What's missing is a request sent from the player's side.
 
 **3G and 7B**
 
@@ -76,7 +76,10 @@ Ideas and traps, not requirements.
 
 ## Open questions
 
-- None that changes which stages exist.
+None changes which stages exist. Still open:
+
+- [Decision 0015](../decisions/0015-stages-and-lighter-rules.md) is still marked proposed, though we work by it.
+- [Decision 0020](../decisions/0020-blender-sandbox.md), rule 6: a third value for the sandbox label waits for Rik.
 
 ## Effort and model log
 
