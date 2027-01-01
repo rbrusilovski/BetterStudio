@@ -8,6 +8,7 @@ Read only what your stage prompt points to. Only the boss edits this file and `d
 | `CLAUDE.md` | How to run, which tests when, builder rules | Always in Claude Code |
 | `docs/build/spec/build-spec.md` | The spec, the source of truth (112 KB) | Only the sections your prompt names |
 | `docs/build/STAGES.md` | The boss's board: settings, order, traps for later stages | Boss, Rik and Tay |
+| `docs/build/boss-prompt.md` | How the boss runs the build | Boss, Rik and Tay |
 | `roadmap/ROADMAP.md` | Every stage ID, and what unlocks a phase | When you need an ID |
 | `roadmap/phases/` | Each stage's result, "Done when", limits and needs | Your stage's entry |
 | `docs/decisions/` | What was decided and why, and how real Studio behaves | The ones your prompt names |
@@ -16,6 +17,8 @@ Read only what your stage prompt points to. Only the boss edits this file and `d
 | `docs/setup.md` | Setting up a Windows or macOS machine | When something won't build or run |
 | `fixtures/` | The test place, Blender files and models for tests | When a test needs an asset |
 | `roadmap/plans/` | How Phases 0 and 1 were built, with evidence | Only when a link leads there |
+
+Stage prompts go in `docs/build/stages/<id>-<slug>/prompt.md`, from 3A on. Read only your own.
 
 Status is in the [progress sheet](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit), not in the repo.
 

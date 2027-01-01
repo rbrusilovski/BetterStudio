@@ -1,7 +1,7 @@
 # Stages: the boss's board
 
 **Settings:** auto merge off (each merge into `main` needs Rik's or Tay's yes). Hands-off mode off.
-**Boss prompt:** `build/boss-prompt.md` in the Claude project's files, with the stage prompts. This repo is public, so they stay there unless Rik says otherwise.
+**Boss prompt:** [`boss-prompt.md`](boss-prompt.md). Each stage's prompt goes in `docs/build/stages/<id>-<slug>/prompt.md` with its first pull request. The repo is public, so nothing private goes in them.
 **Spec:** [`spec/build-spec.md`](spec/build-spec.md)
 **Plan:** [`roadmap/ROADMAP.md`](../../roadmap/ROADMAP.md) and [`roadmap/phases/`](../../roadmap/phases/). Rik has approved it. Every stage's result, "Done when", limits and needs are there and aren't repeated here.
 **Status:** the [progress sheet](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit) says what is done. If this board and the sheet differ, the sheet is right.

@@ -56,6 +56,7 @@ docs/
   build/
     spec/build-spec.md                   the spec (source of truth)
     STAGES.md                            the boss's board for the stages still to build
+    boss-prompt.md                       how the boss agent runs the build
   decisions/                             decision records, with a template
   survey/                                Phase 0 findings
   setup.md                               setting up a Windows or macOS machine
