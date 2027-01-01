@@ -54,7 +54,7 @@ Ideas and traps, not requirements.
 
 **3A**
 
-- Studio refuses a script answer of 200,000 characters or more (seen on Rik's Mac, 2026-12-24; no decision records it yet).
+- A `StringValue` takes fewer than 200,000 characters (seen on Rik's Mac, 2026-12-24; no decision records it yet).
 
 **3B**
 
