@@ -4,11 +4,11 @@ This is a plan, not a contract. The coordinator can split, merge, reorder or rew
 
 Rules for every stage are in [`AGENTS.md`](../AGENTS.md), including what "Nothing extra" means.
 
-This is the build plan for BetterStudio, written for AI agents and for the two people directing them. It extends [the spec](../BetterStudio_AI_Capability_Platform.md); it does not replace it.
+This is the build plan for BetterStudio, written for AI agents and for the two people directing them. It extends [the spec](../docs/build/spec/build-spec.md); it does not replace it.
 
 ## Order of authority
 
-1. [`BetterStudio_AI_Capability_Platform.md`](../BetterStudio_AI_Capability_Platform.md) is the source of truth for what BetterStudio is and how each part must behave.
+1. [`docs/build/spec/build-spec.md`](../docs/build/spec/build-spec.md) is the source of truth for what BetterStudio is and how each part must behave.
 2. This file sets the order the work happens in and what each phase must prove.
 3. The files in [`phases/`](phases/) say what each phase's subphases (Phases 0 and 1) or stages (from Phase 2 on) must prove. [`old-ids.md`](old-ids.md) matches old numbers to stages.
 

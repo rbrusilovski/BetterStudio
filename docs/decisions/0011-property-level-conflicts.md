@@ -13,7 +13,7 @@
 
 Roadmap 1.11 (optional, Studio side): "Compare instance properties against a baseline for finer conflict detection than whole-object checks." It sits on 1.7 (decision 0010, PR 17) and is not part of Phase 1's exit gate.
 
-Spec sentences it answers ([the spec](../../BetterStudio_AI_Capability_Platform.md)):
+Spec sentences it answers ([the spec](../build/spec/build-spec.md)):
 
 - **§23:** "Check conflicts before mutation." "For filesystem conflicts, use normal Git workflows; for supported object-level changes, compare property-level baselines." "If a human edits an affected object, detect the revision change where supported and stop stale agent mutations."
 - **§13.3:** a request carries an "optional expected revision"; a result carries "status, revision before/after, destination acknowledgement, changed resources, warnings, evidence IDs and structured errors".

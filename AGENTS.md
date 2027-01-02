@@ -4,9 +4,10 @@ Rules for every AI agent working in this repo. Two people direct it, Rik and Tay
 
 ## Where things are
 
-- [`BetterStudio_AI_Capability_Platform.md`](BetterStudio_AI_Capability_Platform.md) is the source of truth. If anything disagrees with it, the spec wins: report the conflict instead of picking a side.
+- [`docs/build/spec/build-spec.md`](docs/build/spec/build-spec.md) is the source of truth. If anything disagrees with it, the spec wins: report the conflict instead of picking a side.
 - [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md) has the order of work, the phase gates and every ID. [`roadmap/phases/`](roadmap/phases/) says what each stage must prove.
 - [`docs/decisions/`](docs/decisions/) holds what was decided and what real Studio turned out to do. [`docs/setup.md`](docs/setup.md) covers setup.
+- [`CONTEXT.md`](CONTEXT.md) maps the rest. [`docs/build/STAGES.md`](docs/build/STAGES.md) is the boss's board: the order, settings and notes for stages still to build.
 - Progress lives only in the [progress sheet](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit).
 
 Read what your task needs, not everything.

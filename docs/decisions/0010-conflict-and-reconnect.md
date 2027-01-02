@@ -16,7 +16,7 @@
 
 Roadmap 1.7 asks to "stop a change if the expected revision moved; after a disconnect, read back the real state before continuing." Phase 1's exit gate names it: "disconnect and conflict tests pass". This record says what BetterStudio does when a change conflicts or a connection breaks halfway: what an agent is told about a conflict, how a script conflict is resolved, what happens to an instance whose write was cut off, when BetterStudio reconnects and reads back on its own, how long each changing operation may take, how a front door tells a broken connection from a restarted daemon, and when a changing request may be sent again.
 
-Spec sentences it answers ([the spec](../../BetterStudio_AI_Capability_Platform.md)):
+Spec sentences it answers ([the spec](../build/spec/build-spec.md)):
 
 - **§13.6:** "On timeout or disconnection, preserve the latest known revision and any partial effects, then reconnect and read back actual state. If the expected revision changed, stop the mutation and present a conflict. If a dependency is unavailable, report degraded capabilities and keep read-only functions working."
 - **§23:** "Check conflicts before mutation. Record a new revision only when the destination acknowledges the change or independent inspection confirms it." "Detect deletion, recreation and ambiguous matches; require resolution rather than assuming identity. For filesystem conflicts, use normal Git workflows; for supported object-level changes, compare property-level baselines." "If a human edits an affected object, detect the revision change where supported and stop stale agent mutations."

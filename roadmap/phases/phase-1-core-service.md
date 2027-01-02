@@ -2,7 +2,7 @@
 
 - **Directives:** Directive 001
 - **Unlocks when:** every pivotal item in Phase 0 is Complete
-- **Spec sections to read first:** §13.1–13.3, §13.6, §23, §24 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Spec sections to read first:** §13.1–13.3, §13.6, §23, §24 in [the spec](../../docs/build/spec/build-spec.md)
 - **Subphases:** 11 (9 pivotal)
 
 ## Goal

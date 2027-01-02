@@ -16,7 +16,7 @@ Two terms used below:
 - An **evidence record** is what BetterStudio saved about one change: what it tested, at which revision, what it expected and what it measured.
 - A record is **stale** once something it tested has changed. Stale evidence stays readable, but proves nothing about the present.
 
-Spec sentences this answers ([the spec](../../BetterStudio_AI_Capability_Platform.md)):
+Spec sentences this answers ([the spec](../build/spec/build-spec.md)):
 
 - **§24:** "Evidence is immutable with respect to the tested revision", followed by the fields it lists. "A new relevant change invalidates old evidence. Distinguish PASS, FAIL, NOT RUN, BLOCKED and INCONCLUSIVE. A failed capture cannot become a passing visual check."
 - **§13.3:** `betterstudio evidence inspect --id <evidence-id>`, and an `evidence` family in MCP.

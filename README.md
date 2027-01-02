@@ -14,7 +14,7 @@ The plan runs in eight phases plus a separate native-app track: Phases 0 and 1 h
 
 ## Source of truth
 
-[`BetterStudio_AI_Capability_Platform.md`](BetterStudio_AI_Capability_Platform.md) defines what BetterStudio is and how each part must behave. The roadmap sets the order of the work. When they disagree, the spec wins.
+[`docs/build/spec/build-spec.md`](docs/build/spec/build-spec.md) defines what BetterStudio is and how each part must behave. The roadmap sets the order of the work. When they disagree, the spec wins.
 
 ## How we work
 
@@ -31,9 +31,9 @@ Agents follow the rules in [`AGENTS.md`](AGENTS.md). Decisions that would be har
 The folders follow spec §26; [decision 0004](docs/decisions/0004-repo-layout-and-conventions.md) has the full table, with each folder's language.
 
 ```text
-BetterStudio_AI_Capability_Platform.md   the spec (source of truth)
 AGENTS.md                                rules for every AI agent working in the repo
-CLAUDE.md                                points Claude Code at AGENTS.md
+CLAUDE.md                                points Claude Code at AGENTS.md, and says how to run and test
+CONTEXT.md                               a short map of where everything is
 Cargo.toml, Cargo.lock                   Rust workspace
 rust-toolchain.toml                      pins Rust 1.100.1 with rustfmt and clippy
 core/                                    local service, registry, permissions, project identity (Rust)
@@ -53,6 +53,10 @@ benchmarks/                              scoring for Roblox answers (Rust); more
 packaging/                               empty for now
 fixtures/                                shared test assets: the Roblox fixture place and Blender scenes
 docs/
+  build/
+    spec/build-spec.md                   the spec (source of truth)
+    STAGES.md                            the boss's board for the stages still to build
+    boss-prompt.md                       how the boss agent runs the build
   decisions/                             decision records, with a template
   survey/                                Phase 0 findings
   setup.md                               setting up a Windows or macOS machine

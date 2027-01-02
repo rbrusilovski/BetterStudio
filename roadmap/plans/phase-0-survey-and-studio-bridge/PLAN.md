@@ -3,7 +3,7 @@
 - **Owner:** Rik (work done by Rik's agents)
 - **Roadmap IDs:** `0.1` Inventory starting points for Motion, Grade and Forge · `0.2` Studio bridge spike · `0.3` Build vs. reuse Roblox's Studio MCP
 - **Phase file:** [`roadmap/phases/phase-0-survey.md`](../../phases/phase-0-survey.md)
-- **Spec sections:** §13.1–13.3, §13.6, §15, §23, §24, §26, §27.1 of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
+- **Spec sections:** §13.1–13.3, §13.6, §15, §23, §24, §26, §27.1 of [the spec](../../../docs/build/spec/build-spec.md)
 - **Created:** 2026-12-11
 - **How it runs:** a boss Claude Code session on Rik's Mac starts one worker subagent per roadmap ID, each in its own context window and git worktree.
 
